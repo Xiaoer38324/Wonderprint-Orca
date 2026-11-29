@@ -1130,13 +1130,22 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         // layer. Work with the nominal Z (the Z without the hop) so the tower layer Z is not shifted by it,
         // but keep the hop active while travelling: lowering the nozzle back to the layer Z above the model
         // is exactly what used to burn / catch the model on every toolchange.
-        const double current_z = gcodegen.writer().get_position().z() - gcodegen.writer().get_zhop();
+        const bool   use_nominal_z = tcr.has_separate_blocks || multi_nozzle_diameter_mode_enabled(gcodegen.config());
+        const double writer_z      = gcodegen.writer().get_position().z() - gcodegen.writer().get_zhop();
+        const double current_z     = (use_nominal_z && !tcr.priming && gcodegen.m_nominal_z > EPSILON)
+            ? double(gcodegen.m_nominal_z)
+            : writer_z;
 
-        if (z == -1.) // in case no specific z was provided, print at current_z pos
-            z = current_z;
+        const double z_wipe  = (z == -1.) ? current_z : z;
+        const double z_enter = (tcr.has_separate_blocks && tcr.unload_print_z > 0.f)
+            ? (double(tcr.unload_print_z) + gcodegen.config().z_offset.value)
+            : z_wipe;
+        const double z_exit  = (tcr.has_separate_blocks && tcr.exit_print_z > 0.f)
+            ? (double(tcr.exit_print_z) + gcodegen.config().z_offset.value)
+            : z_wipe;
 
         const bool needs_toolchange = gcodegen.writer().need_toolchange(new_extruder_id);
-        const bool will_go_down     = !is_approx(z, current_z);
+        const bool will_go_down     = !is_approx(z_enter, current_z);
         const bool is_ramming       = (gcodegen.config().single_extruder_multi_material) ||
                                 (!gcodegen.config().single_extruder_multi_material &&
                                  gcodegen.config().filament_multitool_ramming.get_at(tcr.initial_tool));
@@ -1147,29 +1156,30 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         // executed elsewhere: it runs at the start of the print, where the head is not above the model.
         const bool should_travel_to_tower = !tcr.priming;
         // The wipe tower extrudes before the change only when the old filament is rammed (single extruder
-        // multi material / multitool ramming). A plain toolchange does not touch the filament until
-        // set_extruder() retracts it, so the head can stay retracted while it travels: unretracting here
-        // would push ~0.8 mm of filament into the melt zone and leave a blob exactly where the head waits
-        // for the change (very visible with a 0.2 mm nozzle).
-        const bool extrude_before_change = !needs_toolchange || is_ramming;
+        // multi material / multitool ramming) or when a finish block/wall was prepended before the change.
+        const bool extrude_before_change = !needs_toolchange || is_ramming || tcr.is_finish_first;
 
         if (should_travel_to_tower || gcodegen.m_need_change_layer_lift_z) {
             gcode += gcodegen.retract();
             gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
             // Do not let a pending change-layer lift force the head down during this travel: cross to the
-            // tower at the hop height and restore the layer Z only once the nozzle is above the tower.
+            // tower at the hop height above max(current_z, z_enter, z_wipe) and descend only once above the tower.
             gcodegen.m_need_change_layer_lift_z = false;
+            const double travel_base_z = tcr.has_separate_blocks ? std::max({current_z, z_enter, z_wipe}) : current_z;
             gcode += gcodegen.travel_to(wipe_tower_point_to_object_point(gcodegen, start_pos + plate_origin_2d), erMixed,
-                                        "Travel to a Wipe Tower", current_z);
-            // Now above the tower: unlift() cancels the z-hop and any pending lazy lift, then a forced move
-            // covers the case where travel_to() already consumed the lift bookkeeping while the head was
-            // still at the hop height. Both must happen here, never above the model.
+                                        "Travel to a Wipe Tower", travel_base_z);
+            // Now above the tower: unlift() cancels the z-hop and any pending lazy lift, then descend to z_enter.
             gcode += gcodegen.writer().unlift();
-            if (!is_approx(gcodegen.writer().get_position().z(), current_z))
-                gcode += gcodegen.writer().travel_to_z(current_z, "Restore layer Z above the wipe tower", true);
-            // Descend to the tower layer while still retracted, so nothing oozes on the tower top.
-            if (will_go_down)
-                gcode += gcodegen.writer().travel_to_z(z, "Travel down to the last wipe tower layer.");
+            if (tcr.has_separate_blocks) {
+                if (!is_approx(gcodegen.writer().get_position().z(), z_enter))
+                    gcode += gcodegen.writer().travel_to_z(z_enter, "Travel to wipe tower block Z", true);
+            } else {
+                if (!is_approx(gcodegen.writer().get_position().z(), current_z))
+                    gcode += gcodegen.writer().travel_to_z(current_z, "Restore layer Z above the wipe tower", true);
+                // Descend to the tower layer while still retracted, so nothing oozes on the tower top.
+                if (will_go_down)
+                    gcode += gcodegen.writer().travel_to_z(z_enter, "Travel down to the last wipe tower layer.");
+            }
             if (extrude_before_change)
                 gcode += gcodegen.unretract();
         } else {
@@ -1178,7 +1188,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             gcode += gcodegen.writer().unlift();
             if (will_go_down) {
                 gcode += gcodegen.writer().retract();
-                gcode += gcodegen.writer().travel_to_z(z, "Travel down to the last wipe tower layer.");
+                gcode += gcodegen.writer().travel_to_z(z_enter, "Travel down to the last wipe tower layer.");
                 gcode += gcodegen.writer().unretract();
             }
         }
@@ -1188,7 +1198,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         int toolchange_temp_override = -1;
         int interface_temp = -1;
         if (tcr.priming || (new_extruder_id >= 0 && needs_toolchange)) {
-            if (is_ramming)
+            if (is_ramming || tcr.is_finish_first)
                 gcodegen.m_wipe.reset_path();                                           // We don't want wiping on the ramming lines.
             if (gcodegen.config().enable_tower_interface_features && tcr.is_contact) {
                 interface_temp = gcodegen.config().filament_tower_interface_print_temp.get_at(new_extruder_id);
@@ -1198,9 +1208,9 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             }
             toolchange_gcode_str = gcodegen.set_extruder(new_extruder_id, tcr.print_z, false, toolchange_temp_override); // TODO: toolchange_z vs print_z
             if (gcodegen.config().enable_prime_tower) {
-                deretraction_str += gcodegen.writer().travel_to_z(z, "Force restore layer Z", true);
+                deretraction_str += gcodegen.writer().travel_to_z(z_wipe, "Force restore layer Z", true);
                 Vec3d position{gcodegen.writer().get_position()};
-                position.z() = z;
+                position.z() = z_wipe;
                 gcodegen.writer().set_position(position);
                 deretraction_str += gcodegen.unretract();
             }
@@ -1351,7 +1361,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         config.set_key_value("deretraction_from_wipe_tower_generator", new ConfigOptionString(deretraction_str));
         config.set_key_value("layer_num", new ConfigOptionInt(gcodegen.m_layer_index));
         config.set_key_value("layer_z", new ConfigOptionFloat(tcr.print_z));
-        config.set_key_value("toolchange_z", new ConfigOptionFloat(z));
+        config.set_key_value("toolchange_z", new ConfigOptionFloat(z_wipe));
 
         std::string tcr_gcode,
             tcr_escaped_gcode = gcodegen.placeholder_parser_process("tcr_rotated_gcode", tcr_rotated_gcode, new_extruder_id, &config);
@@ -1367,13 +1377,31 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             gcodegen.m_pa_processor->resetPreviousPA(gcodegen.config().pressure_advance.get_at(new_extruder_id));
         }
 
+        // Prevent leaving-tower wipe from inheriting a stale feedrate from the previous extruder.
+        if (tcr.has_separate_blocks || multi_nozzle_diameter_mode_enabled(gcodegen.config())) {
+            double exit_wipe_speed = std::max(10.0, gcodegen.config().get_abs_value("wipe_speed"));
+            if (gcodegen.config().wipe_tower_max_purge_speed.value > 0.)
+                exit_wipe_speed = std::min(exit_wipe_speed, gcodegen.config().wipe_tower_max_purge_speed.value);
+            gcodegen.writer().set_current_speed(exit_wipe_speed * 60.0);
+        }
+
         // A phony move to the end position at the wipe tower.
         gcodegen.writer().travel_to_xy((end_pos + plate_origin_2d).cast<double>());
+        if (tcr.has_separate_blocks) {
+            Vec3d exit_pos = gcodegen.writer().get_position();
+            exit_pos.z() = z_exit;
+            gcodegen.writer().set_position(exit_pos);
+        }
         gcodegen.set_last_pos(wipe_tower_point_to_object_point(gcodegen, end_pos + plate_origin_2d));
-        if (!is_approx(z, current_z)) {
-            gcode += gcodegen.writer().retract();
-            gcode += gcodegen.writer().travel_to_z(current_z, "Travel back up to the topmost object layer.");
-            gcode += gcodegen.writer().unretract();
+        if (!is_approx(z_exit, current_z)) {
+            gcodegen.m_wipe.reset_path();
+            if (z_exit < current_z) {
+                gcode += gcodegen.writer().retract();
+                gcode += gcodegen.writer().travel_to_z(current_z, "Travel back up to the topmost object layer.", true);
+                gcode += gcodegen.writer().unretract();
+            } else {
+                gcodegen.m_need_change_layer_lift_z = true;
+            }
         }
 
         else {
@@ -1419,33 +1447,37 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                 if (it != std::string::npos) {
                     // remove the tag and remember we saw it
                     never_skip = true;
-                    line.erase(it, it + WipeTower::never_skip_tag().size());
+                    line.erase(it, WipeTower::never_skip_tag().size());
                 }
                 std::ostringstream line_out;
                 std::istringstream line_str(line);
                 line_str >> std::noskipws; // don't skip whitespace
                 char ch = 0;
+                bool has_xy = false;
                 while (line_str >> ch) {
-                    if (ch == 'X' || ch == 'Y')
+                    if (ch == 'X' || ch == 'Y') {
+                        has_xy = true;
                         line_str >> (ch == 'X' ? pos.x() : pos.y());
-                    else
+                    } else
                         line_out << ch;
                 }
                 // Strip original wipe tower X/Y even if position unchanged (fixes out of bed moves).
                 line = line_out.str();
 
-                transformed_pos = trans_pos(pos);
+                if (has_xy) {
+                    transformed_pos = trans_pos(pos);
 
-                if (transformed_pos != old_pos || never_skip) {
-                    std::ostringstream oss;
-                    oss << std::fixed << std::setprecision(3) << cur_gcode_start;
-                    if (transformed_pos.x() != old_pos.x() || never_skip)
-                        oss << " X" << transformed_pos.x() - extruder_offset.x();
-                    if (transformed_pos.y() != old_pos.y() || never_skip)
-                        oss << " Y" << transformed_pos.y() - extruder_offset.y();
-                    oss << " ";
-                    line.replace(line.find(cur_gcode_start), 3, oss.str());
-                    old_pos = transformed_pos;
+                    if (transformed_pos != old_pos || never_skip) {
+                        std::ostringstream oss;
+                        oss << std::fixed << std::setprecision(3) << cur_gcode_start;
+                        if (transformed_pos.x() != old_pos.x() || never_skip)
+                            oss << " X" << transformed_pos.x() - extruder_offset.x();
+                        if (transformed_pos.y() != old_pos.y() || never_skip)
+                            oss << " Y" << transformed_pos.y() - extruder_offset.y();
+                        oss << " ";
+                        line.replace(line.find(cur_gcode_start), 3, oss.str());
+                        old_pos = transformed_pos;
+                    }
                 }
             }
 

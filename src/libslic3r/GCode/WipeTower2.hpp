@@ -11,6 +11,7 @@
 
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Polygon.hpp"
+#include "ToolOrdering.hpp"
 #include "WipeTower.hpp"
 namespace Slic3r
 {
@@ -49,6 +50,18 @@ public:
     void set_extruder(size_t idx, const PrintConfig& config);
     // Multi-diameter: restrict the shared tower line width to the nozzles that actually print the tower.
     void set_tower_nozzle_diameter(float diameter);
+
+    // Multi-diameter blocked tower (Type 2): activate independent per-nozzle-diameter blocks when G > 1.
+    void set_diameter_groups(const std::vector<float> &group_diameters,
+                             const std::map<unsigned int, int> &filament_to_group);
+    bool use_diameter_blocks() const { return m_use_diameter_blocks; }
+
+    // Begin planning one model layer in diameter-blocked mode (maintains 1-to-1 layer alignment).
+    void begin_layer_plan(float model_z,
+                          float tower_z,
+                          float tower_h,
+                          const std::vector<WipeTowerBlockLayerPlan> &block_plans,
+                          const WipeTowerBlockLayerPlan &wall_plan);
 
 	// Appends into internal structure m_plan containing info about the future wipe tower
 	// to be used before building begins. The entries must be added ordered in z.
@@ -275,6 +288,45 @@ private:
     } m_bed_shape;
     float m_bed_width; // width of the bed bounding box
     Vec2f m_bed_bottom_left; // bottom-left corner coordinates (for rectangular beds)
+    Polygon m_bed_polygon; // printable area polygon for first-layer brim clipping
+
+    // Multi-nozzle diameter blocked tower state (active only when multi_nozzle_diameter_mode && G > 1).
+    struct DiameterBlock {
+        int   group_id        = 0;
+        float nozzle_diameter = 0.4f;
+        float line_width      = 0.5f;   // Width_To_Nozzle_Ratio * nozzle_diameter
+        float start_depth     = 0.f;    // Y start offset inside unified tower box
+        float max_depth       = 0.f;    // Max required Y depth across all Z planes (incl. shared-Z accumulation)
+        float cur_depth       = 0.f;    // Consumed Y depth on currently open Z plane
+        float current_z       = 0.f;
+        float current_h       = 0.f;
+        bool  is_open         = false;  // True while current Z plane supports cross-layer sharing
+        int   last_tool       = -1;     // Last tool that extruded in this block
+    };
+    bool                        m_use_diameter_blocks = false;
+    std::vector<float>          m_tower_diameter_groups;
+    std::map<unsigned int, int> m_filament_to_diameter_group;
+    std::vector<DiameterBlock>  m_blocks;
+
+    int filament_to_group(size_t tool) const {
+        auto it = m_filament_to_diameter_group.find(unsigned(tool));
+        if (it != m_filament_to_diameter_group.end())
+            return it->second;
+        if (!m_tower_diameter_groups.empty()) {
+            const float d = std::round(tool_nozzle_diameter(tool) * 100.f) / 100.f;
+            int best = 0;
+            float best_diff = std::abs(m_tower_diameter_groups[0] - d);
+            for (size_t g = 1; g < m_tower_diameter_groups.size(); ++g) {
+                const float diff = std::abs(m_tower_diameter_groups[g] - d);
+                if (diff < best_diff) {
+                    best_diff = diff;
+                    best = int(g);
+                }
+            }
+            return best;
+        }
+        return -1;
+    }
 
 	float m_perimeter_width = 0.4f * Width_To_Nozzle_Ratio; // Width of an extrusion line, also a perimeter spacing for 100% infill.
 	// Smallest nozzle printing the tower. Mixed nozzle diameters share one tower wall width that every
@@ -379,6 +431,9 @@ private:
 
 	// Calculates depth for all layers and propagates them downwards
 	void plan_tower();
+    void plan_tower_blocks();
+    void generate_blocked(std::vector<std::vector<WipeTower::ToolChangeResult>> &result,
+                          std::vector<std::vector<WipeTower::ToolChangeResult>> &local_z_result);
 
     // Goes through m_plan, calculates border and finish_layer extrusions and subtracts them from last wipe
     void save_on_last_wipe();
@@ -390,15 +445,21 @@ private:
             size_t new_tool;
 			float required_depth;
             float ramming_depth;
+            float wiping_depth;
             float first_wipe_line;
             float wipe_volume;
 			float wipe_volume_total;
-            ToolChange(size_t old, size_t newtool, float depth=0.f, float ramming_depth=0.f, float fwl=0.f, float wv=0.f)
-            : old_tool{old}, new_tool{newtool}, required_depth{depth}, ramming_depth{ramming_depth}, first_wipe_line{fwl}, wipe_volume{wv}, wipe_volume_total{wv} {}
+            ToolChange(size_t old, size_t newtool, float depth=0.f, float ramming_depth=0.f, float fwl=0.f, float wv=0.f, float wd=-1.f)
+            : old_tool{old}, new_tool{newtool}, required_depth{depth}, ramming_depth{ramming_depth},
+              wiping_depth{wd >= 0.f ? wd : std::max(0.f, depth - ramming_depth)},
+              first_wipe_line{fwl}, wipe_volume{wv}, wipe_volume_total{wv} {}
 		};
 		float z;		// z position of the layer
 		float height;	// layer height
 		float depth;	// depth of the layer based on all layers above
+        float model_z = 0.f; // nominal model layer Z (blocked mode)
+        std::vector<WipeTowerBlockLayerPlan> block_plans;
+        WipeTowerBlockLayerPlan              wall_plan;
 		float toolchanges_depth() const
         {
             float sum = 0.f;
@@ -453,6 +514,13 @@ private:
     // Orca: shared depth/volume calculation for normal and Local-Z toolchanges.
     WipeTowerInfo::ToolChange make_toolchange(unsigned int old_tool, unsigned int new_tool,
                                               float layer_height_par, float wipe_volume);
+    WipeTowerInfo::ToolChange make_toolchange_blocked(unsigned int old_tool, unsigned int new_tool,
+                                                      float old_block_h, float new_block_h, float wipe_volume);
+    WipeTower::ToolChangeResult tool_change_blocked(size_t tool, const WipeTowerInfo::ToolChange *tc_ptr = nullptr);
+    WipeTower::ToolChangeResult finish_block(int group_id, size_t tool, bool solid_infill, bool is_first_layer, float reserved_front_depth = 0.f);
+    WipeTower::ToolChangeResult finish_block_single(int group_id, size_t tool, bool solid_infill, bool is_first_layer, float reserved_front_depth, float pass_z, float pass_h);
+    WipeTower::ToolChangeResult finish_outer_wall(size_t tool, float wall_z, float wall_h, bool is_first_layer);
+    WipeTower::ToolChangeResult finish_outer_wall_single(size_t tool, float pass_z, float pass_h, bool is_first_layer, bool emit_brim);
     // Set while generating a Local-Z pass toolchange so tool_change() uses its
     // reserved depth instead of searching the normal layer sequence.
     const WipeTowerInfo::ToolChange *m_active_local_z_tool_change { nullptr };
@@ -471,7 +539,8 @@ private:
 	void toolchange_Change(
 		WipeTowerWriter2 &writer,
         const size_t		new_tool,
-		const std::string& 		new_material);
+		const std::string& 		new_material,
+        const Vec2f        *override_xy_after_change = nullptr);
 	
 	void toolchange_Load(
 		WipeTowerWriter2 &writer,

@@ -125,6 +125,17 @@ struct FilamentChangeStats
 };
 
 
+struct WipeTowerBlockLayerPlan
+{
+    bool   active        = false; // This block has activity (unload / wipe / support backfill) on this model layer
+    bool   new_z_layer   = false; // True to open a new Z plane; false to reuse the previous unclosed Z plane
+    bool   close_block   = false; // Close/fill remaining area of this block at the end of this model layer
+    bool   solid_infill  = false; // Use solid infill (first layer or transition cap before finer nozzle)
+    double print_z       = 0.0;   // Top print Z of this block's current plane
+    double layer_height  = 0.0;   // Layer height of this block's current plane
+    int    executor_tool = -1;    // Active tool executing backfill/wall (-1 means block's own wiping/unloading tool)
+};
+
 class LayerTools
 {
 public:
@@ -169,6 +180,9 @@ public:
     // be able to print it in one pass. plan_wipe_tower_z() fills it; outside multi-diameter mode it is
     // simply print_z.
     coordf_t                    wipe_tower_print_z = 0.;
+    // Multi nozzle diameter (Type 2 diameter-blocked wipe tower): per-diameter-group block plans and unified outer wall plan.
+    std::vector<WipeTowerBlockLayerPlan> wipe_tower_block_plans;
+    WipeTowerBlockLayerPlan              wipe_tower_wall_plan;
     // Custom G-code (color change, extruder switch, pause) to be performed before this layer starts to print.
     const CustomGCode::Item    *custom_gcode = nullptr;
 
@@ -211,6 +225,8 @@ public:
         m_stats_by_single_extruder.clear();
         m_stats_by_multi_extruder_best.clear();
         m_stats_by_multi_extruder_curr.clear();
+        m_tower_diameter_groups.clear();
+        m_filament_to_diameter_group.clear();
     }
 
     // Only valid for non-sequential print:
@@ -227,6 +243,14 @@ public:
 
     // For a multi-material print, the printing extruders are ordered in the order they shall be primed.
     const std::vector<unsigned int>& all_extruders() const { return m_all_printing_extruders; }
+
+    // Multi nozzle diameter: sorted unique nozzle diameters (mm, rounded to 0.01) participating in this print,
+    // and mapping from 0-based physical filament id to group index [0, G-1] (-1 if unmapped).
+    const std::vector<float>& tower_diameter_groups() const { return m_tower_diameter_groups; }
+    int filament_to_diameter_group(unsigned int fid) const {
+        auto it = m_filament_to_diameter_group.find(fid);
+        return it != m_filament_to_diameter_group.end() ? it->second : -1;
+    }
 
     // Find LayerTools with the closest print_z.
     const LayerTools&	tools_for_layer(coordf_t print_z) const;
@@ -299,6 +323,9 @@ private:
     FilamentChangeStats        m_stats_by_single_extruder;
     FilamentChangeStats        m_stats_by_multi_extruder_curr;
     FilamentChangeStats        m_stats_by_multi_extruder_best;
+
+    std::vector<float>          m_tower_diameter_groups;
+    std::map<unsigned int, int> m_filament_to_diameter_group;
 
     int                        most_used_extruder;
 };

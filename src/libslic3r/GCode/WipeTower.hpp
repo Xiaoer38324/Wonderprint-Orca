@@ -122,6 +122,12 @@ public:
 			return e_length;
 		}
 		bool force_travel = false;
+
+        // Multi-nozzle diameter blocked wipe tower (Type 2)
+        bool  has_separate_blocks = false; // Blocked-tower mode marker
+        float unload_print_z      = -1.f;  // Unload Z in old nozzle's block (<0 means same as print_z)
+        float exit_print_z        = -1.f;  // Actual exit Z at end of this TCR (after merged block/wall finish)
+        Vec2f wipe_start_pos      = Vec2f::Zero(); // Wipe start position in new nozzle's block (tower-local)
 	};
 
     struct box_coordinates

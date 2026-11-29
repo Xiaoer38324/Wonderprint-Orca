@@ -3575,6 +3575,18 @@ void Print::_make_wipe_tower()
             wipe_tower.set_tower_nozzle_diameter(tower_nozzle_diameter);
         }
 
+        // Multi-diameter blocked tower (Type 2): enable independent per-diameter blocks when G > 1.
+        if (multi_nozzle_diameter_mode_enabled(m_full_print_config) &&
+            m_wipe_tower_data.tool_ordering.tower_diameter_groups().size() > 1) {
+            std::map<unsigned int, int> fid_to_group;
+            for (unsigned int fid : m_wipe_tower_data.tool_ordering.all_extruders()) {
+                const int g = m_wipe_tower_data.tool_ordering.filament_to_diameter_group(fid);
+                if (g >= 0)
+                    fid_to_group[fid] = g;
+            }
+            wipe_tower.set_diameter_groups(m_wipe_tower_data.tool_ordering.tower_diameter_groups(), fid_to_group);
+        }
+
         m_wipe_tower_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
             wipe_tower.prime((float)this->skirt_first_layer_height(), m_wipe_tower_data.tool_ordering.all_extruders(), false));
 
@@ -3673,8 +3685,16 @@ void Print::_make_wipe_tower()
                 // tool_ordering.front(): empty grid layers swallowed by the first band are dropped.
                 const bool first_layer = first_tower_layer;
                 first_tower_layer = false;
-                wipe_tower.plan_toolchange(tower_print_z(layer_tools), tower_layer_h(layer_tools), current_extruder_id,
-                                           current_extruder_id, false);
+                if (wipe_tower.use_diameter_blocks()) {
+                    wipe_tower.begin_layer_plan(float(layer_tools.print_z),
+                                                tower_print_z(layer_tools),
+                                                tower_layer_h(layer_tools),
+                                                layer_tools.wipe_tower_block_plans,
+                                                layer_tools.wipe_tower_wall_plan);
+                } else {
+                    wipe_tower.plan_toolchange(tower_print_z(layer_tools), tower_layer_h(layer_tools), current_extruder_id,
+                                               current_extruder_id, false);
+                }
 
                 // Orca: plan Local-Z pass toolchanges before the nominal layer
                 // toolchanges; GCode emits them in this exact order.
@@ -3739,26 +3759,30 @@ void Print::_make_wipe_tower()
         m_wipe_tower_data.rib_offset        = wipe_tower.get_rib_offset();
 
         // Unload the current filament over the purge tower.
-        const float last_tower_z = tower_print_z(m_wipe_tower_data.tool_ordering.back());
-        const float last_tower_h = tower_layer_h(m_wipe_tower_data.tool_ordering.back());
-        if (m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions > 0) {
-            // The wipe tower goes up to the last layer of the print.
-            if (wipe_tower.layer_finished()) {
-                // The wipe tower is printed to the top of the print and it has no space left for the final extruder purge.
-                // Lift Z to the next layer.
-                wipe_tower.set_layer(float(last_tower_z + last_tower_h), float(last_tower_h), 0, false,
-                                     true);
-            } else {
-                // There is yet enough space at this layer of the wipe tower for the final purge.
-            }
+        if (wipe_tower.use_diameter_blocks()) {
+            m_wipe_tower_data.final_purge = Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int) (-1)));
         } else {
-           // The wipe tower ends before the last print layer: above the last tool change there are only layers of a
-    // single filament, so no wipe tower is printed there. Perform the final purge on top of the tower instead
-    // of at the last print layer - the tower does not exist there, so the purge would be printed in mid air.
-    assert(m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions == 0);
-    wipe_tower.set_layer(float(last_tower_z + last_tower_h), float(last_tower_h), 0, false, true);
+            const float last_tower_z = tower_print_z(m_wipe_tower_data.tool_ordering.back());
+            const float last_tower_h = tower_layer_h(m_wipe_tower_data.tool_ordering.back());
+            if (m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions > 0) {
+                // The wipe tower goes up to the last layer of the print.
+                if (wipe_tower.layer_finished()) {
+                    // The wipe tower is printed to the top of the print and it has no space left for the final extruder purge.
+                    // Lift Z to the next layer.
+                    wipe_tower.set_layer(float(last_tower_z + last_tower_h), float(last_tower_h), 0, false,
+                                         true);
+                } else {
+                    // There is yet enough space at this layer of the wipe tower for the final purge.
+                }
+            } else {
+               // The wipe tower ends before the last print layer: above the last tool change there are only layers of a
+        // single filament, so no wipe tower is printed there. Perform the final purge on top of the tower instead
+        // of at the last print layer - the tower does not exist there, so the purge would be printed in mid air.
+        assert(m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions == 0);
+        wipe_tower.set_layer(float(last_tower_z + last_tower_h), float(last_tower_h), 0, false, true);
+            }
+            m_wipe_tower_data.final_purge = Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int) (-1)));
         }
-        m_wipe_tower_data.final_purge = Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int) (-1)));
 
         m_wipe_tower_data.used_filament         = wipe_tower.get_used_filament();
         m_wipe_tower_data.number_of_toolchanges = wipe_tower.get_number_of_toolchanges();

@@ -1,6 +1,7 @@
 #include "ExtrusionEntity.hpp"
 // #include "ColorMix.hpp"
 #include "Print.hpp"
+#include "AdaptiveLayerMerge.hpp"
 #include "ToolOrdering.hpp"
 #include "Layer.hpp"
 #include "ClipperUtils.hpp"
@@ -976,10 +977,198 @@ void ToolOrdering::fill_wipe_tower_partitions(const PrintConfig &config, coordf_
 // layer has to be inserted into the tool ordering.
 void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
 {
-    constexpr double tower_h_min_factor = 0.20; // 0.2 D is the thinnest bead a nozzle can lay down
-    constexpr double tower_h_max_factor = 0.70; // 0.7 D is the thickest one
-    constexpr double max_z_lag          = 1.5;  // never let the tower fall further behind the model
-    constexpr double max_z_lead         = 0.25; // and never let it run far ahead of it
+    m_tower_diameter_groups.clear();
+    m_filament_to_diameter_group.clear();
+    for (LayerTools &lt : m_layer_tools) {
+        lt.wipe_tower_block_plans.clear();
+        lt.wipe_tower_wall_plan = WipeTowerBlockLayerPlan{};
+    }
+
+    // Keep Type 1 (BBL) wipe tower behavior completely unchanged.
+    if (m_print != nullptr && m_print->wipe_tower_type() != WipeTowerType::Type2) {
+        constexpr double tower_h_min_factor = 0.20; // 0.2 D is the thinnest bead a nozzle can lay down
+        constexpr double tower_h_max_factor = 0.70; // 0.7 D is the thickest one
+        constexpr double max_z_lag          = 1.5;  // never let the tower fall further behind the model
+        constexpr double max_z_lead         = 0.25; // and never let it run far ahead of it
+
+        std::vector<size_t> layers;
+        layers.reserve(m_layer_tools.size());
+        for (size_t i = 0; i < m_layer_tools.size(); ++i)
+            if (m_layer_tools[i].has_wipe_tower)
+                layers.push_back(i);
+        if (layers.empty())
+            return;
+
+        auto nozzle_of = [&config](unsigned int filament_id) -> double {
+            const double diameter = double(nozzle_diameter_for_filament(config, filament_id + 1));
+            return diameter > EPSILON ? diameter : 0.4;
+        };
+
+        auto tools_of = [this, &layers](size_t k) -> std::vector<unsigned int> {
+            std::vector<unsigned int> tools = m_layer_tools[layers[k]].extruders;
+            if (k > 0 && !m_layer_tools[layers[k - 1]].extruders.empty())
+                tools.push_back(m_layer_tools[layers[k - 1]].extruders.back());
+            for (size_t back = k; tools.empty() && back > 0; --back)
+                tools = m_layer_tools[layers[back - 1]].extruders;
+            if (tools.empty())
+                for (size_t forward = k + 1; tools.empty() && forward < layers.size(); ++forward)
+                    tools = m_layer_tools[layers[forward]].extruders;
+            return tools;
+        };
+
+        const size_t n = layers.size();
+        std::vector<double> model_z(n), h_min(n), h_max(n), upper(n), tower_z(n);
+        for (size_t k = 0; k < n; ++k) {
+            model_z[k] = double(m_layer_tools[layers[k]].print_z);
+            h_min[k]   = tower_h_min_factor;
+            h_max[k]   = tower_h_max_factor;
+            const std::vector<unsigned int> tools = tools_of(k);
+            if (! tools.empty()) {
+                h_min[k] = 0.;
+                h_max[k] = 0.;
+                for (unsigned int tool : tools) {
+                    h_min[k] = std::max(h_min[k], tower_h_min_factor * nozzle_of(tool));
+                    h_max[k] = std::max(h_max[k], tower_h_max_factor * nozzle_of(tool));
+                }
+            }
+            if (h_min[k] <= EPSILON)
+                h_min[k] = 0.04;
+            if (h_max[k] < h_min[k])
+                h_max[k] = h_min[k];
+        }
+
+        upper[n - 1] = model_z[n - 1] + max_z_lead;
+        for (size_t k = n - 1; k > 0; --k)
+            upper[k - 1] = std::min(model_z[k - 1], upper[k] - h_min[k]);
+
+        tower_z[0] = model_z[0];
+        for (size_t k = 1; k < n; ++k) {
+            const double model_delta = std::max(0., model_z[k] - model_z[k - 1]);
+            const double preferred   = std::clamp(model_delta, h_min[k], h_max[k]);
+            double       z           = tower_z[k - 1] + preferred;
+
+            z = std::min(z, upper[k]);
+            z = std::max(z, tower_z[k - 1] + h_min[k]);
+
+            const double lag_floor = model_z[k] - max_z_lag;
+            if (z < lag_floor)
+                z = std::max(tower_z[k - 1] + h_min[k], lag_floor);
+
+            const double lead_cap = model_z[k] + max_z_lead;
+            if (z > lead_cap)
+                z = std::max(tower_z[k - 1] + h_min[k], lead_cap);
+
+            tower_z[k] = z;
+        }
+
+        for (size_t k = 0; k < n; ++k) {
+            LayerTools &lt             = m_layer_tools[layers[k]];
+            const double previous_z    = k == 0 ? 0. : tower_z[k - 1];
+            lt.wipe_tower_print_z      = tower_z[k];
+            lt.wipe_tower_layer_height = tower_z[k] - previous_z;
+        }
+        return;
+    }
+
+    // Type 2 multi-nozzle diameter planner: cluster participating filaments by nozzle diameter (0.01 mm).
+    std::vector<unsigned int> used_filaments;
+    for (const LayerTools &lt : m_layer_tools)
+        append(used_filaments, lt.extruders);
+    sort_remove_duplicates(used_filaments);
+    if (used_filaments.empty())
+        return;
+
+    auto rounded_nozzle_of = [&config](unsigned int fid) -> float {
+        float d = nozzle_diameter_for_filament(config, fid + 1);
+        if (d <= 0.f)
+            d = 0.4f;
+        return std::round(d * 100.f) / 100.f;
+    };
+
+    for (unsigned int fid : used_filaments) {
+        const float d = rounded_nozzle_of(fid);
+        if (std::find_if(m_tower_diameter_groups.begin(), m_tower_diameter_groups.end(),
+                         [d](float existing) { return std::abs(existing - d) < 0.005f; }) == m_tower_diameter_groups.end())
+            m_tower_diameter_groups.push_back(d);
+    }
+    std::sort(m_tower_diameter_groups.begin(), m_tower_diameter_groups.end());
+
+    const size_t G = m_tower_diameter_groups.size();
+    std::vector<std::vector<unsigned int>> group_filaments(G);
+    for (unsigned int fid : used_filaments) {
+        const float d = rounded_nozzle_of(fid);
+        for (size_t g = 0; g < G; ++g) {
+            if (std::abs(m_tower_diameter_groups[g] - d) < 0.005f) {
+                m_filament_to_diameter_group[fid] = int(g);
+                group_filaments[g].push_back(fid);
+                break;
+            }
+        }
+    }
+
+    // Per-group legal layer height window [h_min, h_max] and preferred native height h_pref.
+    std::vector<double> h_min(G, 0.0), h_max(G, 0.0), h_pref(G, 0.0);
+    double base_grid_lh = 0.0;
+    if (m_print != nullptr && !m_print->objects().empty())
+        base_grid_lh = m_print->objects().front()->slicing_parameters().layer_height;
+    else if (m_print_object_ptr != nullptr)
+        base_grid_lh = m_print_object_ptr->slicing_parameters().layer_height;
+
+    const double min_grid_d = (m_print_full_config != nullptr && layer_grid_nozzle_diameter(*m_print_full_config) > EPSILON)
+        ? layer_grid_nozzle_diameter(*m_print_full_config)
+        : double(m_tower_diameter_groups.front());
+
+    for (size_t g = 0; g < G; ++g) {
+        const double D = double(m_tower_diameter_groups[g]);
+        const double def_min = 0.20 * D;
+        const double def_max = 0.70 * D;
+        double cfg_min = 0.0;
+        double cfg_max = std::numeric_limits<double>::max();
+        bool has_cfg_min = false;
+        bool has_cfg_max = false;
+        for (unsigned int fid : group_filaments[g]) {
+            if (fid < config.nozzle_diameter.values.size()) {
+                if (fid < config.min_layer_height.values.size() && config.min_layer_height.values[fid] > EPSILON) {
+                    cfg_min = std::max(cfg_min, config.min_layer_height.values[fid]);
+                    has_cfg_min = true;
+                }
+                if (fid < config.max_layer_height.values.size() && config.max_layer_height.values[fid] > EPSILON) {
+                    cfg_max = std::min(cfg_max, config.max_layer_height.values[fid]);
+                    has_cfg_max = true;
+                }
+            }
+        }
+        h_min[g] = has_cfg_min ? std::max(def_min, cfg_min) : def_min;
+        h_max[g] = has_cfg_max ? std::min(def_max, cfg_max) : def_max;
+        if (h_min[g] <= EPSILON)
+            h_min[g] = def_min;
+        if (h_max[g] < h_min[g] - EPSILON) {
+            h_min[g] = def_min;
+            h_max[g] = def_max;
+        }
+        if (base_grid_lh > EPSILON) {
+            const size_t band = adaptive_layer_band_size(D, min_grid_d, base_grid_lh);
+            h_pref[g] = std::clamp(double(band) * base_grid_lh, h_min[g], h_max[g]);
+        } else {
+            h_pref[g] = std::clamp(0.5 * D, h_min[g], h_max[g]);
+        }
+    }
+
+    // First-layer anchoring: skip leading support-only layers below initial_layer_print_height that have no toolchanges.
+    const double initial_layer_h = std::max(0.0, config.initial_layer_print_height.value);
+    {
+        int prev_tool = -1;
+        for (LayerTools &lt : m_layer_tools) {
+            if (lt.print_z >= initial_layer_h - EPSILON)
+                break;
+            const bool has_tc = lt.extruders.size() > 1 ||
+                                (prev_tool != -1 && !lt.extruders.empty() && int(lt.extruders.front()) != prev_tool);
+            if (!has_tc && lt.has_wipe_tower)
+                lt.has_wipe_tower = false;
+            if (!lt.extruders.empty())
+                prev_tool = int(lt.extruders.back());
+        }
+    }
 
     std::vector<size_t> layers;
     layers.reserve(m_layer_tools.size());
@@ -989,85 +1178,412 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
     if (layers.empty())
         return;
 
-    auto nozzle_of = [&config](unsigned int filament_id) -> double {
-        const double diameter = double(nozzle_diameter_for_filament(config, filament_id + 1));
-        return diameter > EPSILON ? diameter : 0.4;
-    };
-
-    // Nozzles that may extrude on the tower at this layer. The model tools are a good superset: the
-    // finish layer uses one of them as well. A layer with no tools of its own (a raft layer or a band
-    // swallow layer) inherits the previous layer's set.
-    auto tools_of = [this, &layers](size_t k) -> std::vector<unsigned int> {
-        std::vector<unsigned int> tools = m_layer_tools[layers[k]].extruders;
-        // The finish wall / sparse fill of this layer may be printed by the tool that was already in the
-        // machine, i.e. the last tool of the previous tower layer. It has to fit the layer height as well.
-        if (k > 0 && !m_layer_tools[layers[k - 1]].extruders.empty())
-            tools.push_back(m_layer_tools[layers[k - 1]].extruders.back());
-        for (size_t back = k; tools.empty() && back > 0; --back)
-            tools = m_layer_tools[layers[back - 1]].extruders;
-        if (tools.empty())
-            for (size_t forward = k + 1; tools.empty() && forward < layers.size(); ++forward)
-                tools = m_layer_tools[layers[forward]].extruders;
-        return tools;
-    };
-
     const size_t n = layers.size();
-    std::vector<double> model_z(n), h_min(n), h_max(n), upper(n), tower_z(n);
-    for (size_t k = 0; k < n; ++k) {
+    std::vector<double> model_z(n);
+    for (size_t k = 0; k < n; ++k)
         model_z[k] = double(m_layer_tools[layers[k]].print_z);
-        h_min[k]   = tower_h_min_factor;
-        h_max[k]   = tower_h_max_factor;
-        const std::vector<unsigned int> tools = tools_of(k);
-        if (! tools.empty()) {
-            h_min[k] = 0.;
-            h_max[k] = 0.;
-            for (unsigned int tool : tools) {
-                h_min[k] = std::max(h_min[k], tower_h_min_factor * nozzle_of(tool));
-                h_max[k] = std::max(h_max[k], tower_h_max_factor * nozzle_of(tool));
+
+    // Simplified single-diameter path (G <= 1): keep first layer >= initial_layer_print_height and prune thin sparse layers.
+    if (G <= 1) {
+        int running_tool = -1;
+        size_t next_layer_pos = 0;
+        std::vector<bool> layer_has_tc(n, false);
+        for (size_t i = 0; i < m_layer_tools.size(); ++i) {
+            const LayerTools &lt = m_layer_tools[i];
+            const bool is_tower = (next_layer_pos < n && layers[next_layer_pos] == i);
+            bool tc = false;
+            for (unsigned int t : lt.extruders) {
+                if (running_tool != -1 && int(t) != running_tool)
+                    tc = true;
+                running_tool = int(t);
+            }
+            if (is_tower) {
+                layer_has_tc[next_layer_pos] = tc;
+                ++next_layer_pos;
             }
         }
-        if (h_min[k] <= EPSILON)
-            h_min[k] = 0.04;
-        if (h_max[k] < h_min[k])
-            h_max[k] = h_min[k];
+
+        double cur_z = model_z[0];
+        double last_h = model_z[0];
+        m_layer_tools[layers[0]].wipe_tower_print_z      = cur_z;
+        m_layer_tools[layers[0]].wipe_tower_layer_height = last_h;
+
+        for (size_t k = 1; k < n; ++k) {
+            LayerTools &lt = m_layer_tools[layers[k]];
+            const double gap = model_z[k] - cur_z;
+            if (!layer_has_tc[k]) {
+                const double next_gap = (k + 1 < n) ? (model_z[k + 1] - cur_z) : 0.0;
+                const bool too_thin = gap < h_min[0] - EPSILON;
+                const bool can_skip = gap < h_pref[0] - EPSILON && (k + 1 < n) && next_gap <= h_max[0] + EPSILON;
+                if (too_thin || can_skip) {
+                    lt.has_wipe_tower = false;
+                    continue;
+                }
+            }
+            const double step = std::min(std::max(0.0, gap), h_max[0]);
+            if (step > EPSILON) {
+                cur_z += step;
+                last_h = step;
+            }
+            lt.wipe_tower_print_z      = cur_z;
+            lt.wipe_tower_layer_height = last_h;
+        }
+        return;
     }
 
-    // Backward pass: keep enough room for the following layer's minimum thickness.
-    upper[n - 1] = model_z[n - 1] + max_z_lead;
-    for (size_t k = n - 1; k > 0; --k)
-        upper[k - 1] = std::min(model_z[k - 1], upper[k] - h_min[k]);
+    // Multi-diameter (G > 1): independent per-diameter-group block Z scheduling + unified outer wall scheduling.
+    auto tool_has_ramming = [&config](unsigned int tid) -> bool {
+        if (config.single_extruder_multi_material.value)
+            return config.enable_filament_ramming.value;
+        return config.filament_multitool_ramming.get_at(tid) &&
+               config.filament_multitool_ramming_volume.get_at(tid) > 0. &&
+               config.filament_multitool_ramming_flow.get_at(tid) > 0.;
+    };
 
-    // Forward pass: the first tower layer rests on the bed (or on the raft, exactly like the model's
-    // first printed layer), every later layer advances by the model delta clamped into the nozzle windows.
-    tower_z[0] = model_z[0];
-    for (size_t k = 1; k < n; ++k) {
-        const double model_delta = std::max(0., model_z[k] - model_z[k - 1]);
-        const double preferred   = std::clamp(model_delta, h_min[k], h_max[k]);
-        double       z           = tower_z[k - 1] + preferred;
+    bool has_any_local_z = false;
+    if (m_print != nullptr) {
+        for (const PrintObject *obj : m_print->objects()) {
+            if (!obj->local_z_sublayer_plan().empty()) {
+                has_any_local_z = true;
+                break;
+            }
+        }
+    }
 
-        // Room reserved by the backward pass, but never below the coarsest nozzle's minimum.
-        z = std::min(z, upper[k]);
-        z = std::max(z, tower_z[k - 1] + h_min[k]);
+    // Pre-scan toolchange events across all layers (including non-tower layers so running_tool stays exact).
+    std::vector<std::vector<unsigned char>> need_wipe(n, std::vector<unsigned char>(G, 0));
+    std::vector<std::vector<unsigned char>> need_unload(n, std::vector<unsigned char>(G, 0));
+    std::vector<unsigned char>              layer_has_any_tc(n, 0);
+    {
+        int running_tool = -1;
+        size_t next_layer_pos = 0;
+        for (size_t i = 0; i < m_layer_tools.size(); ++i) {
+            const LayerTools &lt = m_layer_tools[i];
+            const bool is_tower = (next_layer_pos < n && layers[next_layer_pos] == i);
+            for (unsigned int t : lt.extruders) {
+                if (running_tool != -1 && int(t) != running_tool) {
+                    if (is_tower) {
+                        layer_has_any_tc[next_layer_pos] = 1;
+                        const int g_new = filament_to_diameter_group(t);
+                        if (g_new >= 0)
+                            need_wipe[next_layer_pos][size_t(g_new)] = 1;
+                        if (tool_has_ramming(unsigned(running_tool))) {
+                            const int g_old = filament_to_diameter_group(unsigned(running_tool));
+                            if (g_old >= 0)
+                                need_unload[next_layer_pos][size_t(g_old)] = 1;
+                        }
+                    }
+                }
+                running_tool = int(t);
+            }
+            if (is_tower) {
+                // If Local-Z sublayer passes exist and multiple tools share this layer, a Local-Z pass may
+                // also wipe/unload the first extruder of this layer before the nominal pass restores it.
+                if (has_any_local_z && lt.extruders.size() > 1) {
+                    for (unsigned int t : lt.extruders) {
+                        const int g = filament_to_diameter_group(t);
+                        if (g >= 0) {
+                            need_wipe[next_layer_pos][size_t(g)] = 1;
+                            if (tool_has_ramming(t))
+                                need_unload[next_layer_pos][size_t(g)] = 1;
+                        }
+                    }
+                }
+                ++next_layer_pos;
+            }
+        }
+    }
 
-        // Guard rail: catch up a large lag in this layer. WipeTower splits the resulting thick tower layer
-        // into per-tool sub-passes, so this stays printable for every nozzle.
-        const double lag_floor = model_z[k] - max_z_lag;
-        if (z < lag_floor)
-            z = std::max(tower_z[k - 1] + h_min[k], lag_floor);
-
-        // Guard rail: do not run ahead of the model by more than the nozzle clearance.
-        const double lead_cap = model_z[k] + max_z_lead;
-        if (z > lead_cap)
-            z = std::max(tower_z[k - 1] + h_min[k], lead_cap);
-
-        tower_z[k] = z;
+    // Lookahead table: next model_z > model_z[k] where block g has its own wipe or unload (-1 if none).
+    std::vector<std::vector<double>> next_own_z(n, std::vector<double>(G, -1.0));
+    {
+        std::vector<double> upcoming(G, -1.0);
+        for (int k = int(n) - 1; k >= 0; --k) {
+            for (size_t g = 0; g < G; ++g) {
+                next_own_z[size_t(k)][g] = upcoming[g];
+                if (need_wipe[size_t(k)][g] || need_unload[size_t(k)][g])
+                    upcoming[g] = model_z[size_t(k)];
+            }
+        }
     }
 
     for (size_t k = 0; k < n; ++k) {
-        LayerTools &lt               = m_layer_tools[layers[k]];
-        const double previous_z      = k == 0 ? 0. : tower_z[k - 1];
-        lt.wipe_tower_print_z        = tower_z[k];
-        lt.wipe_tower_layer_height   = tower_z[k] - previous_z;
+        m_layer_tools[layers[k]].wipe_tower_block_plans.assign(G, WipeTowerBlockLayerPlan{});
+        m_layer_tools[layers[k]].wipe_tower_wall_plan = WipeTowerBlockLayerPlan{};
+    }
+
+    auto pick_coarsest_tool = [this](const std::vector<unsigned int> &tools) -> unsigned int {
+        unsigned int best = tools.front();
+        int best_g = filament_to_diameter_group(best);
+        for (unsigned int t : tools) {
+            const int g = filament_to_diameter_group(t);
+            if (g > best_g) {
+                best_g = g;
+                best = t;
+            }
+        }
+        return best;
+    };
+
+    auto pick_first_layer_tool = [this, &h_min, &h_max, &pick_coarsest_tool](const std::vector<unsigned int> &tools, double z0) -> unsigned int {
+        int best_tool = -1;
+        int best_g = -1;
+        for (unsigned int t : tools) {
+            const int g = filament_to_diameter_group(t);
+            if (g >= 0 && z0 >= h_min[size_t(g)] - EPSILON && z0 <= h_max[size_t(g)] + EPSILON && g > best_g) {
+                best_g = g;
+                best_tool = int(t);
+            }
+        }
+        return best_tool >= 0 ? unsigned(best_tool) : pick_coarsest_tool(tools);
+    };
+
+    std::vector<double> cur_block_z(G, 0.0);
+    std::vector<double> last_block_h(G, 0.0);
+    std::vector<int>    open_layer_idx(G, -1);
+    double              cur_wall_z = 0.0;
+    constexpr double    max_z_lag  = 0.6;
+
+    // Layer k = 0 (first tower layer): all blocks + unified outer wall + brim anchored at model_z[0].
+    {
+        LayerTools &lt0 = m_layer_tools[layers[0]];
+        const unsigned int first_tool = pick_first_layer_tool(lt0.extruders, model_z[0]);
+        for (size_t g = 0; g < G; ++g) {
+            WipeTowerBlockLayerPlan &bp = lt0.wipe_tower_block_plans[g];
+            bp.active        = true;
+            bp.new_z_layer   = true;
+            bp.close_block   = false; // finalized by next new_z_layer or post-pass
+            bp.solid_infill  = true;
+            bp.print_z       = model_z[0];
+            bp.layer_height  = model_z[0];
+            bp.executor_tool = (need_wipe[0][g] || need_unload[0][g]) ? -1 : int(first_tool);
+            cur_block_z[g]   = model_z[0];
+            last_block_h[g]  = model_z[0];
+            open_layer_idx[g] = 0;
+        }
+        WipeTowerBlockLayerPlan &wp = lt0.wipe_tower_wall_plan;
+        wp.active        = true;
+        wp.new_z_layer   = true;
+        wp.close_block   = true;
+        wp.solid_infill  = true;
+        wp.print_z       = model_z[0];
+        wp.layer_height  = model_z[0];
+        wp.executor_tool = int(first_tool);
+        cur_wall_z       = model_z[0];
+    }
+
+    // Subsequent tower layers k >= 1.
+    for (size_t k = 1; k < n; ++k) {
+        LayerTools &lt = m_layer_tools[layers[k]];
+        if (lt.extruders.empty())
+            continue;
+
+        for (size_t g = 0; g < G; ++g) {
+            WipeTowerBlockLayerPlan &bp = lt.wipe_tower_block_plans[g];
+            const double gap = model_z[k] - cur_block_z[g];
+
+            if (need_wipe[k][g] || need_unload[k][g]) {
+                const bool can_reuse = open_layer_idx[g] >= 0 &&
+                                       last_block_h[g] >= h_min[g] - EPSILON &&
+                                       last_block_h[g] <= h_max[g] + EPSILON;
+                if (gap < h_min[g] - EPSILON && can_reuse) {
+                    // Reuse existing unclosed Z plane (same Z, adjacent Y strip).
+                    auto &prev_bp = m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g];
+                    if (prev_bp.solid_infill) {
+                        bp.solid_infill      = true;
+                        prev_bp.solid_infill = false;
+                    }
+                    bp.active         = true;
+                    bp.new_z_layer    = false;
+                    bp.close_block    = false;
+                    bp.print_z        = cur_block_z[g];
+                    bp.layer_height   = last_block_h[g];
+                    bp.executor_tool  = -1;
+                    open_layer_idx[g] = int(k);
+                } else {
+                    const double step = std::min(std::max(0.0, gap), h_max[g]);
+                    if (step <= EPSILON && open_layer_idx[g] >= 0) {
+                        auto &prev_bp = m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g];
+                        if (prev_bp.solid_infill) {
+                            bp.solid_infill      = true;
+                            prev_bp.solid_infill = false;
+                        }
+                        bp.active         = true;
+                        bp.new_z_layer    = false;
+                        bp.close_block    = false;
+                        bp.print_z        = cur_block_z[g];
+                        bp.layer_height   = last_block_h[g];
+                        bp.executor_tool  = -1;
+                        open_layer_idx[g] = int(k);
+                    } else {
+                        if (open_layer_idx[g] >= 0)
+                            m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g].close_block = true;
+                        cur_block_z[g]   += step;
+                        last_block_h[g]   = step;
+                        bp.active         = true;
+                        bp.new_z_layer    = true;
+                        bp.close_block    = false;
+                        bp.print_z        = cur_block_z[g];
+                        bp.layer_height   = step;
+                        bp.executor_tool  = -1;
+                        open_layer_idx[g] = int(k);
+                    }
+                }
+            } else {
+                // Idle block on this model layer: check if an active tool can opportunistically backfill it.
+                unsigned int t_act = lt.extruders.back();
+                int best_g_act = -1;
+                for (unsigned int t : lt.extruders) {
+                    const int gt = filament_to_diameter_group(t);
+                    if (gt >= 0 && gap >= h_min[size_t(gt)] - EPSILON && gt > best_g_act) {
+                        best_g_act = gt;
+                        t_act = t;
+                    }
+                }
+                const int g_act = filament_to_diameter_group(t_act);
+                if (g_act >= 0) {
+                    const bool want_backfill = gap >= h_pref[size_t(g_act)] - EPSILON ||
+                                               gap >= max_z_lag ||
+                                               (k + 1 == n && gap >= h_min[size_t(g_act)] - EPSILON);
+                    if (want_backfill) {
+                        double step = std::min(gap, h_max[size_t(g_act)]);
+                        // Reserve at least h_min[g] vertical room before the next native event of block g.
+                        if (next_own_z[k][g] > 0.0) {
+                            const double max_allowed_z = next_own_z[k][g] - h_min[g];
+                            if (cur_block_z[g] + step > max_allowed_z + EPSILON)
+                                step = max_allowed_z - cur_block_z[g];
+                        }
+                        if (step >= h_min[size_t(g_act)] - EPSILON && step <= h_max[size_t(g_act)] + EPSILON) {
+                            if (open_layer_idx[g] >= 0)
+                                m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g].close_block = true;
+                            cur_block_z[g]   += step;
+                            last_block_h[g]   = step;
+                            bp.active         = true;
+                            bp.new_z_layer    = true;
+                            bp.close_block    = false;
+                            bp.print_z        = cur_block_z[g];
+                            bp.layer_height   = step;
+                            bp.executor_tool  = int(t_act);
+                            open_layer_idx[g] = int(k);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Unified outer wall scheduling: coarsest active tool prints single-loop wall at its native height.
+        {
+            const unsigned int t_coarse = pick_coarsest_tool(lt.extruders);
+            const int g_c = filament_to_diameter_group(t_coarse);
+            const double gap = model_z[k] - cur_wall_z;
+            const double next_gap = (k + 1 < n) ? (model_z[k + 1] - cur_wall_z) : 0.0;
+            if (g_c >= 0 && gap >= h_min[size_t(g_c)] - EPSILON &&
+                (gap >= h_pref[size_t(g_c)] - EPSILON ||
+                 (k + 1 < n && next_gap > h_max[size_t(g_c)] + EPSILON) ||
+                 (k + 1 == n))) {
+                const double step = std::min(gap, h_max[size_t(g_c)]);
+                cur_wall_z += step;
+                WipeTowerBlockLayerPlan &wp = lt.wipe_tower_wall_plan;
+                wp.active        = true;
+                wp.new_z_layer   = true;
+                wp.close_block   = true;
+                wp.print_z       = cur_wall_z;
+                wp.layer_height  = step;
+                wp.executor_tool = int(t_coarse);
+            }
+        }
+    }
+
+    // Post-pass 1: close every block's final open Z plane.
+    for (size_t g = 0; g < G; ++g)
+        if (open_layer_idx[g] >= 0)
+            m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g].close_block = true;
+
+    // Post-pass 2: if a backfill layer was later shared and never closed on its own layer, transfer its
+    // new_z_layer flag to the next active layer of that block and deactivate the empty ghost entry.
+    for (size_t g = 0; g < G; ++g) {
+        for (size_t k = 0; k < n; ++k) {
+            WipeTowerBlockLayerPlan &bp = m_layer_tools[layers[k]].wipe_tower_block_plans[g];
+            if (bp.active && bp.executor_tool != -1 && !bp.close_block) {
+                bp.active      = false;
+                bp.new_z_layer = false;
+                for (size_t j = k + 1; j < n; ++j) {
+                    WipeTowerBlockLayerPlan &bp_next = m_layer_tools[layers[j]].wipe_tower_block_plans[g];
+                    if (bp_next.active) {
+                        bp_next.new_z_layer = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Post-pass 3: mark solid transition cap on the 1-2 coarser-nozzle backfill planes immediately preceding a native wipe/unload.
+    for (size_t g = 0; g < G; ++g) {
+        struct BlockPlaneInfo {
+            size_t close_k            = 0;
+            bool   is_native          = false;
+            bool   is_coarse_backfill = false;
+        };
+        std::vector<BlockPlaneInfo> planes;
+        bool cur_native          = false;
+        bool cur_coarse_backfill = false;
+        bool in_plane            = false;
+        for (size_t k = 0; k < n; ++k) {
+            const WipeTowerBlockLayerPlan &bp = m_layer_tools[layers[k]].wipe_tower_block_plans[g];
+            if (!bp.active)
+                continue;
+            if (!in_plane || bp.new_z_layer) {
+                cur_native          = false;
+                cur_coarse_backfill = false;
+                in_plane            = true;
+            }
+            if (bp.executor_tool == -1)
+                cur_native = true;
+            else if (filament_to_diameter_group(unsigned(bp.executor_tool)) > int(g))
+                cur_coarse_backfill = true;
+            if (bp.close_block) {
+                planes.push_back({k, cur_native, !cur_native && cur_coarse_backfill});
+                in_plane = false;
+            }
+        }
+        for (size_t p = planes.size(); p-- > 1;) {
+            if (planes[p].is_native && planes[p - 1].is_coarse_backfill) {
+                for (int back = 1; back <= 2 && int(p) >= back; ++back) {
+                    if (!planes[p - size_t(back)].is_coarse_backfill)
+                        break;
+                    m_layer_tools[layers[planes[p - size_t(back)].close_k]].wipe_tower_block_plans[g].solid_infill = true;
+                }
+            }
+        }
+    }
+
+    // Post-pass 4: prune completely inactive layers and update fallback wipe_tower_print_z / layer_height.
+    double max_z_so_far = 0.0;
+    for (size_t k = 0; k < n; ++k) {
+        LayerTools &lt = m_layer_tools[layers[k]];
+        bool any_active = lt.wipe_tower_wall_plan.active;
+        double layer_max_z = lt.wipe_tower_wall_plan.active ? lt.wipe_tower_wall_plan.print_z : 0.0;
+        double layer_max_h = lt.wipe_tower_wall_plan.active ? lt.wipe_tower_wall_plan.layer_height : 0.0;
+        for (const WipeTowerBlockLayerPlan &bp : lt.wipe_tower_block_plans) {
+            if (bp.active) {
+                any_active = true;
+                if (bp.print_z > layer_max_z) {
+                    layer_max_z = bp.print_z;
+                    layer_max_h = bp.layer_height;
+                }
+            }
+        }
+        if (!any_active && !layer_has_any_tc[k]) {
+            lt.has_wipe_tower = false;
+            lt.wipe_tower_block_plans.clear();
+            lt.wipe_tower_wall_plan = WipeTowerBlockLayerPlan{};
+        } else {
+            max_z_so_far = std::max(max_z_so_far, layer_max_z);
+            lt.wipe_tower_print_z = max_z_so_far;
+            if (layer_max_h > EPSILON)
+                lt.wipe_tower_layer_height = layer_max_h;
+        }
     }
 }
 
