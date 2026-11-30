@@ -508,6 +508,16 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     }
 */
 
+    // BBS multi-diameter: merge the support areas into slabs a coarse nozzle can extrude. This has to run
+    // before generate_support_layers() installs them, because that is where the Z ladder is frozen.
+    std::map<coordf_t, SupportMergePlan::Candidate> planned_filaments;
+    std::map<coordf_t, SupportMergePlan::Candidate> planned_interface_filaments;
+    std::map<coordf_t, coordf_t>                    planned_base_heights;
+    std::map<coordf_t, coordf_t>                    planned_interface_heights;
+    merge_support_layers_multi_diameter(object, m_support_params, m_slicing_params, raft_layers,
+        bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers,
+        planned_filaments, planned_interface_filaments, planned_base_heights, planned_interface_heights);
+
     BOOST_LOG_TRIVIAL(info) << "Support generator - Creating layers";
 
 // For debugging purposes, one may want to show only some of the support extrusions.
@@ -521,6 +531,30 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     SupportGeneratorLayersPtr layers_sorted =
 #endif // SLIC3R_DEBUG
     generate_support_layers(object, raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers);
+
+    // BBS multi-diameter: hand the planned filament over to the support layers the object owns now. Matching by
+    // print_z is safe because generate_support_layers() gives every support layer a unique print_z.
+    for (SupportLayer *support_layer : object.support_layers()) {
+        auto it = planned_filaments.lower_bound(support_layer->print_z - EPSILON);
+        if (it != planned_filaments.end() && it->first <= support_layer->print_z + EPSILON) {
+            support_layer->planned_filament_id     = it->second.filament_id;
+            support_layer->planned_nozzle_diameter = it->second.nozzle_diameter;
+        }
+        auto interface_it = planned_interface_filaments.lower_bound(support_layer->print_z - EPSILON);
+        if (interface_it != planned_interface_filaments.end() &&
+            interface_it->first <= support_layer->print_z + EPSILON) {
+            support_layer->planned_interface_filament_id     = interface_it->second.filament_id;
+            support_layer->planned_interface_nozzle_diameter = interface_it->second.nozzle_diameter;
+        }
+        auto base_height_it = planned_base_heights.lower_bound(support_layer->print_z - EPSILON);
+        if (base_height_it != planned_base_heights.end() &&
+            base_height_it->first <= support_layer->print_z + EPSILON)
+            support_layer->base_slab_height = base_height_it->second;
+        auto height_it = planned_interface_heights.lower_bound(support_layer->print_z - EPSILON);
+        if (height_it != planned_interface_heights.end() &&
+            height_it->first <= support_layer->print_z + EPSILON)
+            support_layer->interface_slab_height = height_it->second;
+    }
 
     BOOST_LOG_TRIVIAL(info) << "Support generator - Generating tool paths";
 
@@ -1224,7 +1258,7 @@ namespace SupportMaterialInternal {
             // Surface supporting this layer, expanded by 0.5 * nozzle_diameter, as we consider this kind of overhang to be sufficiently supported.
             Polygons lower_grown_slices = expand(lower_layer_polygons,
                 //FIXME to mimic the decision in the perimeter generator, we should use half the external perimeter width.
-                0.5f * float(scale_(print_config.nozzle_diameter.get_at(layerm.region().config().wall_filament-1))),
+                0.5f * float(scale_(nozzle_diameter_for_filament(print_config, layerm.region().config().wall_filament))),
                 SUPPORT_SURFACES_OFFSET_PARAMETERS);
             // Collect perimeters of this layer.
             //FIXME split_at_first_point() could split a bridge mid-way
@@ -1680,6 +1714,8 @@ Layer* sync_gap_with_object_layer(const Layer& layer, const coordf_t gap_support
     float gap_synced = 0;
     if (is_top_contact) {
         Layer* lower_layer = layer.lower_layer, * last_valid_gap_layer = layer.lower_layer;
+        if (!last_valid_gap_layer)
+            return nullptr;
         while (lower_layer && gap_synced < gap_support_object) {
             last_valid_gap_layer = lower_layer;
             gap_synced += lower_layer->height;
@@ -1692,11 +1728,13 @@ Layer* sync_gap_with_object_layer(const Layer& layer, const coordf_t gap_support
             last_valid_gap_layer = last_valid_gap_layer->upper_layer;
         }
         lower_layer = last_valid_gap_layer;  // layer just below the last valid gap layer
-        if (last_valid_gap_layer->lower_layer)
+        if (last_valid_gap_layer && last_valid_gap_layer->lower_layer)
             lower_layer = last_valid_gap_layer->lower_layer;
         return lower_layer;
     }else{
         Layer* upper_layer = layer.upper_layer, * last_valid_gap_layer = layer.upper_layer;
+        if (!last_valid_gap_layer)
+            return nullptr;
         while (upper_layer && gap_synced < gap_support_object) {
             last_valid_gap_layer = upper_layer;
             gap_synced += upper_layer->height;
@@ -1709,7 +1747,7 @@ Layer* sync_gap_with_object_layer(const Layer& layer, const coordf_t gap_support
         }
         if (gap_support_object > 0) {
             upper_layer = last_valid_gap_layer;  // layer just above the last valid gap layer
-            if (last_valid_gap_layer->upper_layer)
+            if (last_valid_gap_layer && last_valid_gap_layer->upper_layer)
                 upper_layer = last_valid_gap_layer->upper_layer;
         }
         return upper_layer;
@@ -1746,12 +1784,15 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
     }
     else {
         // BBS: need to consider adaptive layer heights
-        if (print_config.independent_support_layer_height) {
+        const bool independent_support_lh = print_config.independent_support_layer_height && !layer.object()->print()->uses_multiple_nozzle_diameters();
+        if (independent_support_lh) {
             print_z = layer.bottom_z() - slicing_params.gap_support_object;
             height = 0;
         }
         else {
             Layer* synced_layer = sync_gap_with_object_layer(layer, slicing_params.gap_support_object, true);
+            if (synced_layer == nullptr)
+                return std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*>(nullptr, nullptr);
             print_z = synced_layer->print_z;
             height = synced_layer->height;
         }
@@ -1779,13 +1820,13 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
 
         // Contact layer will be printed with a normal flow, but
         // it will support layers printed with a bridging flow.
-        if (object_config.thick_bridges && SupportMaterialInternal::has_bridging_extrusions(layer) && print_config.independent_support_layer_height) {
+        if (object_config.thick_bridges && SupportMaterialInternal::has_bridging_extrusions(layer) && independent_support_lh) {
             coordf_t bridging_height = 0.;
             for (const LayerRegion* region : layer.regions())
                 bridging_height += region->region().bridging_height_avg(print_config);
             bridging_height /= coordf_t(layer.regions().size());
             // BBS: align bridging height
-            if (!print_config.independent_support_layer_height)
+            if (!independent_support_lh)
                 bridging_height = std::ceil(bridging_height / object_config.layer_height - EPSILON) * object_config.layer_height;
             coordf_t bridging_print_z = layer.print_z - bridging_height - slicing_params.gap_support_object;
             if (bridging_print_z >= min_print_z) {
@@ -1805,7 +1846,7 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
                     } else {
                         // BBS: if independent_support_layer_height is not enabled, the support layer_height should be the same as layer height.
                         // Note that for this case, adaptive layer height must be disabled.
-                        bridging_layer->height = print_config.independent_support_layer_height ? 0. : object_config.layer_height;
+                        bridging_layer->height = independent_support_lh ? 0. : object_config.layer_height;
                         // Don't know the height yet.
                         bridging_layer->bottom_z = bridging_print_z - bridging_layer->height;
                     }
@@ -2148,7 +2189,11 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
 
     // check if the sharp tails should be extended higher
     bool detect_first_sharp_tail_only = false;
-    const coordf_t extrusion_width = m_object_config->line_width.get_abs_value(object.print()->config().nozzle_diameter.get_at(object.config().support_interface_filament-1));
+    const coordf_t extrusion_width = Flow::extrusion_width_for_nozzle(
+        m_object_config->line_width,
+        float(primary_nozzle_diameter(object.print()->full_print_config())),
+        support_nozzle_diameter(&object, m_object_config->support_filament),
+        multi_nozzle_diameter_mode_enabled(object.print()->full_print_config()));
     const coordf_t extrusion_width_scaled = scale_(extrusion_width);
     if (is_auto(m_object_config->support_type.value) && g_config_support_sharp_tails && !detect_first_sharp_tail_only) {
         for (size_t layer_nr = layer_id_start; layer_nr < num_layers; layer_nr++) {
@@ -2417,7 +2462,7 @@ static inline SupportGeneratorLayer* detect_bottom_contacts(
     // with some spacing from object - it looks we don't need the actual
     // top shapes so this can be done here
     Layer* upper_layer = layer.upper_layer;
-    if (object.print()->config().independent_support_layer_height) {
+    if (object.print()->config().independent_support_layer_height && !object.print()->uses_multiple_nozzle_diameters()) {
         // If the layer is extruded with no bridging flow, support just the normal extrusions.
         layer_new.height = slicing_params.soluble_interface ?
             // Align the interface layer with the object's layer height.

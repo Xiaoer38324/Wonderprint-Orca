@@ -432,6 +432,8 @@ set(lisbslic3r_sources
     Slicing.cpp
     Slicing.hpp
     Support/SupportCommon.cpp
+    SupportMergePlan.cpp
+    SupportMergePlan.hpp
     Support/SupportCommon.hpp
     Support/SupportLayer.hpp
     Support/SupportMaterial.cpp

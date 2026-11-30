@@ -11,6 +11,7 @@
 #include "Flow.hpp"
 #include "PrintConfig.hpp"
 #include "Fill/Lightning/Generator.hpp"
+#include "SupportMergePlan.hpp"
 #include "TreeModelVolumes.hpp"
 #include "TreeSupport3D.hpp"
 
@@ -124,6 +125,19 @@ struct SupportNode
     bool           need_extra_wall = false;
     bool           is_sharp_tail   = false;
     bool           valid = true;
+    // BBS multi-diameter: set by fold_nodes_multi_diameter(). A coarse nozzle prints several node layers as
+    // one slab, so the chain is folded onto that grid before any area exists. slab_height > 0 marks a node
+    // that carries a whole slab: its disk is one extrusion spanning [print_z - slab_height, print_z] and has
+    // to clear the object over that entire span, not only at its own layer.
+    coordf_t       slab_height { 0. };
+    // Lowest object layer the slab covers, for the span collision lookup.
+    size_t         slab_bottom_obj_layer { 0 };
+    // Position of this node on the folded grid, counted from the bed. Drives the interface pattern
+    // alternation that used to be derived from the object layer number.
+    int            slab_index { -1 };
+    // BBS multi-diameter: wall line width of this base node when it sits next to a nozzle change, set by
+    // smooth_line_width_multi_diameter(). 0 keeps the layer's default support line width.
+    coordf_t       line_width { 0. };
     ExPolygon      overhang; // when type==ePolygon, set this value to get original overhang area
 
     /*!
@@ -427,12 +441,14 @@ private:
     SlicingParameters        m_slicing_params;
     // Various precomputed support parameters to be shared with external functions.
     SupportParameters   m_support_params;
+    SupportMergePlan    m_support_merge_plan;
     size_t          m_raft_layers = 0;  // number of raft layers, including raft base, raft interface, raft gap
     size_t          m_highest_overhang_layer = 0;
     std::vector<std::vector<MinimumSpanningTree>> m_spanning_trees;
     std::vector< std::unordered_map<Line, bool, LineHash>> m_mst_line_x_layer_contour_caches;
     float    DO_NOT_MOVER_UNDER_MM = 0.0;
     coordf_t base_radius                        = 0.0;
+    coordf_t tip_radius                         = 0.4;
     const coordf_t MAX_BRANCH_RADIUS = 10.0;
     const coordf_t MIN_BRANCH_RADIUS = 0.4;
     const coordf_t MAX_BRANCH_RADIUS_FIRST_LAYER = 12.0;
@@ -441,6 +457,13 @@ private:
     // minimum roof area (1 mm^2), area smaller than this value will not have interface
     const double minimum_roof_area{SQ(scaled<double>(1.))};
     float        top_z_distance = 0.0;
+    // BBS multi-diameter: the top gap follows the nozzle printing the overhang instead of support_top_z_distance.
+    std::vector<std::vector<std::pair<float, ExPolygons>>> m_top_z_outlines;
+    float m_top_z_max = 0.0;
+    void  init_top_z_by_nozzle();
+    float top_z_at(size_t obj_layer_nr) const;
+    float top_z_for_overhang(size_t obj_layer_nr, const ExPolygon &overhang) const;
+    void  union_outlines_within_top_z(ExPolygons &collision, size_t obj_layer_nr, bool clamp_to_first_layer_gap = false) const;
 
     bool  is_strong = false;
     bool  is_slim                            = false;
@@ -459,6 +482,7 @@ private:
      * \param contact_nodes The nodes to draw as support.
      */
     void draw_circles();
+    void resolve_material_covered_by_folded_interfaces();
 
     /*!
      * \brief Drops down the nodes of the tree support towards the build plate.
@@ -504,6 +528,17 @@ private:
      */
     void insert_dropped_node(std::vector<SupportNode*>& nodes_layer, SupportNode* node);
     void create_tree_support_layers();
+    void smooth_line_width_multi_diameter();
+    void fold_nodes_multi_diameter();
+    struct FoldCarrier
+    {
+        size_t   layer;
+        coordf_t bottom_z;
+    };
+    std::vector<std::vector<FoldCarrier>> m_fold_carriers;
+    std::vector<int>                      m_fold_slab_of_layer;
+    std::vector<size_t>                   m_base_only_fold_layers;
+    std::vector<size_t>                   fold_carriers_above(size_t layer_nr) const;
     void generate_toolpaths();
     // get unscaled radius of node
     coordf_t calc_branch_radius(coordf_t base_radius, size_t layers_to_top, size_t tip_layers, double diameter_angle_scale_factor);

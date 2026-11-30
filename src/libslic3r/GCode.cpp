@@ -5587,6 +5587,18 @@ LayerResult GCode::process_layer(
                 // Shall the support interface be printed with the active extruder, preferably with non-soluble, to avoid tool changes?
                 bool            interface_dontcare = object.config().support_interface_filament.value == 0;
 
+                // BBS multi-diameter: this support layer was merged into a slab thicker than the object layers,
+                // which is below the minimum layer height of every other filament of this Z range. Honour the
+                // filament the support merge plan reserved for it instead of picking the active one.
+                if (support_dontcare && support_layer.planned_filament_id > 0) {
+                    support_extruder = (unsigned int) (support_layer.planned_filament_id - 1);
+                    support_dontcare = false;
+                }
+                if (interface_dontcare && support_layer.planned_interface_filament_id > 0) {
+                    interface_extruder = (unsigned int) (support_layer.planned_interface_filament_id - 1);
+                    interface_dontcare = false;
+                }
+
                 // BBS: apply wiping overridden extruders
                 WipingExtrusions& wiping_extrusions = const_cast<LayerTools&>(layer_tools).wiping_extrusions();
                 if (support_dontcare) {
@@ -5605,6 +5617,23 @@ LayerResult GCode::process_layer(
                     }
                 }
 
+                // BBS multi-diameter: the printable layer height window of a filament's nozzle. Only used to
+                // correct a "don't care" choice that cannot extrude this support layer height at all, and only
+                // when a filament of this layer can, so the pick never gets worse than it was.
+                const coordf_t support_slab_height = support_layer.base_slab_height > EPSILON ?
+                    support_layer.base_slab_height : support_layer.height;
+                const coordf_t interface_slab_height = support_layer.interface_slab_height > EPSILON ?
+                    support_layer.interface_slab_height : support_layer.height;
+                auto nozzle_can_print_height = [&print](unsigned int extruder_id, coordf_t height) {
+                    const double nozzle = nozzle_diameter_for_filament(print.config(), extruder_id + 1);
+                    return nozzle <= EPSILON || adaptive_layer_height_range(nozzle).contains(height);
+                };
+                auto nozzle_can_print_layer = [&nozzle_can_print_height, support_dontcare, interface_dontcare,
+                                               support_slab_height, interface_slab_height](unsigned int extruder_id) {
+                    return (! support_dontcare   || nozzle_can_print_height(extruder_id, support_slab_height)) &&
+                           (! interface_dontcare || nozzle_can_print_height(extruder_id, interface_slab_height));
+                };
+
                 // Local-Z in-layer passes leave the writer on a mixed component.
                 // Non-gradient/color-mixing rows do the same through the normal
                 // layer cycle. Support with "don't care" must not inherit a
@@ -5615,14 +5644,20 @@ LayerResult GCode::process_layer(
                         local_z_runtime_supported && support_layer_idx < local_z_layer_contexts.size() &&
                         local_z_layer_contexts[support_layer_idx].enabled;
                     const bool mixing_active = print.mixed_filament_manager().enabled_count() > 0;
-                    if (local_z_on_layer || mixing_active) {
-                        // Support must not inherit a mixed/virtual component. Use the
-                        // layer's first physical extruder instead of hard-coding
-                        // filament 1: filament 1 may not be part of this layer's
-                        // tool list, which made the support disappear entirely.
-                        const unsigned int physical_support_extruder = !layer_tools.extruders.empty()
+                    if ((local_z_on_layer || mixing_active) && (support_dontcare || interface_dontcare)) {
+                        // Support must not inherit a mixed/virtual component. Use a physical
+                        // extruder from this layer that can print this layer height.
+                        unsigned int physical_support_extruder = !layer_tools.extruders.empty()
                             ? layer_tools.extruders.front()
                             : first_extruder_id;
+                        if (! nozzle_can_print_layer(physical_support_extruder)) {
+                            for (unsigned int extruder_id : layer_tools.extruders) {
+                                if (nozzle_can_print_layer(extruder_id) && ! print.config().filament_soluble.get_at(extruder_id)) {
+                                    physical_support_extruder = extruder_id;
+                                    break;
+                                }
+                            }
+                        }
                         if (support_dontcare) {
                             support_extruder = physical_support_extruder;
                             support_dontcare = false;
@@ -5647,6 +5682,16 @@ LayerResult GCode::process_layer(
 
                         dontcare_extruder = extruder_id;
                         break;
+                    }
+                    if (! nozzle_can_print_layer(dontcare_extruder)) {
+                        for (unsigned int extruder_id : layer_tools.extruders) {
+                            if (print.config().filament_soluble.get_at(extruder_id) || extruder_id == interface_extruder)
+                                continue;
+                            if (nozzle_can_print_layer(extruder_id)) {
+                                dontcare_extruder = extruder_id;
+                                break;
+                            }
+                        }
                     }
                 #if 0
                     //BBS: not found a suitable extruder in current layer ,dontcare_extruider==first_extruder_id==interface_extruder
@@ -5678,6 +5723,14 @@ LayerResult GCode::process_layer(
                         // Try to find a non-support extruder on the same layer.
                         for (unsigned int extruder_id : layer_tools.extruders)
                             if (!print.config().filament_is_support.get_at(extruder_id)) {
+                                dontcare_extruder = extruder_id;
+                                break;
+                            }
+                    }
+                    if (! nozzle_can_print_layer(dontcare_extruder)) {
+                        // The active filament's nozzle cannot extrude this support layer height.
+                        for (unsigned int extruder_id : layer_tools.extruders)
+                            if (nozzle_can_print_layer(extruder_id) && ! print.config().filament_soluble.get_at(extruder_id)) {
                                 dontcare_extruder = extruder_id;
                                 break;
                             }

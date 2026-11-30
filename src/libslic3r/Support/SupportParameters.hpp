@@ -47,6 +47,13 @@ struct SupportParameters {
         this->support_material_flow = Slic3r::support_material_flow(&object, float(slicing_params.layer_height));
         this->support_material_interface_flow = Slic3r::support_material_interface_flow(&object, float(slicing_params.layer_height));
     	this->raft_interface_flow                = support_material_interface_flow;
+        // BBS multi-diameter: kept so the support base flow can be rebuilt for a nozzle the support merge plan
+        // picked. support_material_flow() derives the nozzle from support_filament, which is 0 in that case.
+        this->support_base_width = (object_config.support_line_width.value > 0) ? object_config.support_line_width : object_config.line_width;
+        this->support_first_layer_width = (print_config.initial_layer_line_width.value > 0) ?
+            print_config.initial_layer_line_width : this->support_base_width;
+        this->preset_nozzle_diameter = float(primary_nozzle_diameter(object.print()->full_print_config()));
+        this->multi_nozzle_diameter_mode = multi_nozzle_diameter_mode_enabled(object.print()->full_print_config());
 
         this->ironing = object_config.support_ironing;
         this->ironing_flow = support_material_interface_flow.with_height(support_material_interface_flow.height() * 0.01 * object_config.support_ironing_flow.value);
@@ -158,12 +165,19 @@ struct SupportParameters {
             assert(slicing_params.raft_layers() == 0);
         }
 
-	    const auto     nozzle_diameter = print_config.nozzle_diameter.get_at(object_config.support_interface_filament - 1);
-        const coordf_t extrusion_width = object_config.line_width.get_abs_value(nozzle_diameter);
-        support_extrusion_width        = object_config.support_line_width.get_abs_value(nozzle_diameter);
-        support_extrusion_width        = support_extrusion_width > 0 ? support_extrusion_width : extrusion_width;
+        {
+            const auto support_nozzle = Slic3r::support_nozzle_diameter(&object, object_config.support_filament);
+            const ConfigOptionFloatOrPercent &support_width_opt = object_config.support_line_width.value > 0 ? object_config.support_line_width : object_config.line_width;
+            support_extrusion_width = Flow::extrusion_width_for_nozzle(
+                support_width_opt, preset_nozzle_diameter, support_nozzle,
+                multi_nozzle_diameter_mode);
+        }
+        if (support_extrusion_width <= 0.0) {
+            const auto nozzle_diameter = Slic3r::support_nozzle_diameter(&object, object_config.support_interface_filament);
+            support_extrusion_width = Flow::auto_extrusion_width(FlowRole::frSupportMaterial, (float) nozzle_diameter);
+        }
 
-        independent_layer_height = print_config.independent_support_layer_height;
+        independent_layer_height = print_config.independent_support_layer_height && !object.print()->uses_multiple_nozzle_diameters();
 
         // force double walls everywhere if wall count is larger than 1        
         tree_branch_diameter_double_wall_area_scaled = object_config.tree_support_wall_count.value > 1  ? 0.1 :
@@ -179,8 +193,11 @@ struct SupportParameters {
         }
         if (support_style == smsDefault) {
             if (is_tree(object_config.support_type)) {
-                // Orca: use organic as default
-                support_style = smsTreeOrganic;
+                // BBS multi-diameter: default to hybrid tree in multi-diameter mode.
+                if (!object.print()->uses_multiple_nozzle_diameters())
+                    support_style = smsTreeOrganic;
+                else
+                    support_style = smsTreeHybrid;
             } else {
                 support_style = smsGrid;
             }
@@ -221,6 +238,27 @@ struct SupportParameters {
 	Flow 					support_material_bottom_interface_flow;
 	// Flow at raft inteface & contact layers.
 	Flow    				raft_interface_flow;
+    // BBS multi-diameter: the line width option behind the support flows, so base and interface slabs can be
+    // rebuilt for the nozzle selected by the support merge plan.
+    ConfigOptionFloatOrPercent support_base_width;
+    ConfigOptionFloatOrPercent support_first_layer_width;
+    float preset_nozzle_diameter { 0.f };
+    bool  multi_nozzle_diameter_mode { false };
+    Flow support_material_flow_for_nozzle(double nozzle_diameter, float layer_height) const {
+        return Flow::new_from_config_width(
+            frSupportMaterial, support_base_width, preset_nozzle_diameter, float(nozzle_diameter), layer_height,
+            multi_nozzle_diameter_mode);
+    }
+    Flow support_material_interface_flow_for_nozzle(double nozzle_diameter, float layer_height) const {
+        return Flow::new_from_config_width(
+            frSupportMaterialInterface, support_base_width, preset_nozzle_diameter, float(nozzle_diameter), layer_height,
+            multi_nozzle_diameter_mode);
+    }
+    Flow support_material_first_layer_flow_for_nozzle(double nozzle_diameter, float layer_height) const {
+        return Flow::new_from_config_width(
+            frSupportMaterial, support_first_layer_width, preset_nozzle_diameter, float(nozzle_diameter), layer_height,
+            multi_nozzle_diameter_mode);
+    }
     coordf_t support_extrusion_width;
 	// Is merging of regions allowed? Could the interface & base support regions be printed with the same extruder?
 	bool 					can_merge_support_regions;

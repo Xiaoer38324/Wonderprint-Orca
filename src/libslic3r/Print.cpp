@@ -1385,21 +1385,6 @@ StringObjectException Print::validate(StringObjectException *warning, Polygons* 
         }
     }
 
-    // Multi nozzle diameter mode: the support layers are still generated on the fine slicing grid, so they are
-    // not merged into the adaptive layer bands yet. Warn instead of silently promising a fully validated setup.
-    if (warning != nullptr && multi_nozzle_diameter_mode_enabled(m_full_print_config)) {
-        for (const PrintObject *object : m_objects) {
-            if (object->has_support_material()) {
-                StringObjectException warningtemp;
-                warningtemp.string     = L("Multi nozzle diameter mode with support material is experimental: support layers are not merged into the adaptive layer bands yet.");
-                warningtemp.opt_key    = "multi_nozzle_diameter_mode";
-                warningtemp.is_warning = true;
-                *warning               = warningtemp;
-                break;
-            }
-        }
-    }
-
     if (m_config.spiral_mode) {
         size_t total_copies_count = 0;
         for (const PrintObject* object : m_objects)

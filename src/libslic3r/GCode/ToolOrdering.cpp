@@ -767,8 +767,29 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
         }
         unsigned int extruder_support   = object.config().support_filament.value;
         unsigned int extruder_interface = object.config().support_interface_filament.value;
+        // support_interface_not_for_body keeps the base off a filament the user dedicated to the interface.
+        // BBS multi-diameter: the merge plan pins the interface to a filament the object prints in this slab,
+        // which is not that.
+        bool interface_not_for_body = object.config().support_interface_not_for_body &&
+                                      object.config().support_interface_filament.value > 0;
+        // BBS multi-diameter: this support layer is thicker than the object layers, so only the filament it was
+        // planned for can extrude it. Report it as a fixed filament instead of the "don't care" placeholder,
+        // otherwise the tool change and the wipe tower would not be planned for it.
+        if (extruder_support == 0 && support_layer->planned_filament_id > 0)
+            extruder_support = (unsigned int) support_layer->planned_filament_id;
+        if (extruder_interface == 0 && support_layer->planned_interface_filament_id > 0)
+            extruder_interface = (unsigned int) support_layer->planned_interface_filament_id;
         if (has_support) {
-            if (extruder_support > 0 || !has_interface || extruder_interface == 0 || layer_tools.has_object)
+            auto has_reusable_layer_extruder = [&]() -> bool {
+                for (unsigned int extruder_id : layer_tools.extruders) {
+                    if (extruder_id == 0) continue;
+                    if (interface_not_for_body && extruder_id == extruder_interface) continue;
+                    if (object.print()->config().filament_soluble.get_at(extruder_id - 1)) continue;
+                    return true;
+                }
+                return false;
+            };
+            if (extruder_support > 0 || extruder_interface == 0 || has_reusable_layer_extruder())
                 layer_tools.extruders.push_back(extruder_support);
             else {
                 auto all_extruders     = object.print()->extruders();
@@ -791,7 +812,6 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                     }
                     return next_extruder;
                 };
-                bool interface_not_for_body = object.config().support_interface_not_for_body;
                 layer_tools.extruders.push_back(get_next_extruder(interface_not_for_body ? extruder_interface - 1 : -1, all_extruders) + 1);
             }
         }
@@ -2395,8 +2415,12 @@ float WipingExtrusions::mark_wiping_extrusions(const Print& print, unsigned int 
                     if (this_support_layer == nullptr)
                         break;
 
-                    bool support_overriddable = object_config.support_filament == 0;
-                    bool support_intf_overriddable = object_config.support_interface_filament == 0;
+                    // BBS multi-diameter: a support slab thicker than the object layers is pinned to the filament
+                    // it was planned for, so it must not be flushed into by an arbitrary other filament.
+                    bool support_overriddable = object_config.support_filament == 0 && this_support_layer->planned_filament_id == 0;
+                    bool support_intf_overriddable =
+                        object_config.support_interface_filament == 0 &&
+                        this_support_layer->planned_interface_filament_id == 0;
                     if (!support_overriddable && !support_intf_overriddable)
                         break;
 

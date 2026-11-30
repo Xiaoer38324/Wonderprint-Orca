@@ -213,7 +213,11 @@ static std::vector<std::pair<TreeSupportSettings, std::vector<size_t>>> group_me
     const coordf_t radius_sample_resolution = g_config_tree_support_collision_resolution;
 
     // calc the extrudable expolygons of each layer
-    const coordf_t extrusion_width = config.line_width.value;
+    const coordf_t extrusion_width = Flow::extrusion_width_for_nozzle(
+        config.line_width,
+        float(primary_nozzle_diameter(print_object.print()->full_print_config())),
+        support_nozzle_diameter(&print_object, config.support_filament),
+        multi_nozzle_diameter_mode_enabled(print_object.print()->full_print_config()));
     const coordf_t extrusion_width_scaled = scale_(extrusion_width);
     tbb::parallel_for(tbb::blocked_range<size_t>(0, print_object.layer_count()),
         [&](const tbb::blocked_range<size_t>& range) {
@@ -1257,11 +1261,16 @@ static void generate_initial_areas(
 {
     using                           AvoidanceType = TreeModelVolumes::AvoidanceType;
     TreeSupportMeshGroupSettings    mesh_group_settings(print_object);
+    const bool split_overhangs_by_region =
+        print_object.print()->uses_multiple_nozzle_diameters() &&
+        config.xy_min_distance_per_region.size() == print_object.num_printing_regions() &&
+        std::adjacent_find(
+            config.xy_min_distance_per_region.begin(), config.xy_min_distance_per_region.end(),
+            [](coord_t lhs, coord_t rhs) { return lhs != rhs; }) !=
+            config.xy_min_distance_per_region.end();
 
     // To ensure z_distance_top_layers are left empty between the overhang (zeroth empty layer), the support has to be added z_distance_top_layers+1 layers below
     const size_t z_distance_delta = config.z_distance_top_layers + 1;
-
-    const bool min_xy_dist = config.xy_distance > config.xy_min_distance;
 
 #if 0
     if (mesh.overhang_areas.size() <= z_distance_delta)
@@ -1276,14 +1285,6 @@ static void generate_initial_areas(
     const coord_t circle_length_to_half_linewidth_change = config.min_radius < config.support_line_width ?
         config.min_radius / 2 :
         scale_(sqrt(sqr(unscale<double>(config.min_radius)) - sqr(unscale<double>(config.min_radius - config.support_line_width / 2))));
-    // Extra support offset to compensate for larger tip radiis. Also outset a bit more when z overwrites xy, because supporting something with a part of a support line is better than not supporting it at all.
-    //FIXME Vojtech: This is not sufficient for support enforcers to work.
-    //FIXME There is no account for the support overhang angle.
-    //FIXME There is no account for the width of the collision regions.
-    const coord_t extra_outset = std::max(coord_t(0), config.min_radius - config.support_line_width / 2) + (min_xy_dist ? config.support_line_width / 2 : 0)
-        //FIXME this is a heuristic value for support enforcers to work.
-//        + 10 * config.support_line_width;
-        ;
     const size_t  num_support_roof_layers = mesh_group_settings.support_roof_layers;
     const bool    roof_enabled        = num_support_roof_layers > 0;
     const bool    force_tip_to_roof   = roof_enabled && (interface_placer.support_parameters.soluble_interface || sqr<double>(config.min_radius) * M_PI > mesh_group_settings.minimum_roof_area);
@@ -1308,7 +1309,12 @@ static void generate_initial_areas(
     size_t                                          num_support_layers;
     int                                             raft_contact_layer_idx;
     // Layers with their overhang regions.
-    std::vector<std::pair<size_t, const Polygons*>>  raw_overhangs;
+    struct RawOverhang {
+        size_t   layer_idx;
+        Polygons polygons;
+        coord_t  xy_min_distance;
+    };
+    std::vector<RawOverhang> raw_overhangs;
 
     {
         const size_t num_raft_layers     = config.raft_layers.size();
@@ -1317,27 +1323,70 @@ static void generate_initial_areas(
         raft_contact_layer_idx = generate_raft_contact(print_object, config, interface_placer);
         // Enumerate layers for which the support tips may be generated from overhangs above.
         raw_overhangs.reserve(num_support_layers - first_support_layer);
-        for (size_t layer_idx = first_support_layer; layer_idx < num_support_layers; ++ layer_idx)
-            if (const size_t overhang_idx = layer_idx + z_distance_delta; ! overhangs[overhang_idx].empty())
-                raw_overhangs.push_back({ layer_idx, &overhangs[overhang_idx] });
+        for (size_t layer_idx = first_support_layer; layer_idx < num_support_layers; ++ layer_idx) {
+            const size_t overhang_idx = layer_idx + z_distance_delta;
+            if (overhangs[overhang_idx].empty())
+                continue;
+
+            Polygons remaining = overhangs[overhang_idx];
+            const size_t object_layer_idx = overhang_idx - num_raft_layers;
+            if (split_overhangs_by_region && object_layer_idx < print_object.layer_count()) {
+                const Layer *object_layer = print_object.get_layer(object_layer_idx);
+                std::vector<std::pair<coord_t, Polygons>> region_areas;
+                region_areas.reserve(object_layer->regions().size());
+                for (const LayerRegion *layerm : object_layer->regions()) {
+                    const int region_id = layerm->region().print_object_region_id();
+                    if (region_id < 0 || size_t(region_id) >= config.xy_min_distance_per_region.size())
+                        continue;
+                    Polygons region_area;
+                    if (layerm->adaptive_merge_patches.empty()) {
+                        region_area = to_polygons(layerm->slices.surfaces);
+                    } else {
+                        for (const AdaptiveMergePatch &patch : layerm->adaptive_merge_patches)
+                            polygons_append(region_area, to_polygons(patch.area()));
+                    }
+                    region_areas.emplace_back(
+                        config.xy_min_distance_per_region[size_t(region_id)], std::move(region_area));
+                }
+                std::sort(region_areas.begin(), region_areas.end(),
+                    [](const auto &lhs, const auto &rhs) { return lhs.first < rhs.first; });
+                for (const auto &[xy_min_distance, region_area] : region_areas) {
+                    Polygons part = intersection(remaining, region_area);
+                    if (! part.empty()) {
+                        raw_overhangs.push_back({ layer_idx, std::move(part), xy_min_distance });
+                        remaining = diff(remaining, region_area);
+                    }
+                }
+            }
+            if (! remaining.empty())
+                raw_overhangs.push_back({ layer_idx, std::move(remaining), config.xy_min_distance });
+        }
     }
 
     RichInterfacePlacer rich_interface_placer{ interface_placer, volumes, force_tip_to_roof, num_support_layers, move_bounds };
 
     tbb::parallel_for(tbb::blocked_range<size_t>(0, raw_overhangs.size()),
         [&volumes, &config, &raw_overhangs, &mesh_group_settings,
-         min_xy_dist, roof_enabled, num_support_roof_layers, extra_outset, circle_length_to_half_linewidth_change, connect_length,
+         roof_enabled, num_support_roof_layers, circle_length_to_half_linewidth_change, connect_length,
          &rich_interface_placer, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
         for (size_t raw_overhang_idx = range.begin(); raw_overhang_idx < range.end(); ++ raw_overhang_idx) {
-            size_t           layer_idx    = raw_overhangs[raw_overhang_idx].first;
-            const Polygons  &overhang_raw = *raw_overhangs[raw_overhang_idx].second;
+            const RawOverhang &raw_overhang = raw_overhangs[raw_overhang_idx];
+            const size_t       layer_idx       = raw_overhang.layer_idx;
+            const Polygons    &overhang_raw    = raw_overhang.polygons;
+            const coord_t      xy_min_distance = raw_overhang.xy_min_distance;
+            const bool         min_xy_dist     = config.xy_distance > xy_min_distance;
+            const coord_t      collision_radius = config.getRadius(0) +
+                (min_xy_dist ? std::max(coord_t(0), xy_min_distance - config.xy_min_distance) : 0);
+            const coord_t      extra_outset =
+                std::max(coord_t(0), config.min_radius - config.support_line_width / 2) +
+                (min_xy_dist ? config.support_line_width / 2 : 0);
 
             // take the least restrictive avoidance possible
             Polygons relevant_forbidden;
             {
                 const Polygons &relevant_forbidden_raw = config.support_rests_on_model ?
-                    volumes.getCollision(config.getRadius(0), layer_idx, min_xy_dist) :
-                    volumes.getAvoidance(config.getRadius(0), layer_idx, AvoidanceType::Fast, false, min_xy_dist);
+                    volumes.getCollision(collision_radius, layer_idx, min_xy_dist) :
+                    volumes.getAvoidance(collision_radius, layer_idx, AvoidanceType::Fast, false, min_xy_dist);
                 // prevent rounding errors down the line, points placed directly on the line of the forbidden area may not be added otherwise.
                 relevant_forbidden = offset(union_ex(relevant_forbidden_raw), scaled<float>(0.005), jtMiter, 1.2);
             }
@@ -1348,7 +1397,7 @@ static void generate_initial_areas(
             Polygons overhang_regular;
             {
                 // When support_offset = 0 safe_offset_inc will only be the difference between overhang_raw and relevant_forbidden, that has to be calculated anyway.
-                overhang_regular = safe_offset_inc(overhang_raw, mesh_group_settings.support_offset, relevant_forbidden, config.min_radius * 1.75 + config.xy_min_distance, 0, 1);
+                overhang_regular = safe_offset_inc(overhang_raw, mesh_group_settings.support_offset, relevant_forbidden, config.min_radius * 1.75 + xy_min_distance, 0, 1);
                 //check_self_intersections(overhang_regular, "overhang_regular1");
 
                 // offset ensures that areas that could be supported by a part of a support line, are not considered unsupported overhang
@@ -1430,7 +1479,7 @@ static void generate_initial_areas(
             if (roof_enabled) {
                 // Try to support the overhangs by dense interfaces for num_support_roof_layers, cover the bottom most interface with tree tips.
                 static constexpr const coord_t support_roof_offset = 0;
-                Polygons overhang_roofs = safe_offset_inc(overhang_raw, support_roof_offset, relevant_forbidden, config.min_radius * 2 + config.xy_min_distance, 0, 1);
+                Polygons overhang_roofs = safe_offset_inc(overhang_raw, support_roof_offset, relevant_forbidden, config.min_radius * 2 + xy_min_distance, 0, 1);
                 if (mesh_group_settings.minimum_support_area > 0)
                     remove_small(overhang_roofs, mesh_group_settings.minimum_roof_area);
                 overhang_regular = diff(overhang_regular, overhang_roofs, ApplySafetyOffset::Yes);
@@ -3542,7 +3591,46 @@ static void generate_support_areas(Print &print, TreeSupport* tree_support, cons
 
         // Produce the support G-code.
         SupportGeneratorLayersPtr raft_layers = generate_raft_base(print_object, support_params, print_object.slicing_parameters(), top_contacts, interface_layers, base_interface_layers, intermediate_layers, layer_storage);
+
+        // BBS multi-diameter: merge the support areas into slabs a coarse nozzle can extrude. The organic tree
+        // is grown on a layer grid of a fixed height, so this post-pass is the only place its Z ladder can
+        // still be coarsened.
+        std::map<coordf_t, SupportMergePlan::Candidate> planned_filaments;
+        std::map<coordf_t, SupportMergePlan::Candidate> planned_interface_filaments;
+        std::map<coordf_t, coordf_t>                    planned_base_heights;
+        std::map<coordf_t, coordf_t>                    planned_interface_heights;
+        merge_support_layers_multi_diameter(print_object, support_params, print_object.slicing_parameters(), raft_layers,
+            bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers,
+            planned_filaments, planned_interface_filaments, planned_base_heights, planned_interface_heights,
+            nullptr, nullptr, nullptr,
+            // The tips were placed with the tree's own gap, which follows the nozzles in multi-diameter mode.
+            double(config.z_distance_top_layers) * unscaled<double>(config.layer_height));
+
         SupportGeneratorLayersPtr layers_sorted = generate_support_layers(print_object, raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers);
+
+        // Hand the planned filament over to the support layers the object owns now. Matching by print_z is safe
+        // because generate_support_layers() gives every support layer a unique print_z.
+        for (SupportLayer *support_layer : print_object.support_layers()) {
+            auto it = planned_filaments.lower_bound(support_layer->print_z - EPSILON);
+            if (it != planned_filaments.end() && it->first <= support_layer->print_z + EPSILON) {
+                support_layer->planned_filament_id     = it->second.filament_id;
+                support_layer->planned_nozzle_diameter = it->second.nozzle_diameter;
+            }
+            auto interface_it = planned_interface_filaments.lower_bound(support_layer->print_z - EPSILON);
+            if (interface_it != planned_interface_filaments.end() &&
+                interface_it->first <= support_layer->print_z + EPSILON) {
+                support_layer->planned_interface_filament_id     = interface_it->second.filament_id;
+                support_layer->planned_interface_nozzle_diameter = interface_it->second.nozzle_diameter;
+            }
+            auto base_height_it = planned_base_heights.lower_bound(support_layer->print_z - EPSILON);
+            if (base_height_it != planned_base_heights.end() &&
+                base_height_it->first <= support_layer->print_z + EPSILON)
+                support_layer->base_slab_height = base_height_it->second;
+            auto height_it = planned_interface_heights.lower_bound(support_layer->print_z - EPSILON);
+            if (height_it != planned_interface_heights.end() &&
+                height_it->first <= support_layer->print_z + EPSILON)
+                support_layer->interface_slab_height = height_it->second;
+        }
 
         // BBS: This is a hack to avoid the support being generated outside the bed area. See #4769.
         tbb::parallel_for_each(layers_sorted.begin(), layers_sorted.end(), [&](SupportGeneratorLayer *layer) {
@@ -3589,6 +3677,45 @@ static void generate_support_areas(Print &print, TreeSupport* tree_support, cons
     }
 
 //   storage.support.generated = true;
+}
+
+// BBS multi-diameter: per support layer, the merged bands starting within the top gap above it, kept at the
+// XY gap the collision would apply to them. The collision only knows the lslices, so a branch growing next to
+// such a band may end up under it and leave base slivers the roof does not cover. Only the finished areas are
+// clipped: feeding the bands into the collision would also grow the avoidance and drop branches that have to
+// pass close to them.
+static std::vector<Polygons> merged_band_keep_out(const PrintObject &print_object, const TreeSupportSettings &config, size_t num_support_layers)
+{
+    const size_t          num_raft_layers = config.raft_layers.size();
+    std::vector<Polygons> band_keep_out(num_support_layers);
+    std::vector<Polygons> band_footprint(print_object.layer_count());
+    bool                  has_band = false;
+    for (size_t obj_layer_idx = 0; obj_layer_idx < band_footprint.size(); ++ obj_layer_idx) {
+        if (Polygons band = merged_band_footprint(*print_object.get_layer(int(obj_layer_idx)), obj_layer_idx); ! band.empty()) {
+            band_footprint[obj_layer_idx] = union_(band);
+            has_band = true;
+        }
+    }
+    if (has_band && num_support_layers > num_raft_layers) {
+        const size_t         z_distance_top_layers = config.z_distance_top_layers;
+        std::vector<coord_t> xy_gap(z_distance_top_layers + 1, config.xy_min_distance);
+        for (size_t dz = 1; dz <= z_distance_top_layers; ++ dz)
+            xy_gap[dz] = std::max<coord_t>(0, coord_t(double(config.xy_min_distance) *
+                (1. - (double(dz) - (z_distance_top_layers == 1 ? 0.5 : 0.)) / double(z_distance_top_layers))));
+        tbb::parallel_for(tbb::blocked_range<size_t>(num_raft_layers, num_support_layers),
+            [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
+                const size_t obj_layer_idx = layer_idx - num_raft_layers;
+                Polygons     band;
+                for (size_t dz = 0; dz <= z_distance_top_layers && obj_layer_idx + dz < band_footprint.size(); ++ dz)
+                    if (const Polygons &footprint = band_footprint[obj_layer_idx + dz]; ! footprint.empty())
+                        polygons_append(band, xy_gap[dz] > 0 ? offset(footprint, float(xy_gap[dz])) : footprint);
+                if (! band.empty())
+                    band_keep_out[layer_idx] = union_(band);
+            }
+        });
+    }
+    return band_keep_out;
 }
 
 // Organic specific: Smooth branches and produce one cummulative mesh to be sliced.
@@ -3964,8 +4091,11 @@ void organic_draw_branches(
                 }
         }
 
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, std::min(move_bounds.size(), slices.size()), 1),
-        [&print_object, &config, &slices, &bottom_contacts, &top_contacts, &intermediate_layers, &layer_storage, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+    const size_t                num_final_layers = std::min(move_bounds.size(), slices.size());
+    const std::vector<Polygons> band_keep_out    = merged_band_keep_out(print_object, config, num_final_layers);
+
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, num_final_layers, 1),
+        [&print_object, &config, &slices, &band_keep_out, &bottom_contacts, &top_contacts, &intermediate_layers, &layer_storage, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
         for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
             Slice &slice = slices[layer_idx];
             assert(intermediate_layers[layer_idx] == nullptr);
@@ -3978,6 +4108,12 @@ void organic_draw_branches(
                 //smooth_outward(closing(std::move(bottom), closing_distance + minimum_island_radius, closing_distance, SUPPORT_SURFACES_OFFSET_PARAMETERS), smoothing_distance) :
                 // simplify a bit, to ensure the output does not contain outrageous amounts of vertices. Should not be necessary, just a precaution.
                 base_layer_polygons = polygons_simplify(base_layer_polygons, std::min(scaled<double>(0.03), double(config.resolution)), polygons_strictly_simple);
+            }
+            if (const Polygons &band = band_keep_out[layer_idx]; ! band.empty()) {
+                if (! base_layer_polygons.empty())
+                    base_layer_polygons = diff(base_layer_polygons, band);
+                if (! bottom_contact_polygons.empty())
+                    bottom_contact_polygons = diff(bottom_contact_polygons, band);
             }
 
             // Subtract top contact layer polygons from support base.
