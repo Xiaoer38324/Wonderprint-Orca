@@ -560,14 +560,16 @@ private:
                                       bool                   first_layer,
                                       bool                   rib_wall,
                                       bool                   extrude_perimeter,
-                                      bool                   skip_points);
+                                      bool                   skip_points,
+                                      bool                   snap_initial_pos = false);
 
     Polygon generate_support_cone_wall(
         WipeTowerWriter2& writer, 
 		const WipeTower::box_coordinates& wt_box, 
 		double feedrate, 
 		bool infill_cone, 
-		float spacing);
+		float spacing,
+        bool snap_initial_pos = false);
 
     Polygon generate_rib_polygon(const WipeTower::box_coordinates& wt_box);
 };

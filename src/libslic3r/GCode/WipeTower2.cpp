@@ -800,15 +800,15 @@ public:
 	WipeTowerWriter2& travel(const Vec2f &dest, float f = 0.f) 
 		{ return extrude_explicit(dest.x(), dest.y(), 0.f, f); }
 
-    // Fast travel between tower blocks: a short retract, F30000 and a deretract. Without this the
+    // Fast travel between tower blocks: a short retract, travel speed and a deretract. Without this the
     // oozing filament after CP TOOLCHANGE END catches the tower on the next move.
-    WipeTowerWriter2& fast_travel(const Vec2f &dest, float retract_len = 0.4f)
+    WipeTowerWriter2& fast_travel(const Vec2f &dest, float retract_len = 0.4f, float retract_speed = 1800.f, float travel_speed = 30000.f)
     {
         if (retract_len > 0.f)
-            load(-retract_len, 1800.f);
-        travel(dest, 30000.f);
+            load(-retract_len, retract_speed);
+        travel(dest, travel_speed);
         if (retract_len > 0.f)
-            load(retract_len, 1800.f);
+            load(retract_len, retract_speed);
         return *this;
     }
 
@@ -1157,7 +1157,7 @@ public:
         return extrude_arc_explicit(arc, f, false, limit_flow);
     }
 
-    void              generate_path(Polylines& pls, float feedrate, float retract_length, float retract_speed, bool used_fillet)
+    void              generate_path(Polylines& pls, float feedrate, float retract_length, float retract_speed, bool used_fillet, bool snap_initial_pos = false)
     {
         auto get_closet_idx = [this](std::vector<Segment>& corners) -> int {
             Vec2f anchor{this->m_current_pos.x(), this->m_current_pos.y()};
@@ -1206,9 +1206,18 @@ public:
             }
         }
 
+        if (segments.empty())
+            return;
+
         int index_of_closest = get_closet_idx(segments);
         int i                = index_of_closest;
-        travel(segments[i].start); // travel to the closest points
+        if (snap_initial_pos) {
+            // Snap the TCR entry position directly to the first actual perimeter vertex so we never
+            // lower Z and deretract at the hollow tower origin (0, 0) before dragging to the wall.
+            set_initial_position(segments[i].start, m_wipe_tower_width, m_wipe_tower_depth, m_internal_angle);
+        } else {
+            travel(segments[i].start); // travel to the closest points
+        }
         segments[i].is_arc ? extrude_arc(segments[i].arcsegment, feedrate) : extrude(segments[i].end, feedrate);
         do {
             i = (i + 1) % segments.size();
@@ -2906,7 +2915,10 @@ int WipeTower2::first_toolchange_to_nonsoluble(
 
 static WipeTower::ToolChangeResult merge_tcr(WipeTower::ToolChangeResult& first,
                                              WipeTower::ToolChangeResult& second,
-                                             float z_offset = 0.f)
+                                             float z_offset = 0.f,
+                                             float retract_len = 0.4f,
+                                             float retract_speed = 1800.f,
+                                             float travel_speed = 30000.f)
 {
     assert(first.new_tool == second.initial_tool);
     WipeTower::ToolChangeResult out = first;
@@ -2920,15 +2932,19 @@ static WipeTower::ToolChangeResult merge_tcr(WipeTower::ToolChangeResult& first,
 
     if (need_safe_hop) {
         const float z_safe = std::max(z1, z2) + 0.4f + z_offset;
-        out.gcode += "G1 E-0.4000 F1800\n";
+        const float ret_l  = retract_len > 0.f ? retract_len : 0.4f;
+        const int   ret_f  = int(std::lround(retract_speed > 0.f ? retract_speed : 1800.f));
+        const int   trv_f  = int(std::lround(travel_speed > 0.f ? travel_speed : 30000.f));
+        const std::string ret_s = Slic3r::float_to_string_decimal_point(ret_l, 4);
+        out.gcode += "G1 E-" + ret_s + " F" + std::to_string(ret_f) + "\n";
         out.gcode += "G1 Z" + Slic3r::float_to_string_decimal_point(z_safe, 3)
-                   + " F30000" + WipeTower::never_skip_tag() + "\n";
+                   + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
         out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(second.start_pos.x(), 3)
                    + " Y" + Slic3r::float_to_string_decimal_point(second.start_pos.y(), 3)
-                   + " F30000" + WipeTower::never_skip_tag() + "\n";
+                   + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
         out.gcode += "G1 Z" + Slic3r::float_to_string_decimal_point(z2 + z_offset, 3)
-                   + " F30000" + WipeTower::never_skip_tag() + "\n";
-        out.gcode += "G1 E0.4000 F1800\n";
+                   + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
+        out.gcode += "G1 E" + ret_s + " F" + std::to_string(ret_f) + "\n";
     } else if (first.end_pos != second.start_pos) {
         out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(second.start_pos.x(), 3)
                      + " Y" + Slic3r::float_to_string_decimal_point(second.start_pos.y(), 3)
@@ -3182,11 +3198,15 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_blocked(size_t tool, const W
     const bool wipe_ltr = m_left_to_right;
     const Vec2f wipe_start_pos(wipe_ltr ? cleaning_box_new.ld.x() : cleaning_box_new.rd.x(),
                                cleaning_box_new.ld.y() + 0.5f * new_w * m_extra_flow);
+    const float ram_line_w = old_w * m_wipe_tower_ramming_width_ratio;
+    const float ram_y_step = ram_line_w * m_filpar[old_tool].ramming_step_multiplicator * m_extra_spacing_ramming;
+    const Vec2f ramming_start_pos(cleaning_box_old.ld.x() + old_w,
+                                  cleaning_box_old.ld.y() + 0.5f * ram_y_step);
 
     const float init_z = do_ramming ? blk_old.current_z : blk_new.current_z;
     const float init_h = do_ramming ? unload_h : blk_new.current_h;
     const float init_w = do_ramming ? old_w : new_w;
-    const Vec2f init_pos = do_ramming ? cleaning_box_old.ld : wipe_start_pos;
+    const Vec2f init_pos = do_ramming ? ramming_start_pos : wipe_start_pos;
 
     m_depth_traversed = 0.f;
     m_z_pos           = init_z;
@@ -3408,19 +3428,24 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_single(int group_id, size_t
     const float inner_h = std::max(0.f, fill_h_y - line_w);
     WipeTower::box_coordinates fill_box(Vec2f(box_inset_x + 0.5f * line_w, fill_y0 + 0.5f * line_w), inner_w, inner_h);
 
-    writer.set_initial_position(m_left_to_right ? fill_box.ru : fill_box.lu, m_wipe_tower_width, m_wipe_tower_depth, 0.f);
+    const float travel_f = m_travel_speed > WT_EPSILON ? m_travel_speed * 60.f : 30000.f;
+    const float ret_len  = (tool < m_filpar.size() && m_filpar[tool].retract_length > WT_EPSILON) ? m_filpar[tool].retract_length : 0.4f;
+    const float ret_spd  = (tool < m_filpar.size() && m_filpar[tool].retract_speed > WT_EPSILON) ? m_filpar[tool].retract_speed * 60.f : 1800.f;
 
     if (inner_h > WT_EPSILON && inner_w > WT_EPSILON) {
+        writer.set_initial_position(m_left_to_right ? fill_box.ru : fill_box.lu, m_wipe_tower_width, m_wipe_tower_depth, 0.f);
         writer.rectangle(fill_box, feedrate);
     } else if (inner_w > WT_EPSILON) {
-        writer.travel(fill_box.ld);
+        writer.set_initial_position(fill_box.ld, m_wipe_tower_width, m_wipe_tower_depth, 0.f);
         writer.extrude(fill_box.rd, feedrate);
+    } else {
+        writer.set_initial_position(m_left_to_right ? fill_box.ru : fill_box.lu, m_wipe_tower_width, m_wipe_tower_depth, 0.f);
     }
 
     if (writer.x() > fill_box.ld.x() + EPSILON)
-        writer.travel(fill_box.ld.x(), writer.y());
+        writer.travel(fill_box.ld.x(), writer.y(), travel_f);
     if (writer.y() > fill_box.ld.y() + EPSILON)
-        writer.travel(writer.x(), fill_box.ld.y());
+        writer.travel(writer.x(), fill_box.ld.y(), travel_f);
 
     const float dy = fill_box.lu.y() - fill_box.ld.y() - line_w;
     if (dy > 0.5f * line_w) {
@@ -3437,7 +3462,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_single(int group_id, size_t
                 const float y_end   = fill_box.lu.y() - line_w;
                 const int   n_lines = std::max(1, int(std::ceil(std::max(0.f, y_end - y_start) / solid_spacing)) + 1);
                 const float step_y  = (n_lines > 1) ? ((y_end - y_start) / float(n_lines - 1)) : 0.f;
-                writer.travel(left, y_start);
+                writer.travel(left, y_start, travel_f);
                 for (int i = 0; i < n_lines; ++i) {
                     const float y = (n_lines == 1) ? 0.5f * (fill_box.ld.y() + fill_box.lu.y()) : (y_start + step_y * float(i));
                     writer.extrude(writer.x(), y, feedrate)
@@ -3448,13 +3473,13 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_single(int group_id, size_t
             const float left  = fill_box.ld.x() + 2.f * line_w;
             const float right = fill_box.rd.x() - 2.f * line_w;
             if (right > left + line_w) {
-                writer.fast_travel(Vec2f(left, fill_box.ld.y()));
+                writer.fast_travel(Vec2f(left, fill_box.ld.y()), ret_len, ret_spd, travel_f);
                 writer.extrude(left, fill_box.lu.y(), feedrate);
                 const int   n_ribs = std::max(1, 1 + int((right - left) / m_bridging));
                 const float dx     = (right - left) / float(n_ribs);
                 for (int i = 1; i <= n_ribs; ++i) {
                     const float x = left + dx * float(i);
-                    writer.travel(x, writer.y());
+                    writer.travel(x, writer.y(), travel_f);
                     writer.extrude(x, (i % 2) ? fill_box.rd.y() : fill_box.ru.y(), feedrate);
                 }
             }
@@ -3540,13 +3565,15 @@ WipeTower::ToolChangeResult WipeTower2::finish_outer_wall_single(size_t tool, fl
           .set_y_shift(0.f)
           .set_initial_position(Vec2f(0.f, 0.f), m_wipe_tower_width, m_wipe_tower_depth, 0.f);
 
+    const float travel_f = m_travel_speed > WT_EPSILON ? m_travel_speed * 60.f : 30000.f;
+
     WipeTower::box_coordinates wt_box(Vec2f(0.f, 0.f), m_wipe_tower_width, m_wipe_tower_depth);
     Polygon poly;
     if (m_wall_type == (int)wtwCone) {
         const bool infill_cone = is_first_layer && m_wipe_tower_width > 2.f * spacing && m_wipe_tower_depth > 2.f * spacing;
-        poly = generate_support_cone_wall(writer, wt_box, feedrate, infill_cone, spacing);
+        poly = generate_support_cone_wall(writer, wt_box, feedrate, infill_cone, spacing, true);
     } else {
-        poly = generate_support_rib_wall(writer, wt_box, feedrate, is_first_layer, m_wall_type == (int)wtwRib, true, false);
+        poly = generate_support_rib_wall(writer, wt_box, feedrate, is_first_layer, m_wall_type == (int)wtwRib, true, false, true);
     }
 
     // Equal-thickness inner reinforcement loops if the wall nozzle is narrower than the planned wall width.
@@ -3559,7 +3586,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_outer_wall_single(size_t tool, fl
                 break;
             shell_poly = shrunk.front();
             const int cp = shell_poly.closest_point_index(Point::new_scale(writer.x(), writer.y()));
-            writer.travel(unscale(shell_poly.points[cp]).cast<float>());
+            writer.travel(unscale(shell_poly.points[cp]).cast<float>(), travel_f);
             for (int j = cp + 1; true; ++j) {
                 if (j == int(shell_poly.points.size()))
                     j = 0;
@@ -3609,7 +3636,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_outer_wall_single(size_t tool, fl
                     continue;
                 brim_extents.merge(get_extents(lp));
                 const int cp = lp.closest_point_index(Point::new_scale(writer.x(), writer.y()));
-                writer.travel(unscale(lp.points[cp]).cast<float>());
+                writer.travel(unscale(lp.points[cp]).cast<float>(), travel_f);
                 for (int j = cp + 1; true; ++j) {
                     if (j == int(lp.points.size()))
                         j = 0;
@@ -3743,6 +3770,16 @@ void WipeTower2::generate_blocked(std::vector<std::vector<WipeTower::ToolChangeR
             m_active_local_z_tool_change = nullptr;
         }
 
+        auto merge_blocked_tcr = [&](WipeTower::ToolChangeResult &first, WipeTower::ToolChangeResult &second) {
+            const size_t t_idx = size_t(std::max(0, first.new_tool));
+            const float ret_l = (t_idx < m_filpar.size() && m_filpar[t_idx].retract_length > WT_EPSILON)
+                ? m_filpar[t_idx].retract_length : 0.4f;
+            const float ret_f = (t_idx < m_filpar.size() && m_filpar[t_idx].retract_speed > WT_EPSILON)
+                ? m_filpar[t_idx].retract_speed * 60.f : 1800.f;
+            const float trv_f = m_travel_speed > WT_EPSILON ? m_travel_speed * 60.f : 30000.f;
+            return merge_tcr(first, second, m_z_offset, ret_l, ret_f, trv_f);
+        };
+
         std::vector<unsigned char> block_closed(G, 0);
         std::vector<WipeTower::ToolChangeResult> layer_result;
         for (size_t i = 0; i < layer.tool_changes.size(); ++i) {
@@ -3766,7 +3803,7 @@ void WipeTower2::generate_blocked(std::vector<std::vector<WipeTower::ToolChangeR
                 m_blocks[size_t(pre_g)].cur_depth = 0.f;
                 block_closed[size_t(pre_g)]       = 1;
                 if (has_pre) {
-                    tc_tcr = merge_tcr(pre_tcr, tc_tcr, m_z_offset);
+                    tc_tcr = merge_blocked_tcr(pre_tcr, tc_tcr);
                     tc_tcr.force_travel = true;
                 }
             }
@@ -3796,23 +3833,23 @@ void WipeTower2::generate_blocked(std::vector<std::vector<WipeTower::ToolChangeR
             }
             for (int k = int(layer_result.size()) - 1; k >= 0; --k) {
                 if (layer_result[size_t(k)].new_tool == int(tool)) {
-                    layer_result[size_t(k)] = merge_tcr(layer_result[size_t(k)], ftcr, m_z_offset);
+                    layer_result[size_t(k)] = merge_blocked_tcr(layer_result[size_t(k)], ftcr);
                     return;
                 }
             }
             if (layer_result.front().initial_tool == int(tool)) {
-                layer_result.front() = merge_tcr(ftcr, layer_result.front(), m_z_offset);
+                layer_result.front() = merge_blocked_tcr(ftcr, layer_result.front());
                 layer_result.front().force_travel = true;
                 return;
             }
             for (int k = int(local_z_layer_result.size()) - 1; k >= 0; --k) {
                 if (local_z_layer_result[size_t(k)].new_tool == int(tool)) {
-                    local_z_layer_result[size_t(k)] = merge_tcr(local_z_layer_result[size_t(k)], ftcr, m_z_offset);
+                    local_z_layer_result[size_t(k)] = merge_blocked_tcr(local_z_layer_result[size_t(k)], ftcr);
                     return;
                 }
             }
             // Fallback (unreachable when resolve_available_tool was used).
-            layer_result.back() = merge_tcr(layer_result.back(), ftcr, m_z_offset);
+            layer_result.back() = merge_blocked_tcr(layer_result.back(), ftcr);
         };
 
         // Close all remaining blocks scheduled to close on this layer.
@@ -4054,7 +4091,8 @@ Polygon WipeTower2::generate_support_rib_wall(WipeTowerWriter2&                 
                                              bool                   first_layer,
                                              bool                   rib_wall,
                                              bool                   extrude_perimeter,
-                                             bool                   skip_points)
+                                             bool                   skip_points,
+                                             bool                   snap_initial_pos)
 {
 
     float     retract_length = m_filpar[m_current_tool].retract_length;
@@ -4081,7 +4119,7 @@ Polygon WipeTower2::generate_support_rib_wall(WipeTowerWriter2&                 
         result_wall.push_back(to_polyline(wall_polygon));
         insert_skip_polygon = wall_polygon;
     }
-    writer.generate_path(result_wall, feedrate, retract_length, retract_speed, m_used_fillet);
+    writer.generate_path(result_wall, feedrate, retract_length, retract_speed, m_used_fillet, snap_initial_pos);
     //if (m_cur_layer_id == 0) {
     //    BoundingBox bbox = get_extents(result_wall);
     //    m_rib_offset     = Vec2f(-unscaled<float>(bbox.min.x()), -unscaled<float>(bbox.min.y()));
@@ -4094,7 +4132,7 @@ Polygon WipeTower2::generate_support_rib_wall(WipeTowerWriter2&                 
 // This block creates the stabilization cone.
 // First define a lambda to draw the rectangle with stabilization.
 Polygon WipeTower2::generate_support_cone_wall(
-    WipeTowerWriter2& writer, const WipeTower::box_coordinates& wt_box, double feedrate, bool infill_cone, float spacing){
+    WipeTowerWriter2& writer, const WipeTower::box_coordinates& wt_box, double feedrate, bool infill_cone, float spacing, bool snap_initial_pos){
 
     const auto [R, support_scale] = get_wipe_tower_cone_base(m_wipe_tower_width, m_wipe_tower_height, m_wipe_tower_depth,
                                                              m_wipe_tower_cone_angle);
@@ -4175,7 +4213,10 @@ Polygon WipeTower2::generate_support_cone_wall(
             }
         }
     }
-    writer.travel(pts[start_i].first);
+    if (snap_initial_pos)
+        writer.set_initial_position(pts[start_i].first, m_wipe_tower_width, m_wipe_tower_depth, m_internal_rotation);
+    else
+        writer.travel(pts[start_i].first);
 
     // Now actually extrude the boundary (and possibly infill):
     int i = start_i + 1 == int(pts.size()) ? 0 : start_i + 1;

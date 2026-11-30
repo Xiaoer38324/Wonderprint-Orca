@@ -88,13 +88,20 @@ void FillConcentric::_fill_surface_single(const FillParams& params,
         coord_t                loops_count = std::max(bbox_size.x(), bbox_size.y()) / min_spacing + 1;
         Polygons               polygons = offset(expolygon, float(min_spacing) / 2.f);
 
-        double min_nozzle_diameter = *std::min_element(print_config->nozzle_diameter.values.begin(), print_config->nozzle_diameter.values.end());
+        const bool multi_diameter = multi_nozzle_diameter_mode_enabled(*print_config);
+        const double nozzle_diameter = (multi_diameter && params.flow.nozzle_diameter() > EPSILON) ?
+            double(params.flow.nozzle_diameter()) :
+            *std::min_element(print_config->nozzle_diameter.values.begin(), print_config->nozzle_diameter.values.end());
+        const double min_extrusion_width = std::max(0.75 * nozzle_diameter, 1.35 * double(params.flow.height()));
+        const double min_spacing_from_width = std::max(0.0, min_extrusion_width - double(params.flow.height()) * (1.0 - 0.25 * PI));
         Arachne::WallToolPathsParams input_params;
-        input_params.min_bead_width = 0.85 * min_nozzle_diameter;
-        input_params.min_feature_size = 0.25 * min_nozzle_diameter;
-        input_params.wall_transition_length = 1.0 * min_nozzle_diameter;
+        input_params.min_bead_width = multi_diameter ?
+            std::min(unscale<double>(min_spacing), std::max(0.85 * nozzle_diameter, min_spacing_from_width)) :
+            0.85 * nozzle_diameter;
+        input_params.min_feature_size = 0.25 * nozzle_diameter;
+        input_params.wall_transition_length = 1.0 * nozzle_diameter;
         input_params.wall_transition_angle = 10;
-        input_params.wall_transition_filter_deviation = 0.25 * min_nozzle_diameter;
+        input_params.wall_transition_filter_deviation = 0.25 * nozzle_diameter;
         input_params.wall_distribution_count = 1;
 
         Arachne::WallToolPaths wallToolPaths(polygons, min_spacing, min_spacing, loops_count, 0, params.layer_height, input_params);

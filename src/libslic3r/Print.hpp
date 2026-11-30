@@ -1008,6 +1008,7 @@ public:
     StringObjectException validate(StringObjectException *warning = nullptr, Polygons* collison_polygons = nullptr, std::vector<std::pair<Polygon, float>>* height_polygons = nullptr) const override;
     double              skirt_first_layer_height() const;
     Flow                brim_flow() const;
+    Flow                brim_flow(const PrintObject *object, unsigned int extruder_id_1based, double layer_height_override = 0.) const;
     Flow                skirt_flow() const;
 
     std::vector<unsigned int> object_extruders() const;

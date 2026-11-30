@@ -24,7 +24,13 @@ Flow LayerRegion::flow(FlowRole role) const
 
 Flow LayerRegion::flow(FlowRole role, double layer_height) const
 {
-    return m_region->flow(*m_layer->object(), role, layer_height, m_layer->id() == 0);
+    const PrintObject &object = *m_layer->object();
+    const bool first_layer = m_layer->id() == 0 ||
+        (object.print()->uses_multiple_nozzle_diameters() &&
+         !object.slicing_parameters().has_raft() &&
+         layer_height > EPSILON &&
+         m_layer->print_z - layer_height <= EPSILON);
+    return m_region->flow(object, role, layer_height, first_layer);
 }
 
 Flow LayerRegion::bridging_flow(FlowRole role, bool thick_bridge) const
@@ -137,7 +143,7 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
     if (upper_slices_override == nullptr && this->layer()->upper_layer != NULL)
         g.upper_slices_same_region = &this->layer()->upper_layer->get_region(region_id)->slices;
 
-    g.layer_id              = (int)this->layer()->id();
+    g.layer_id              = first_object_layer ? int(object_config.raft_layers.value) : (int)this->layer()->id();
     g.ext_perimeter_flow    = wall_flow(frExternalPerimeter);
     g.overhang_flow         = wall_layer_height > this->layer()->height + EPSILON ?
         wall_flow(frPerimeter).with_flow_ratio(region_config.bridge_flow) :

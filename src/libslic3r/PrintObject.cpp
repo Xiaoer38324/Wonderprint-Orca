@@ -1913,6 +1913,26 @@ void PrintObject::process_external_surfaces()
     }
 }
 
+// In multi-diameter mode the plate is sliced on the finest nozzle's grid, so a coarse nozzle merges
+// band_size grid layers into one physical band. Scale top/bottom shell layer counts into grid layers
+// so configured shell counts correspond to physical printed layers rather than fine grid steps.
+static int effective_shell_layers_for_region(const PrintObject &object, size_t region_id, int configured_layers)
+{
+    if (configured_layers <= 0 || !object.print()->uses_multiple_nozzle_diameters())
+        return configured_layers;
+    const PrintConfig &print_config = object.print()->config();
+    const PrintRegionConfig &region_config = object.printing_region(region_id).config();
+    const double solid_nozzle = nozzle_diameter_for_filament(print_config, (unsigned int)region_config.solid_infill_filament.value);
+    const double min_nozzle = layer_grid_nozzle_diameter(object.print()->full_print_config());
+    const double base_lh = object.slicing_parameters().layer_height;
+    if (solid_nozzle <= EPSILON || min_nozzle <= EPSILON || base_lh <= EPSILON)
+        return configured_layers;
+    const size_t band_size = adaptive_layer_band_size(solid_nozzle, min_nozzle, base_lh);
+    if (band_size <= 1)
+        return configured_layers;
+    return (configured_layers - 1) * int(band_size) + 1;
+}
+
 void PrintObject::discover_vertical_shells()
 {
     PROFILE_FUNC();
@@ -1927,7 +1947,7 @@ void PrintObject::discover_vertical_shells()
         Polygons    holes;
     };
     bool     spiral_mode      = this->print()->config().spiral_mode.value;
-    size_t   num_layers       = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();
+    size_t   num_layers       = spiral_mode ? std::min(size_t(effective_shell_layers_for_region(*this, 0, this->printing_region(0).config().bottom_shell_layers.value)), m_layers.size()) : m_layers.size();
     std::vector<DiscoverVerticalShellsCacheEntry> cache_top_botom_regions(num_layers, DiscoverVerticalShellsCacheEntry());
     bool top_bottom_surfaces_all_regions = this->num_printing_regions() > 1 && ! m_config.interface_shells.value;
 //    static constexpr const float top_bottom_expansion_coeff = 1.05f;
@@ -2128,7 +2148,7 @@ void PrintObject::discover_vertical_shells()
                         }
                     };
                     static constexpr const bool one_more_layer_below_top_bottom_surfaces = false;
-			        if (int n_top_layers = region_config.top_shell_layers.value; n_top_layers > 0) {
+			        if (int n_top_layers = effective_shell_layers_for_region(*this, region_id, region_config.top_shell_layers.value); n_top_layers > 0) {
                         // Gather top regions projected to this layer.
                         coordf_t print_z = layer->print_z;
                         int i = int(idx_layer) + 1;
@@ -2157,7 +2177,7 @@ void PrintObject::discover_vertical_shells()
                                 (i <= itop || m_layers[i]->bottom_z() - print_z < region_config.top_shell_thickness - EPSILON))
                                 combine_holes(cache_top_botom_regions[i].holes);
 	                }
-	                if (int n_bottom_layers = region_config.bottom_shell_layers.value; n_bottom_layers > 0) {
+	                if (int n_bottom_layers = effective_shell_layers_for_region(*this, region_id, region_config.bottom_shell_layers.value); n_bottom_layers > 0) {
                         // Gather bottom regions projected to this layer.
                         coordf_t bottom_z = layer->bottom_z();
                         int i = int(idx_layer) - 1;
@@ -3761,7 +3781,8 @@ void PrintObject::discover_horizontal_shells()
             for (size_t idx_surface_type = 0; idx_surface_type < 3; ++ idx_surface_type) {
                 m_print->throw_if_canceled();
                 SurfaceType type = (idx_surface_type == 0) ? stTop : (idx_surface_type == 1) ? stBottom : stBottomBridge;
-                int num_solid_layers = (type == stTop) ? region_config.top_shell_layers.value : region_config.bottom_shell_layers.value;
+                int num_solid_layers = effective_shell_layers_for_region(*this, region_id,
+                    (type == stTop) ? region_config.top_shell_layers.value : region_config.bottom_shell_layers.value);
                 if (num_solid_layers == 0)
                 	continue;
                 // Find slices of current type for current layer.

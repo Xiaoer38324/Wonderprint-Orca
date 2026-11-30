@@ -2033,7 +2033,7 @@ double Print::skirt_first_layer_height() const
     return m_config.initial_layer_print_height.value / double(std::max(1, layer_grid_subdivision(m_full_print_config)));
 }
 
-Flow Print::brim_flow() const
+Flow Print::brim_flow(const PrintObject *object, unsigned int extruder_id_1based, double layer_height_override) const
 {
     ConfigOptionFloatOrPercent width = m_config.initial_layer_line_width;
     if (width.value <= 0)
@@ -2041,17 +2041,87 @@ Flow Print::brim_flow() const
     if (width.value <= 0)
         width = m_objects.front()->config().line_width;
 
-    /* We currently use a random region's perimeter extruder.
-       While this works for most cases, we should probably consider all of the perimeter
-       extruders and take the one with, say, the smallest index.
-       The same logic should be applied to the code that selects the extruder during G-code
-       generation as well. */
+    unsigned int filament_id = extruder_id_1based;
+    if (filament_id == 0) {
+        if (object != nullptr && !object->object_first_layer_wall_extruders.empty())
+            filament_id = object->object_first_layer_wall_extruders.front();
+        else
+            filament_id = (unsigned int)m_print_regions.front()->config().wall_filament.value;
+    }
+
+    const bool multi_diameter_mode = multi_nozzle_diameter_mode_enabled(m_full_print_config);
+    const double nozzle_diameter = multi_diameter_mode ?
+        nozzle_diameter_for_filament(m_config, filament_id) :
+        m_config.nozzle_diameter.get_at(filament_id > 0 ? filament_id - 1 : 0);
+
+    double height = layer_height_override;
+    if (height <= EPSILON) {
+        if (this->uses_multiple_nozzle_diameters()) {
+            // Bind brim height to the actual first physical band emitted for this object/extruder.
+            if (object != nullptr && !object->layers().empty()) {
+                double matched_exact = 0.;
+                double matched_diameter = 0.;
+                double first_any = 0.;
+                for (const Layer *layer : object->layers()) {
+                    for (const LayerRegion *layerm : layer->regions()) {
+                        for (const AdaptiveMergePatch &patch : layerm->adaptive_merge_patches) {
+                            if (!patch.group_top || patch.bottom_idx != 0 || patch.area().empty())
+                                continue;
+                            if (first_any <= EPSILON)
+                                first_any = patch.merged_height;
+                            const unsigned int wall_fil = (unsigned int)layerm->region().config().wall_filament.value;
+                            if (wall_fil == filament_id) {
+                                matched_exact = patch.merged_height;
+                                break;
+                            }
+                            if (matched_diameter <= EPSILON &&
+                                std::abs(nozzle_diameter_for_filament(m_config, wall_fil) - nozzle_diameter) <= EPSILON)
+                                matched_diameter = patch.merged_height;
+                        }
+                        if (matched_exact > EPSILON)
+                            break;
+                    }
+                    if (matched_exact > EPSILON)
+                        break;
+                }
+                if (matched_exact > EPSILON)
+                    height = matched_exact;
+                else if (matched_diameter > EPSILON)
+                    height = matched_diameter;
+                else if (object->layers().front()->has_extrusions())
+                    height = object->layers().front()->height;
+                else if (first_any > EPSILON)
+                    height = first_any;
+                else
+                    height = this->skirt_first_layer_height();
+            } else {
+                const double grid_nozzle = layer_grid_nozzle_diameter(m_full_print_config);
+                const double base_lh = (!m_objects.empty() && m_objects.front()->slicing_parameters().valid) ?
+                    m_objects.front()->slicing_parameters().layer_height :
+                    this->skirt_first_layer_height();
+                const size_t band_size = (grid_nozzle > EPSILON && base_lh > EPSILON) ?
+                    adaptive_layer_band_size(nozzle_diameter, grid_nozzle, base_lh) : 1;
+                height = (band_size > 1) ?
+                    (this->skirt_first_layer_height() + double(band_size - 1) * base_lh) :
+                    this->skirt_first_layer_height();
+            }
+        } else {
+            height = this->skirt_first_layer_height();
+        }
+    }
+
     return Flow::new_from_config_width(
         frPerimeter,
-        // Flow::new_from_config_width takes care of the percent to value substitution
-		width,
-        (float)m_config.nozzle_diameter.get_at(m_print_regions.front()->config().wall_filament-1),
-		(float)this->skirt_first_layer_height());
+        width,
+        float(primary_nozzle_diameter(m_full_print_config)),
+        float(nozzle_diameter),
+        float(height),
+        multi_diameter_mode);
+}
+
+Flow Print::brim_flow() const
+{
+    return this->brim_flow(m_objects.empty() ? nullptr : m_objects.front(), 0, 0.);
 }
 
 Flow Print::skirt_flow() const

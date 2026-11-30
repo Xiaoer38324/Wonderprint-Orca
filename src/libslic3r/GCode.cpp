@@ -285,11 +285,13 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             std::string();
     }
 
+    static bool layer_in_first_printing_phase(const Layer &layer);
+
     int OozePrevention::_get_temp(const GCode &gcodegen) const
     {
         // First layer temperature should be used when on the first layer (obviously) and when
         // "other layers" is set to zero (which means it should not be used).
-        return (gcodegen.layer() == nullptr || gcodegen.layer()->id() == 0
+        return (gcodegen.layer() == nullptr || layer_in_first_printing_phase(*gcodegen.layer())
              || gcodegen.config().nozzle_temperature.get_at(gcodegen.writer().filament()->id()) == 0)
             ? gcodegen.config().nozzle_temperature_initial_layer.get_at(gcodegen.writer().filament()->id())
             : gcodegen.config().nozzle_temperature.get_at(gcodegen.writer().filament()->id());
@@ -6386,8 +6388,40 @@ LayerResult GCode::process_layer(
                     if (this->m_objSupportsWithBrim.find(instance_to_print.print_object.id()) != this->m_objSupportsWithBrim.end() && !print_wipe_extrusions) {
                         this->set_origin(0., 0.);
                         m_avoid_crossing_perimeters.use_external_mp();
+                        const bool resync_brim = print.uses_multiple_nozzle_diameters() && m_layer != nullptr &&
+                            !instance_to_print.print_object.slicing_parameters().has_raft() && m_layer->print_z > EPSILON;
+                        const Flow emitted_brim_flow = resync_brim ?
+                            print.brim_flow(&instance_to_print.print_object, extruder_id + 1, m_layer->print_z) : Flow();
+                        std::function<void(ExtrusionEntity&)> apply_brim_flow = [&](ExtrusionEntity &entity) {
+                            if (auto *p = dynamic_cast<ExtrusionPath*>(&entity)) {
+                                p->width = emitted_brim_flow.width();
+                                p->height = emitted_brim_flow.height();
+                                p->mm3_per_mm = emitted_brim_flow.mm3_per_mm();
+                            } else if (auto *l = dynamic_cast<ExtrusionLoop*>(&entity)) {
+                                for (ExtrusionPath &p : l->paths) {
+                                    p.width = emitted_brim_flow.width();
+                                    p.height = emitted_brim_flow.height();
+                                    p.mm3_per_mm = emitted_brim_flow.mm3_per_mm();
+                                }
+                            } else if (auto *mp = dynamic_cast<ExtrusionMultiPath*>(&entity)) {
+                                for (ExtrusionPath &p : mp->paths) {
+                                    p.width = emitted_brim_flow.width();
+                                    p.height = emitted_brim_flow.height();
+                                    p.mm3_per_mm = emitted_brim_flow.mm3_per_mm();
+                                }
+                            } else if (auto *c = dynamic_cast<ExtrusionEntityCollection*>(&entity)) {
+                                for (ExtrusionEntity *sub : c->entities)
+                                    apply_brim_flow(*sub);
+                            }
+                        };
                         for (const ExtrusionEntity* ee : print.m_supportBrimMap.at(instance_to_print.print_object.id()).entities) {
-                            gcode += this->extrude_entity(*ee, "brim", m_config.support_speed.value);
+                            if (resync_brim) {
+                                std::unique_ptr<ExtrusionEntity> synced(ee->clone());
+                                apply_brim_flow(*synced);
+                                gcode += this->extrude_entity(*synced, "brim", m_config.support_speed.value);
+                            } else {
+                                gcode += this->extrude_entity(*ee, "brim", m_config.support_speed.value);
+                            }
                         }
                         m_avoid_crossing_perimeters.use_external_mp(false);
                         // Allow a straight travel move to the first object point.
@@ -6433,8 +6467,40 @@ LayerResult GCode::process_layer(
                         if (this->m_objsWithBrim.find(instance_to_print.print_object.id()) != this->m_objsWithBrim.end() && !print_wipe_extrusions) {
                             this->set_origin(0., 0.);
                             m_avoid_crossing_perimeters.use_external_mp();
+                            const bool resync_brim = print.uses_multiple_nozzle_diameters() && m_layer != nullptr &&
+                                !instance_to_print.print_object.slicing_parameters().has_raft() && m_layer->print_z > EPSILON;
+                            const Flow emitted_brim_flow = resync_brim ?
+                                print.brim_flow(&instance_to_print.print_object, extruder_id + 1, m_layer->print_z) : Flow();
+                            std::function<void(ExtrusionEntity&)> apply_brim_flow = [&](ExtrusionEntity &entity) {
+                                if (auto *p = dynamic_cast<ExtrusionPath*>(&entity)) {
+                                    p->width = emitted_brim_flow.width();
+                                    p->height = emitted_brim_flow.height();
+                                    p->mm3_per_mm = emitted_brim_flow.mm3_per_mm();
+                                } else if (auto *l = dynamic_cast<ExtrusionLoop*>(&entity)) {
+                                    for (ExtrusionPath &p : l->paths) {
+                                        p.width = emitted_brim_flow.width();
+                                        p.height = emitted_brim_flow.height();
+                                        p.mm3_per_mm = emitted_brim_flow.mm3_per_mm();
+                                    }
+                                } else if (auto *mp = dynamic_cast<ExtrusionMultiPath*>(&entity)) {
+                                    for (ExtrusionPath &p : mp->paths) {
+                                        p.width = emitted_brim_flow.width();
+                                        p.height = emitted_brim_flow.height();
+                                        p.mm3_per_mm = emitted_brim_flow.mm3_per_mm();
+                                    }
+                                } else if (auto *c = dynamic_cast<ExtrusionEntityCollection*>(&entity)) {
+                                    for (ExtrusionEntity *sub : c->entities)
+                                        apply_brim_flow(*sub);
+                                }
+                            };
                             for (const ExtrusionEntity* ee : print.m_brimMap.at(instance_to_print.print_object.id()).entities) {
-                                gcode += this->extrude_entity(*ee, "brim", m_config.support_speed.value);
+                                if (resync_brim) {
+                                    std::unique_ptr<ExtrusionEntity> synced(ee->clone());
+                                    apply_brim_flow(*synced);
+                                    gcode += this->extrude_entity(*synced, "brim", m_config.support_speed.value);
+                                } else {
+                                    gcode += this->extrude_entity(*ee, "brim", m_config.support_speed.value);
+                                }
                             }
                             m_avoid_crossing_perimeters.use_external_mp(false);
                             // Allow a straight travel move to the first object point.
@@ -7464,6 +7530,11 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
         _mm3_per_mm *= m_config.scarf_joint_flow_ratio;
     }
 
+    const bool multi_diameter = multi_nozzle_diameter_mode_enabled(m_config);
+    const bool path_first_layer = this->first_printing_phase() &&
+        (!multi_diameter || m_layer == nullptr || m_layer->id() == 0 ||
+         path.height <= 0.f || m_layer->print_z - double(path.height) <= EPSILON);
+
     if (m_config.set_other_flow_ratios) {
         if (path.role() == erExternalPerimeter) {
             _mm3_per_mm *= m_config.outer_wall_flow_ratio;
@@ -7484,7 +7555,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
         }
 
         // Additionally, adjust the value if we are on the first layer (except for brims and skirts)
-        if (this->first_printing_phase() && (path.role() != erBrim && path.role() != erSkirt)) {
+        if (path_first_layer && (path.role() != erBrim && path.role() != erSkirt)) {
             _mm3_per_mm *= m_config.first_layer_flow_ratio;
         }
     }
@@ -7542,7 +7613,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
 
     if (speed == 0)
         speed = filament_max_volumetric_speed / _mm3_per_mm;
-    if (this->first_printing_phase()) {
+    if (path_first_layer) {
         //BBS: for solid infill of first layer, speed can be higher as long as
         //wall lines have be attached
         if (path.role() != erBottomSurface)
@@ -7583,6 +7654,28 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
         // cap speed with max_volumetric_speed anyway (even if user is not using autospeed)
         speed = std::min(speed, FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm);
     }
+    if (multi_diameter && path.role() == erSolidInfill && !path_first_layer && path.height > 0.f) {
+        // Prevent volumetric_speed / area from boosting narrow internal solid infill lines faster than
+        // full-width solid infill lines on coarse nozzles; attenuate speed proportionally to width / D.
+        const double nozzle_d = nozzle_diameter_for_filament(m_config, m_writer.filament()->id() + 1);
+        if (nozzle_d > EPSILON && path.width > 0.f && double(path.width) < nozzle_d - EPSILON) {
+            const double base_solid_speed = m_config.get_abs_value("internal_solid_infill_speed");
+            double ref_speed = base_solid_speed;
+            const double flow_scale = (path.mm3_per_mm > EPSILON) ? (_mm3_per_mm / path.mm3_per_mm) : 1.0;
+            const double ref_geo_area = double(path.height) * (nozzle_d - double(path.height) * (1.0 - 0.25 * PI));
+            const double ref_mm3_per_mm = ref_geo_area * flow_scale;
+            if (ref_mm3_per_mm > EPSILON) {
+                if (ref_speed <= 0.)
+                    ref_speed = filament_max_volumetric_speed / ref_mm3_per_mm;
+                if (FILAMENT_CONFIG(filament_max_volumetric_speed) > 0)
+                    ref_speed = std::min(ref_speed, FILAMENT_CONFIG(filament_max_volumetric_speed) / ref_mm3_per_mm);
+            }
+            if (ref_speed > 0.) {
+                const double attenuation = std::clamp(double(path.width) / nozzle_d, 0.5, 1.0);
+                speed = std::min(speed, ref_speed * attenuation);
+            }
+        }
+    }
     // ORCA: resonance‑avoidance on short external perimeters
 {
     double ref_speed = speed;  // stash the pre‑cap speed
@@ -7622,7 +7715,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     bool variable_speed = false;
     std::vector<ProcessedPoint> new_points {};
 
-    if (m_config.enable_overhang_speed && !this->first_printing_phase() &&
+    if (m_config.enable_overhang_speed && !path_first_layer &&
         (is_bridge(path.role()) || is_perimeter(path.role())) && !z_contoured) {
             bool is_external = is_external_perimeter(path.role());
             double ref_speed   = is_external ? m_config.get_abs_value("outer_wall_speed") : m_config.get_abs_value("inner_wall_speed");

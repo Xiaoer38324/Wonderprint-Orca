@@ -25,13 +25,20 @@ void FillConcentricInternal::fill_surface_extrusion(const Surface* surface, cons
         coord_t                loops_count = std::max(bbox_size.x(), bbox_size.y()) / min_spacing + 1;
         Polygons               polygons = to_polygons(expolygon);
 
-        double min_nozzle_diameter = *std::min_element(print_config->nozzle_diameter.values.begin(), print_config->nozzle_diameter.values.end());
+        const bool multi_diameter = multi_nozzle_diameter_mode_enabled(*print_config);
+        const double nozzle_diameter = (multi_diameter && params.flow.nozzle_diameter() > EPSILON) ?
+            double(params.flow.nozzle_diameter()) :
+            *std::min_element(print_config->nozzle_diameter.values.begin(), print_config->nozzle_diameter.values.end());
+        const double min_extrusion_width = std::max(0.75 * nozzle_diameter, 1.35 * double(params.flow.height()));
+        const double min_spacing_from_width = std::max(0.0, min_extrusion_width - double(params.flow.height()) * (1.0 - 0.25 * PI));
         Arachne::WallToolPathsParams input_params;
-        input_params.min_bead_width = 0.85 * min_nozzle_diameter;
-        input_params.min_feature_size = 0.25 * min_nozzle_diameter;
-        input_params.wall_transition_length = 0.4;
+        input_params.min_bead_width = multi_diameter ?
+            std::min(unscale<double>(min_spacing), std::max(0.85 * nozzle_diameter, min_spacing_from_width)) :
+            0.85 * nozzle_diameter;
+        input_params.min_feature_size = 0.25 * nozzle_diameter;
+        input_params.wall_transition_length = multi_diameter ? std::max(0.4, nozzle_diameter) : 0.4;
         input_params.wall_transition_angle = 10;
-        input_params.wall_transition_filter_deviation = 0.25 * min_nozzle_diameter;
+        input_params.wall_transition_filter_deviation = 0.25 * nozzle_diameter;
         input_params.wall_distribution_count = 1;
 
         Arachne::WallToolPaths wallToolPaths(polygons, min_spacing, min_spacing, loops_count, 0, params.layer_height, input_params);
@@ -88,6 +95,52 @@ void FillConcentricInternal::fill_surface_extrusion(const Surface* surface, cons
         Flow new_flow = params.flow.with_spacing(float(this->spacing));
         ExtrusionEntityCollection gap_fill;
         variable_width(thick_polylines_out, params.extrusion_role, new_flow, gap_fill.entities);
+        if (multi_nozzle_diameter_mode_enabled(*print_config) && new_flow.nozzle_diameter() > EPSILON) {
+            const double nozzle_d = double(new_flow.nozzle_diameter());
+            const double min_w = std::max(0.75 * nozzle_d, 1.35 * double(new_flow.height()));
+            const double drop_w = 0.5 * nozzle_d;
+            auto clamp_or_filter = [&](ExtrusionEntitiesPtr &entities) {
+                ExtrusionEntitiesPtr kept;
+                kept.reserve(entities.size());
+                for (ExtrusionEntity *ee : entities) {
+                    if (auto *p = dynamic_cast<ExtrusionPath*>(ee)) {
+                        if (double(p->width) < drop_w) {
+                            delete p;
+                            continue;
+                        }
+                        if (double(p->width) < min_w - EPSILON) {
+                            Flow clamped = new_flow.with_width(float(min_w));
+                            p->width = clamped.width();
+                            p->mm3_per_mm = clamped.mm3_per_mm();
+                        }
+                        kept.push_back(p);
+                    } else if (auto *mp = dynamic_cast<ExtrusionMultiPath*>(ee)) {
+                        ExtrusionPaths kept_paths;
+                        kept_paths.reserve(mp->paths.size());
+                        for (ExtrusionPath &p : mp->paths) {
+                            if (double(p.width) < drop_w)
+                                continue;
+                            if (double(p.width) < min_w - EPSILON) {
+                                Flow clamped = new_flow.with_width(float(min_w));
+                                p.width = clamped.width();
+                                p.mm3_per_mm = clamped.mm3_per_mm();
+                            }
+                            kept_paths.emplace_back(std::move(p));
+                        }
+                        if (kept_paths.empty()) {
+                            delete mp;
+                        } else {
+                            mp->paths = std::move(kept_paths);
+                            kept.push_back(mp);
+                        }
+                    } else {
+                        kept.push_back(ee);
+                    }
+                }
+                entities = std::move(kept);
+            };
+            clamp_or_filter(gap_fill.entities);
+        }
         coll_nosort->append(std::move(gap_fill.entities));
     }
 
