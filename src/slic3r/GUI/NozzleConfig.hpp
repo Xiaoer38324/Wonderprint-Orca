@@ -9,6 +9,8 @@
 class wxWindow;
 
 namespace Slic3r {
+class DynamicPrintConfig;
+class PresetBundle;
 namespace GUI {
 
 // One nozzle per extruder. A nozzle is described by its diameter and its flow type; both are edited in
@@ -53,11 +55,40 @@ void set_filament_nozzle_diameter(size_t filament_index, double diameter);
 wxString multi_nozzle_mode_status_text();
 wxString multi_nozzle_mode_detail_text();
 
+// True when "Smart nozzle adaptation" is enabled in Preferences: changing nozzle diameters loads
+// matching extruder JSON parameters and switches filament presets to match each filament's nozzle size.
+bool smart_nozzle_adaptation_enabled();
+
+// Current printer's machine model name (e.g. "WonderMaker ZR Ultra S"), or empty if unavailable.
+std::string current_printer_model_name();
+
+// Load `<resources>/profiles/<vendor>/extruder/<machine_name>@<diameter>.json` and apply all its
+// per-extruder parameters into slot `extruder_idx` of `printer_config`. Returns true if applied.
+bool apply_extruder_json_to_config(DynamicPrintConfig &printer_config,
+                                   size_t              extruder_idx,
+                                   double              diameter,
+                                   const std::string  &machine_name,
+                                   const std::string  &vendor_name,
+                                   size_t              extruder_count);
+
+// Find the best filament preset matching `current_filament_name` for `machine_name` and `target_diameter`.
+// Returns empty string when no better match is found.
+std::string find_matching_filament_preset(const PresetBundle &bundle,
+                                          const std::string  &current_filament_name,
+                                          double              target_diameter,
+                                          const std::string  &machine_name);
+
 // Apply per-nozzle diameters and flow types. The multi nozzle diameter mode follows the diameters: a set
 // of different sizes enables it, a set of equal sizes disables it. A change of the mode shows a warning
 // dialog (which can be suppressed with "Do not ask me again"). The printer preset keeps the diameters,
 // the project keeps the flow types and the mode flag.
 void apply_nozzle_configuration(const NozzleConfiguration &configuration, wxWindow *parent);
+
+// Apply Smart Nozzle Adaptation when nozzle_diameter is edited directly in Printer Settings (TabPrinter).
+// Returns true if `printer_config` was updated with extruder JSON parameters.
+bool apply_smart_adaptation_for_printer_tab(DynamicPrintConfig &printer_config,
+                                            size_t              changed_extruder_idx,
+                                            bool                apply_all_extruders);
 
 // ---------------------------------------------------------------------------------------------------
 // Printer server nozzle data (debug)

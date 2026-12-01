@@ -1492,6 +1492,12 @@ void PreferencesDialog::create_items()
 
     auto item_mix_print_high_low_temperature = create_item_checkbox(_L("Remove mixed temperature restriction"), _L("With this option enabled, you can print materials with a large temperature difference together."), "enable_high_low_temp_mixed_printing");
     g_sizer->Add(item_mix_print_high_low_temperature);
+
+    auto item_smart_nozzle_adaptation = create_item_checkbox(
+        _L("Smart nozzle adaptation"),
+        _L("When changing nozzle diameters, automatically load matching extruder parameters and update filament presets for each nozzle diameter."),
+        "smart_nozzle_adaptation");
+    g_sizer->Add(item_smart_nozzle_adaptation);
  
     //// CONTROL > Camera
     g_sizer->Add(create_item_title(_L("Camera")), 1, wxEXPAND);

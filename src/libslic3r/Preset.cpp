@@ -747,10 +747,30 @@ bool is_compatible_with_printer(const PresetWithVendorProfile &preset, const Pre
             return true;
         }
     }
-    return preset.preset.is_default || active_printer.preset.name.empty() || !has_compatible_printers ||
-           std::find(compatible_printers->values.begin(), compatible_printers->values.end(), active_printer.preset.name) !=
-               compatible_printers->values.end() ||
-           (!active_printer.preset.is_system && is_compatible_with_parent_printer(preset, active_printer));
+    if (preset.preset.is_default || active_printer.preset.name.empty() || !has_compatible_printers ||
+        std::find(compatible_printers->values.begin(), compatible_printers->values.end(), active_printer.preset.name) !=
+            compatible_printers->values.end() ||
+        (!active_printer.preset.is_system && is_compatible_with_parent_printer(preset, active_printer)))
+        return true;
+
+    // Multi-nozzle / smart nozzle adaptation: a filament preset authored for another nozzle size of the same
+    // printer model (e.g. "<printer_model> 0.8 nozzle") is compatible whenever the active printer currently
+    // carries an extruder with that nozzle diameter.
+    if (preset.preset.type == Preset::TYPE_FILAMENT) {
+        const std::string &printer_model = active_printer.preset.config.opt_string("printer_model");
+        const auto        *nozzles       = active_printer.preset.config.option<ConfigOptionFloats>("nozzle_diameter");
+        if (!printer_model.empty() && nozzles != nullptr) {
+            for (double d : nozzles->values) {
+                if (d <= EPSILON)
+                    continue;
+                const std::string variant_printer = printer_model + " " + format_nozzle_diameter_to_str(d, 1) + " nozzle";
+                if (std::find(compatible_printers->values.begin(), compatible_printers->values.end(), variant_printer) !=
+                    compatible_printers->values.end())
+                    return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool is_compatible_with_printer(const PresetWithVendorProfile &preset, const PresetWithVendorProfile &active_printer)

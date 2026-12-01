@@ -5,6 +5,10 @@
 #include <cstdlib>
 #include <numeric>
 
+#include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
+#include <boost/nowide/fstream.hpp>
+
 #include <wx/sizer.h>
 
 #include <nlohmann/json.hpp>
@@ -20,19 +24,22 @@
 #include "Widgets/DialogButtons.hpp"
 #include "Widgets/Label.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Utils.hpp"
 
 namespace Slic3r {
 namespace GUI {
 
 namespace {
 
-const char *const APP_CONFIG_SECTION       = "multi_nozzle";
-const char *const APP_CONFIG_NO_WARN_ON    = "no_warn_enable";
-const char *const APP_CONFIG_NO_WARN_OFF   = "no_warn_disable";
-const char *const APP_CONFIG_MOCK_JSON     = "mock_server_json";
-constexpr double  NOZZLE_DIAMETER_EPSILON  = 1e-4;
+const char *const APP_CONFIG_SECTION           = "multi_nozzle";
+const char *const APP_CONFIG_NO_WARN_ON        = "no_warn_enable";
+const char *const APP_CONFIG_NO_WARN_OFF       = "no_warn_disable";
+const char *const APP_CONFIG_MOCK_JSON         = "mock_server_json";
+const char *const APP_CONFIG_SMART_ADAPTATION  = "smart_nozzle_adaptation";
+constexpr double  NOZZLE_DIAMETER_EPSILON      = 1e-4;
 // The firmware never reports more nozzles than a machine can carry; a longer array is a broken response.
 constexpr size_t  MAX_SERVER_NOZZLES       = 16;
 
@@ -162,7 +169,355 @@ void suppress_warning(bool enabling)
         config->set(APP_CONFIG_SECTION, enabling ? APP_CONFIG_NO_WARN_ON : APP_CONFIG_NO_WARN_OFF, true);
 }
 
+std::string trim_ascii(const std::string &input)
+{
+    const size_t first = input.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+        return {};
+    const size_t last = input.find_last_not_of(" \t\r\n");
+    return input.substr(first, last - first + 1);
+}
+
+bool resolve_current_machine_and_vendor(const PresetBundle *bundle, std::string &machine_name, std::string &vendor_name)
+{
+    machine_name.clear();
+    vendor_name.clear();
+    if (bundle == nullptr)
+        return false;
+
+    const Preset &edited = bundle->printers.get_edited_preset();
+    machine_name = edited.config.opt_string("printer_model");
+    if (machine_name.empty())
+        machine_name = bundle->printers.get_selected_preset().config.opt_string("printer_model");
+    if (machine_name.empty()) {
+        if (const VendorProfile::PrinterModel *pm = PresetUtils::system_printer_model(edited); pm != nullptr)
+            machine_name = pm->name;
+    }
+
+    const Preset *parent_preset = nullptr;
+    if (!edited.inherits().empty())
+        parent_preset = bundle->printers.find_preset(edited.inherits(), false);
+    if (machine_name.empty() && parent_preset != nullptr)
+        machine_name = parent_preset->config.opt_string("printer_model");
+
+    if (edited.vendor != nullptr && !edited.vendor->name.empty())
+        vendor_name = edited.vendor->name;
+    else if (parent_preset != nullptr && parent_preset->vendor != nullptr && !parent_preset->vendor->name.empty())
+        vendor_name = parent_preset->vendor->name;
+    else if (machine_name.rfind("WonderMaker", 0) == 0)
+        vendor_name = "WonderMaker";
+
+    return !machine_name.empty();
+}
+
+bool preset_is_compatible_with_variant(const Preset *preset, const std::string &target_variant)
+{
+    if (preset == nullptr)
+        return false;
+    const auto *compat = preset->config.option<ConfigOptionStrings>("compatible_printers");
+    if (compat == nullptr || compat->values.empty())
+        return true;
+    return std::find(compat->values.begin(), compat->values.end(), target_variant) != compat->values.end();
+}
+
+std::vector<double> collect_effective_filament_diameters(const PresetBundle *bundle)
+{
+    std::vector<double> result;
+    if (bundle == nullptr)
+        return result;
+    const DynamicPrintConfig full_config = bundle->full_config();
+    result.reserve(bundle->filament_presets.size());
+    for (size_t i = 0; i < bundle->filament_presets.size(); ++i)
+        result.push_back(double(nozzle_diameter_for_filament(full_config, unsigned(i) + 1)));
+    return result;
+}
+
+bool adapt_filaments_for_current_nozzles(PresetBundle              *bundle,
+                                         const std::vector<double> &old_filament_diameters,
+                                         const std::string         &machine_name,
+                                         bool                       check_all_slots)
+{
+    if (bundle == nullptr || machine_name.empty() || !smart_nozzle_adaptation_enabled())
+        return false;
+
+    // Refresh filament compatibility flags against the printer's updated nozzle_diameter list first.
+    bundle->update_compatible(PresetSelectCompatibleType::Never);
+
+    const DynamicPrintConfig full_config = bundle->full_config();
+    const std::string        prev_selected_fil = bundle->filaments.get_selected_preset_name();
+    std::string              new_selected_fil;
+    bool                     any_changed = false;
+
+    for (size_t idx = 0; idx < bundle->filament_presets.size(); ++idx) {
+        // Resolves from AMS (filament_diameter_map) when AMS mode is ON, or extruder N when OFF.
+        const double new_diameter = double(nozzle_diameter_for_filament(full_config, unsigned(idx) + 1));
+        if (new_diameter <= NOZZLE_DIAMETER_EPSILON)
+            continue;
+        const double old_diameter = idx < old_filament_diameters.size() ? old_filament_diameters[idx] : 0.0;
+        const bool   diameter_changed = std::abs(old_diameter - new_diameter) > NOZZLE_DIAMETER_EPSILON;
+
+        const std::string &current_name   = bundle->filament_presets[idx];
+        const Preset      *current_preset = bundle->filaments.find_preset(current_name, false);
+        const std::string  target_variant = machine_name + " " + format_nozzle_diameter_to_str(new_diameter, 1) + " nozzle";
+        const bool         currently_matches_variant = preset_is_compatible_with_variant(current_preset, target_variant);
+
+        if (!diameter_changed && (!check_all_slots || currently_matches_variant))
+            continue;
+
+        const std::string matched = find_matching_filament_preset(*bundle, current_name, new_diameter, machine_name);
+        if (matched.empty() || matched == current_name)
+            continue;
+
+        if (Preset *target_preset = bundle->filaments.find_preset(matched, false)) {
+            target_preset->is_visible    = true;
+            target_preset->is_compatible = true;
+        }
+        if (prev_selected_fil == current_name && new_selected_fil.empty())
+            new_selected_fil = matched;
+        bundle->set_filament_preset(idx, matched);
+        any_changed = true;
+        BOOST_LOG_TRIVIAL(info) << "[NozzleConfig] Smart adaptation filament[" << idx << "] ("
+                                << format_nozzle_diameter_to_str(new_diameter, 1) << "mm, ams="
+                                << (multi_nozzle_ams_mode_enabled(full_config) ? "on" : "off") << "): \""
+                                << current_name << "\" -> \"" << matched << "\"";
+    }
+
+    if (any_changed) {
+        // Keep PresetCollection::filaments selection aligned so Sidebar::update_presets() does not
+        // overwrite an edited filament slot back to the pre-adaptation preset name.
+        if (!new_selected_fil.empty())
+            bundle->filaments.select_preset_by_name(new_selected_fil, true);
+        if (AppConfig *app_cfg = wxGetApp().app_config; app_cfg != nullptr)
+            bundle->export_selections(*app_cfg);
+    }
+    return any_changed;
+}
+
 } // namespace
+
+bool smart_nozzle_adaptation_enabled()
+{
+    AppConfig *config = wxGetApp().app_config;
+    if (config == nullptr)
+        return true;
+    const std::string val = config->get(APP_CONFIG_SMART_ADAPTATION);
+    if (val.empty())
+        return true;
+    return config->get_bool(APP_CONFIG_SMART_ADAPTATION);
+}
+
+std::string current_printer_model_name()
+{
+    std::string machine_name;
+    std::string vendor_name;
+    resolve_current_machine_and_vendor(wxGetApp().preset_bundle, machine_name, vendor_name);
+    return machine_name;
+}
+
+bool apply_extruder_json_to_config(DynamicPrintConfig &printer_config,
+                                   size_t              extruder_idx,
+                                   double              diameter,
+                                   const std::string  &machine_name,
+                                   const std::string  &vendor_name,
+                                   size_t              extruder_count)
+{
+    if (machine_name.empty() || vendor_name.empty() || diameter <= NOZZLE_DIAMETER_EPSILON || extruder_idx >= extruder_count)
+        return false;
+
+    const std::string filename = machine_name + "@" + format_nozzle_diameter_to_str(diameter, 1) + ".json";
+    namespace fs = boost::filesystem;
+    fs::path json_path = fs::path(resources_dir()) / "profiles" / vendor_name / "extruder" / filename;
+    if (!fs::exists(json_path)) {
+        fs::path alt_path = fs::path(data_dir()) / "system" / vendor_name / "extruder" / filename;
+        if (fs::exists(alt_path))
+            json_path = std::move(alt_path);
+        else {
+            BOOST_LOG_TRIVIAL(debug) << "[NozzleConfig] Extruder JSON not found: " << json_path.string();
+            return false;
+        }
+    }
+
+    nlohmann::json doc;
+    try {
+        boost::nowide::ifstream ifs(json_path.string());
+        if (!ifs.is_open())
+            return false;
+        ifs >> doc;
+    } catch (const std::exception &ex) {
+        BOOST_LOG_TRIVIAL(warning) << "[NozzleConfig] Failed to parse extruder JSON \"" << json_path.string()
+                                   << "\": " << ex.what();
+        return false;
+    }
+    if (!doc.is_object())
+        return false;
+
+    const FullPrintConfig &defaults = FullPrintConfig::defaults();
+    ConfigSubstitutionContext subst(ForwardCompatibilitySubstitutionRule::EnableSilent);
+    bool applied_any = false;
+
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+        const std::string &key = it.key();
+        if (key == "nozzle_diameter")
+            continue;
+
+        std::string str_val;
+        if (it.value().is_string())
+            str_val = it.value().get<std::string>();
+        else if (it.value().is_boolean())
+            str_val = it.value().get<bool>() ? "1" : "0";
+        else if (it.value().is_number())
+            str_val = it.value().dump();
+        else if (it.value().is_array() && !it.value().empty() && it.value().front().is_string())
+            str_val = it.value().front().get<std::string>();
+        else
+            continue;
+
+        DynamicPrintConfig parsed_single;
+        try {
+            if (!parsed_single.set_deserialize_nothrow(key, str_val, subst))
+                continue;
+        } catch (const std::exception &ex) {
+            BOOST_LOG_TRIVIAL(debug) << "[NozzleConfig] Skip extruder key \"" << key << "\"=\"" << str_val
+                                     << "\": " << ex.what();
+            continue;
+        }
+        const ConfigOption *parsed_opt = parsed_single.option(key);
+        if (parsed_opt == nullptr)
+            continue;
+
+        ConfigOption *dst_opt = printer_config.option(key);
+        if (dst_opt == nullptr) {
+            const ConfigOption *def_opt = defaults.option(key);
+            if (def_opt == nullptr)
+                continue;
+            printer_config.set_key_value(key, def_opt->clone());
+            dst_opt = printer_config.option(key);
+        }
+        if (dst_opt == nullptr)
+            continue;
+
+        try {
+            if (auto *dst_enum = dynamic_cast<ConfigOptionEnumsGeneric *>(dst_opt);
+                dst_enum != nullptr && dst_enum->keys_map == nullptr) {
+                if (const auto *src_enum = dynamic_cast<const ConfigOptionEnumsGeneric *>(parsed_opt))
+                    dst_enum->keys_map = src_enum->keys_map;
+            }
+            if (dst_opt->is_vector()) {
+                auto *vec = dynamic_cast<ConfigOptionVectorBase*>(dst_opt);
+                if (vec == nullptr)
+                    continue;
+                if (vec->size() == 0) {
+                    const ConfigOption *def_opt = defaults.option(key);
+                    if (def_opt != nullptr)
+                        vec->set(def_opt);
+                }
+                if (vec->size() > 0 && vec->size() < extruder_count)
+                    vec->set_at(vec, extruder_count - 1, 0);
+                vec->set_at(parsed_opt, extruder_idx, 0);
+                applied_any = true;
+            } else {
+                dst_opt->set(parsed_opt);
+                applied_any = true;
+            }
+        } catch (const std::exception &ex) {
+            BOOST_LOG_TRIVIAL(debug) << "[NozzleConfig] Failed applying extruder key \"" << key
+                                     << "\" to slot " << extruder_idx << ": " << ex.what();
+        }
+    }
+
+    if (applied_any)
+        BOOST_LOG_TRIVIAL(info) << "[NozzleConfig] Applied extruder JSON \"" << json_path.string()
+                                << "\" to extruder " << (extruder_idx + 1);
+    return applied_any;
+}
+
+std::string find_matching_filament_preset(const PresetBundle &bundle,
+                                          const std::string  &current_filament_name,
+                                          double              target_diameter,
+                                          const std::string  &machine_name)
+{
+    if (machine_name.empty() || target_diameter <= NOZZLE_DIAMETER_EPSILON)
+        return {};
+
+    const std::string size_str       = format_nozzle_diameter_to_str(target_diameter, 1);
+    const std::string target_variant = machine_name + " " + size_str + " nozzle";
+    const Preset     *current_preset = bundle.filaments.find_preset(current_filament_name, false);
+
+    auto try_exact = [&bundle](const std::string &candidate) -> std::string {
+        if (const Preset *p = bundle.filaments.find_preset(candidate, false); p != nullptr)
+            return p->name;
+        return {};
+    };
+    auto try_compatible = [&bundle, &target_variant](const std::string &candidate) -> std::string {
+        if (const Preset *p = bundle.filaments.find_preset(candidate, false);
+            p != nullptr && preset_is_compatible_with_variant(p, target_variant))
+            return p->name;
+        return {};
+    };
+
+    // Extract material prefix before '@' (e.g. "WonderMaker PLA Basic @WonderMaker ZR Ultra S 0.6 nozzle"
+    // -> "WonderMaker PLA Basic").
+    std::string material_prefix;
+    if (const size_t at_pos = current_filament_name.find('@'); at_pos != std::string::npos)
+        material_prefix = trim_ascii(current_filament_name.substr(0, at_pos));
+
+    if (!material_prefix.empty()) {
+        // Priority 1: "<material> @<machine> <size> nozzle" (and without space before '@').
+        if (std::string hit = try_exact(material_prefix + " @" + machine_name + " " + size_str + " nozzle"); !hit.empty())
+            return hit;
+        if (std::string hit = try_exact(material_prefix + "@" + machine_name + " " + size_str + " nozzle"); !hit.empty())
+            return hit;
+
+        // Priority 2: "<material> @<machine>" when compatible with "<machine> <size> nozzle"
+        // (covers 0.4mm defaults like "WonderMaker PLA Basic @WonderMaker ZR Ultra S" and multi-size presets).
+        if (std::string hit = try_compatible(material_prefix + " @" + machine_name); !hit.empty())
+            return hit;
+        if (std::string hit = try_compatible(material_prefix + "@" + machine_name); !hit.empty())
+            return hit;
+
+        // Priority 3: scan all loaded system presets with identical material prefix and matching compatible_printers.
+        for (const Preset &preset : bundle.filaments) {
+            if (!preset.is_system)
+                continue;
+            const size_t pos = preset.name.find('@');
+            if (pos == std::string::npos)
+                continue;
+            if (trim_ascii(preset.name.substr(0, pos)) == material_prefix &&
+                preset_is_compatible_with_variant(&preset, target_variant))
+                return preset.name;
+        }
+    }
+
+    // Priority 4: for non-machine-tagged system presets (e.g. Generic PLA), keep if already compatible;
+    // otherwise look for a WonderMaker preset of the same filament_type matching the target nozzle variant.
+    if (current_preset != nullptr && current_preset->is_system) {
+        if (preset_is_compatible_with_variant(current_preset, target_variant))
+            return current_preset->name;
+
+        const std::string fil_type = current_preset->config.opt_string("filament_type", 0);
+        if (!fil_type.empty()) {
+            const std::vector<std::string> base_prefixes = {
+                "WonderMaker " + fil_type,
+                "WonderMaker " + fil_type + " Basic"
+            };
+            for (const std::string &prefix : base_prefixes) {
+                if (std::string hit = try_exact(prefix + " @" + machine_name + " " + size_str + " nozzle"); !hit.empty())
+                    return hit;
+                if (std::string hit = try_compatible(prefix + " @" + machine_name); !hit.empty())
+                    return hit;
+            }
+            const std::string wm_prefix = "WonderMaker " + fil_type;
+            for (const Preset &preset : bundle.filaments) {
+                if (!preset.is_system)
+                    continue;
+                if (preset.name.rfind(wm_prefix, 0) == 0 && preset_is_compatible_with_variant(&preset, target_variant))
+                    return preset.name;
+            }
+        }
+    }
+
+    return {};
+}
 
 const std::vector<double> &nozzle_size_choices()
 {
@@ -242,12 +597,23 @@ void set_multi_nozzle_ams_mode(bool enabled, bool notify)
     if (bundle == nullptr)
         return;
 
+    const std::vector<double> old_filament_diameters = notify ? collect_effective_filament_diameters(bundle) : std::vector<double>{};
+
     DynamicPrintConfig project_config;
     project_config.set_key_value("multi_nozzle_ams_mode", new ConfigOptionBool(enabled));
     bundle->project_config.apply(project_config);
 
     if (notify) {
+        std::string machine_name, vendor_name;
+        const bool  filaments_changed =
+            resolve_current_machine_and_vendor(bundle, machine_name, vendor_name) &&
+            adapt_filaments_for_current_nozzles(bundle, old_filament_diameters, machine_name, false);
+
         if (Plater *plater = wxGetApp().plater()) {
+            if (filaments_changed) {
+                plater->sidebar().update_presets(Preset::TYPE_FILAMENT);
+                plater->update_project_dirty_from_presets();
+            }
             const DynamicPrintConfig full_config = bundle->full_config();
             plater->on_config_change(full_config, false);
             plater->set_plater_dirty(true);
@@ -292,6 +658,8 @@ void set_filament_nozzle_diameter(size_t filament_index, double diameter)
     if (bundle == nullptr)
         return;
 
+    const std::vector<double> old_filament_diameters = collect_effective_filament_diameters(bundle);
+
     size_t filament_count = std::max(bundle->filament_presets.size(), filament_index + 1);
     std::vector<std::string> map_values;
     if (const ConfigOptionStrings *existing = bundle->project_config.option<ConfigOptionStrings>("filament_diameter_map")) {
@@ -305,7 +673,16 @@ void set_filament_nozzle_diameter(size_t filament_index, double diameter)
     project_config.set_key_value("filament_diameter_map", new ConfigOptionStrings(std::move(map_values)));
     bundle->project_config.apply(project_config);
 
+    std::string machine_name, vendor_name;
+    const bool  filaments_changed =
+        resolve_current_machine_and_vendor(bundle, machine_name, vendor_name) &&
+        adapt_filaments_for_current_nozzles(bundle, old_filament_diameters, machine_name, false);
+
     if (Plater *plater = wxGetApp().plater()) {
+        if (filaments_changed) {
+            plater->sidebar().update_presets(Preset::TYPE_FILAMENT);
+            plater->update_project_dirty_from_presets();
+        }
         const DynamicPrintConfig full_config = bundle->full_config();
         plater->on_config_change(full_config, false);
         plater->set_plater_dirty(true);
@@ -349,11 +726,32 @@ void apply_nozzle_configuration(const NozzleConfiguration &configuration, wxWind
             suppress_warning(want_mode);
     }
 
+    // Snapshot previous diameters and effective per-filament diameters before applying changes.
+    DynamicPrintConfig &edited_printer_cfg = bundle->printers.get_edited_preset().config;
+    std::vector<double> old_diameters;
+    if (const ConfigOptionFloats *prev_nozzles = edited_printer_cfg.option<ConfigOptionFloats>("nozzle_diameter"))
+        old_diameters = prev_nozzles->values;
+    const std::vector<double> old_filament_diameters = collect_effective_filament_diameters(bundle);
+
     // Printer scope: the nozzle size of every extruder. One nozzle per extruder, so the diameter list has
     // exactly one entry per extruder. This is the list nozzle_diameter_for_filament() reads.
     DynamicPrintConfig printer_config;
     printer_config.set_key_value("nozzle_diameter", new ConfigOptionFloats(diameters));
-    bundle->printers.get_edited_preset().config.apply(printer_config);
+    edited_printer_cfg.apply(printer_config);
+
+    // Smart nozzle adaptation: load per-extruder parameters from "<vendor>/extruder/<machine>@<size>.json"
+    // for every extruder whose diameter changed.
+    std::string machine_name, vendor_name;
+    const bool  smart_adapt  = smart_nozzle_adaptation_enabled();
+    const bool  have_machine = resolve_current_machine_and_vendor(bundle, machine_name, vendor_name);
+    if (smart_adapt && have_machine) {
+        for (size_t i = 0; i < size_t(count); ++i) {
+            const double old_d = i < old_diameters.size() ? old_diameters[i] : 0.0;
+            if (std::abs(old_d - diameters[i]) > NOZZLE_DIAMETER_EPSILON)
+                apply_extruder_json_to_config(edited_printer_cfg, i, diameters[i], machine_name, vendor_name, size_t(count));
+        }
+    }
+
     if (Tab *tab = wxGetApp().get_tab(Preset::TYPE_PRINTER)) {
         tab->update_dirty();
         tab->reload_config();
@@ -401,7 +799,19 @@ void apply_nozzle_configuration(const NozzleConfiguration &configuration, wxWind
 
     bundle->project_config.apply(project_config);
 
+    // Smart nozzle adaptation: update filament presets according to each filament's effective nozzle
+    // diameter (from AMS filament_diameter_map when AMS mode is ON, or extruder N when OFF).
+    const bool filaments_changed = smart_adapt && have_machine
+        ? adapt_filaments_for_current_nozzles(bundle, old_filament_diameters, machine_name, true)
+        : false;
+    if (!smart_adapt)
+        bundle->update_compatible(PresetSelectCompatibleType::Never);
+
     if (Plater *plater = wxGetApp().plater()) {
+        if (filaments_changed) {
+            plater->sidebar().update_presets(Preset::TYPE_FILAMENT);
+            plater->update_project_dirty_from_presets();
+        }
         // Push the complete merged config. auto_reslice=false: invalidate the plate and mark it dirty,
         // but leave the actual slicing to the user's Slice button.
         const DynamicPrintConfig full_config = bundle->full_config();
@@ -409,6 +819,54 @@ void apply_nozzle_configuration(const NozzleConfiguration &configuration, wxWind
         plater->set_plater_dirty(true);
         plater->sidebar().update_filament_mix_compatibility();
     }
+}
+
+bool apply_smart_adaptation_for_printer_tab(DynamicPrintConfig &printer_config,
+                                            size_t              changed_extruder_idx,
+                                            bool                apply_all_extruders)
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    if (bundle == nullptr || !smart_nozzle_adaptation_enabled())
+        return false;
+
+    std::string machine_name, vendor_name;
+    if (!resolve_current_machine_and_vendor(bundle, machine_name, vendor_name))
+        return false;
+
+    const auto *nozzles = printer_config.option<ConfigOptionFloats>("nozzle_diameter");
+    if (nozzles == nullptr || nozzles->values.empty())
+        return false;
+
+    const size_t count = nozzles->values.size();
+    bool applied_extruder = false;
+    if (apply_all_extruders) {
+        for (size_t i = 0; i < count; ++i)
+            applied_extruder |= apply_extruder_json_to_config(printer_config, i, nozzles->values[i], machine_name, vendor_name, count);
+    } else if (changed_extruder_idx < count) {
+        applied_extruder = apply_extruder_json_to_config(
+            printer_config, changed_extruder_idx, nozzles->values[changed_extruder_idx], machine_name, vendor_name, count);
+    }
+
+    // Keep project multi-nozzle diameter mirror in sync so nozzle_diameter_for_filament() reflects the edit.
+    const bool want_mode = !nozzles_all_equal(nozzles->values);
+    DynamicPrintConfig project_config;
+    project_config.set_key_value("multi_nozzle_diameter_mode", new ConfigOptionBool(want_mode));
+    project_config.set_key_value("extruder_nozzle_count", new ConfigOptionInts(std::vector<int>(count, 1)));
+    project_config.set_key_value("extruder_nozzle_diameter", new ConfigOptionFloats(nozzles->values));
+    std::vector<int> slots(count);
+    std::iota(slots.begin(), slots.end(), 0);
+    project_config.set_key_value("extruder_nozzle_slot", new ConfigOptionInts(slots));
+    bundle->project_config.apply(project_config);
+
+    const bool filaments_changed = adapt_filaments_for_current_nozzles(bundle, {}, machine_name, true);
+    if (Plater *plater = wxGetApp().plater()) {
+        if (filaments_changed) {
+            plater->sidebar().update_presets(Preset::TYPE_FILAMENT);
+            plater->update_project_dirty_from_presets();
+        }
+        plater->sidebar().update_filament_mix_compatibility();
+    }
+    return applied_extruder;
 }
 
 std::string mock_server_json()

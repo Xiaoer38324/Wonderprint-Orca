@@ -119,6 +119,9 @@ void AppConfig::set_defaults()
         if (get("auto_slice_change_delay_seconds").empty())
             set("auto_slice_change_delay_seconds", "1");
 
+        if (get("smart_nozzle_adaptation").empty())
+            set_bool("smart_nozzle_adaptation", true);
+
         if (get("drop_project_action").empty())
             set_bool("drop_project_action", true);
 

@@ -21376,3 +21376,9 @@ msgstr "使用支撑材料的多喷嘴直径模式是实验性的：支撑层尚
 #, c-format, boost-format
 #~ msgid "The selected preset: %s is not found."
 #~ msgstr "未找到所选预设：%s。"
+
+msgid "Smart nozzle adaptation"
+msgstr "智能口径适配"
+
+msgid "When changing nozzle diameters, automatically load matching extruder parameters and update filament presets for each nozzle diameter."
+msgstr "修改喷嘴尺寸时，自动加载对应机型的挤出机参数，并按喷嘴口径自动切换匹配的耗材配置。"

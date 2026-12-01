@@ -51,6 +51,7 @@
 #include "libslic3r/GCode/Thumbnails.hpp"
 #include "WipeTowerDialog.hpp"
 #include "MultiNozzleSettingsDialog.hpp"
+#include "NozzleConfig.hpp"
 
 #include "DeviceCore/DevManager.h"
 
@@ -4997,6 +4998,7 @@ if (is_marlin_flavor)
             optgroup->m_on_change = [this, extruder_idx](const t_config_option_key& opt_key, boost::any value)
             {
                 bool is_SEMM = m_config->opt_bool("single_extruder_multi_material");
+                bool semm_updated_all = false;
                 if (is_SEMM && m_extruders_count > 1 && opt_key.find_first_of("nozzle_diameter") != std::string::npos)
                 {
                     SuppressBackgroundProcessingUpdate sbpu;
@@ -5018,6 +5020,7 @@ if (is_marlin_flavor)
                                     continue;
                                 nozzle_diameters[i] = new_nd;
                             }
+                            semm_updated_all = true;
                         }
                         else
                             nozzle_diameters[extruder_idx] = nozzle_diameters[extruder_idx == 0 ? 1 : 0];
@@ -5025,6 +5028,11 @@ if (is_marlin_flavor)
                         new_conf.set_key_value("nozzle_diameter", new ConfigOptionFloats(nozzle_diameters));
                         load_config(new_conf);
                     }
+                }
+
+                if (opt_key == "nozzle_diameter") {
+                    if (apply_smart_adaptation_for_printer_tab(*m_config, extruder_idx, semm_updated_all))
+                        load_config(*m_config);
                 }
 
                 update_dirty();
