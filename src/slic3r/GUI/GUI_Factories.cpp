@@ -7,6 +7,7 @@
 #include "GUI_ObjectList.hpp"
 #include "GUI_App.hpp"
 #include "I18N.hpp"
+#include "NozzleConfig.hpp"
 #include "Plater.hpp"
 #include "ObjectDataViewModel.hpp"
 
@@ -1579,6 +1580,32 @@ void MenuFactory::create_filament_action_menu(bool init, int active_filament_men
     }
     append_submenu(menu, sub_menu, wxID_ANY, _L("Merge with"), "", "",
         [filaments_cnt]() { return filaments_cnt > 1; }, m_parent);
+
+    // Multi-head mixed printing (AMS mode): allow selecting the nozzle size for each physical filament.
+    // Hidden completely when AMS mode is OFF.
+    const int size_item_id = menu->FindItem(_L("Set size"));
+    if (size_item_id != wxNOT_FOUND)
+        menu->Destroy(size_item_id);
+
+    if (! init && active_filament_menu_id >= 0 && multi_nozzle_ams_mode()) {
+        const std::vector<double> sizes            = available_nozzle_diameters();
+        const double              current_diameter = filament_nozzle_diameter(size_t(active_filament_menu_id));
+        wxMenu                   *size_sub_menu    = new wxMenu();
+        for (double diameter : sizes) {
+            const bool selected = std::abs(diameter - current_diameter) <= 1e-4;
+            wxString   label    = wxString::FromUTF8(format_nozzle_diameter_to_str(diameter, 1).c_str()) + " mm";
+            if (selected)
+                label = wxString::FromUTF8("\xe2\x88\x9a ") + label;
+            append_menu_item(
+                size_sub_menu, wxID_ANY, label, "",
+                [filament_idx = size_t(active_filament_menu_id), diameter](wxCommandEvent &) {
+                    set_filament_nozzle_diameter(filament_idx, diameter);
+                },
+                "", menu, []() { return true; }, m_parent);
+        }
+        append_submenu(menu, size_sub_menu, wxID_ANY, _L("Set size"), "", "",
+            [has_sizes = ! sizes.empty()]() { return has_sizes; }, m_parent);
+    }
 }
 
 //BBS: add part plate related logic

@@ -11,6 +11,7 @@
 #include "MainFrame.hpp"
 #include "NozzleConfig.hpp"
 #include "Widgets/StaticLine.hpp"
+#include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 
@@ -38,8 +39,8 @@ MultiNozzleSettingsDialog::MultiNozzleSettingsDialog(wxWindow *parent)
     SetBackgroundColour(*wxWHITE);
     SetFont(Label::Body_14);
     build_ui();
-    SetMinSize(wxSize(FromDIP(560), FromDIP(320)));
-    SetSize(wxSize(FromDIP(660), FromDIP(560)));
+    SetMinSize(wxSize(FromDIP(580), FromDIP(520)));
+    SetSize(wxSize(FromDIP(680), FromDIP(720)));
     Layout();
     CentreOnScreen();
 }
@@ -58,21 +59,34 @@ void MultiNozzleSettingsDialog::build_ui()
     m_mode_detail = new Label(this, multi_nozzle_mode_detail_text());
     m_mode_detail->SetFont(Label::Body_12);
     m_mode_detail->SetForegroundColour(wxColour(107, 107, 107));
-    m_mode_detail->Wrap(FromDIP(600));
+    m_mode_detail->Wrap(FromDIP(620));
     main_sizer->Add(m_mode_detail, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
-    auto *filament_hint = new Label(
-        this, _L("Filaments do not choose a nozzle size: filament 1 prints with nozzle 1, filament 2 with "
-                 "nozzle 2, and so on."));
-    filament_hint->SetFont(Label::Body_12);
-    filament_hint->SetForegroundColour(wxColour(107, 107, 107));
-    filament_hint->Wrap(FromDIP(600));
-    main_sizer->Add(filament_hint, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(16));
+    // AMS mode toggle: controls whether physical filaments map by extruder index or can pick any installed size.
+    auto *ams_sizer = new wxBoxSizer(wxHORIZONTAL);
+    m_ams_checkbox  = new ::CheckBox(this);
+    m_ams_checkbox->SetValue(multi_nozzle_ams_mode());
+    auto *ams_label = new Label(this, _L("AMS (enable per-filament nozzle size selection)"));
+    ams_label->SetFont(Label::Body_14);
+    ams_sizer->Add(m_ams_checkbox, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+    ams_sizer->Add(ams_label, 0, wxALIGN_CENTER_VERTICAL);
+    main_sizer->Add(ams_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
+
+    m_filament_hint = new Label(this, wxEmptyString);
+    m_filament_hint->SetFont(Label::Body_12);
+    m_filament_hint->SetForegroundColour(wxColour(107, 107, 107));
+    main_sizer->Add(m_filament_hint, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
+
+    m_ams_checkbox->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent &) {
+        update_ams_hint();
+        update_filament_table();
+        Layout();
+    });
 
     auto *line = new StaticLine(this);
-    main_sizer->Add(line, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(16));
+    main_sizer->Add(line, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
 
-    m_content = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(620), FromDIP(240)), wxVSCROLL);
+    m_content = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(640), FromDIP(180)), wxVSCROLL);
     m_content->SetScrollRate(0, FromDIP(10));
     m_content->SetBackgroundColour(*wxWHITE);
     m_content_sizer = new wxBoxSizer(wxVERTICAL);
@@ -95,20 +109,36 @@ void MultiNozzleSettingsDialog::build_ui()
     m_content->FitInside();
     main_sizer->Add(m_content, 1, wxEXPAND | wxALL, FromDIP(10));
 
+    // Debug table: physical filament -> effective nozzle size mapping.
+    auto *table_label = new Label(this, _L("Physical filament to nozzle size mapping"));
+    table_label->SetFont(Label::Body_14);
+    main_sizer->Add(table_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
+
+    m_filament_table = new wxListView(this, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(150)),
+                                      wxLC_REPORT | wxLC_SINGLE_SEL | wxSIMPLE_BORDER);
+    m_filament_table->InsertColumn(0, _L("Filament"), wxLIST_FORMAT_LEFT, FromDIP(85));
+    m_filament_table->InsertColumn(1, _L("Preset"), wxLIST_FORMAT_LEFT, FromDIP(240));
+    m_filament_table->InsertColumn(2, _L("Nozzle size"), wxLIST_FORMAT_LEFT, FromDIP(105));
+    m_filament_table->InsertColumn(3, _L("Source"), wxLIST_FORMAT_LEFT, FromDIP(185));
+    main_sizer->Add(m_filament_table, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
+
+    update_ams_hint();
+    update_filament_table();
+
     // Debug mock server: JSON the printer server would answer with. The "update from printer server"
     // action reads this text; it is persisted in the application config so it survives a restart.
     auto *mock_label = new Label(this, _L("Mock Server (fake server)"));
     mock_label->SetFont(Label::Body_14);
-    main_sizer->Add(mock_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(15));
+    main_sizer->Add(mock_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
 
     m_mock_server_text = new wxTextCtrl(this, wxID_ANY, wxString::FromUTF8(mock_server_json().c_str()),
-                                        wxDefaultPosition, wxSize(-1, FromDIP(70)), wxTE_MULTILINE);
+                                        wxDefaultPosition, wxSize(-1, FromDIP(64)), wxTE_MULTILINE);
     m_mock_server_text->SetToolTip(
         _L("Enter the JSON the printer server would return, for example: {\"nozzle_diameter\":[0.4,0.4,0.8,0.4]}"));
     m_mock_server_text->Bind(wxEVT_TEXT, [this](wxCommandEvent &) {
         set_mock_server_json(into_u8(m_mock_server_text->GetValue()));
     });
-    main_sizer->Add(m_mock_server_text, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(15));
+    main_sizer->Add(m_mock_server_text, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
     auto *buttons = new DialogButtons(this, { "OK", "Cancel" });
     main_sizer->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(10));
@@ -167,7 +197,7 @@ void MultiNozzleSettingsDialog::build_extruder_rows(wxWindow *parent, const std:
     }
 }
 
-void MultiNozzleSettingsDialog::update_mode_status()
+std::vector<double> MultiNozzleSettingsDialog::selected_diameters() const
 {
     const std::vector<double> &sizes = nozzle_size_choices();
     std::vector<double>        diameters;
@@ -176,12 +206,91 @@ void MultiNozzleSettingsDialog::update_mode_status()
         const int selection = row.diameter != nullptr ? row.diameter->GetSelection() : 0;
         diameters.push_back(selection >= 0 && size_t(selection) < sizes.size() ? sizes[size_t(selection)] : 0.4);
     }
-    const bool active = !nozzles_all_equal(diameters);
+    return diameters;
+}
+
+void MultiNozzleSettingsDialog::update_ams_hint()
+{
+    if (m_filament_hint == nullptr)
+        return;
+    const bool ams_enabled = m_ams_checkbox != nullptr && m_ams_checkbox->GetValue();
+    m_filament_hint->SetLabel(ams_enabled ?
+        _L("AMS ON: each physical filament can choose any installed nozzle size from its edit menu (unset defaults to extruder 1).") :
+        _L("AMS OFF: filament 1 prints with extruder 1, filament 2 with extruder 2, and so on; extra filaments default to extruder 1."));
+    m_filament_hint->Wrap(FromDIP(620));
+}
+
+void MultiNozzleSettingsDialog::update_filament_table()
+{
+    if (m_filament_table == nullptr)
+        return;
+    m_filament_table->DeleteAllItems();
+
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    if (bundle == nullptr)
+        return;
+
+    const std::vector<double> diameters   = selected_diameters();
+    const double              first_nozzle = diameters.empty() ? 0.4 : diameters.front();
+    const bool                ams_enabled = m_ams_checkbox != nullptr && m_ams_checkbox->GetValue();
+    const ConfigOptionStrings *diameter_map =
+        bundle->project_config.option<ConfigOptionStrings>("filament_diameter_map");
+
+    const size_t filament_count = bundle->filament_presets.size();
+    for (size_t index = 0; index < filament_count; ++index) {
+        double   effective_diameter = first_nozzle;
+        wxString source_text;
+
+        if (ams_enabled) {
+            bool matched = false;
+            if (diameter_map != nullptr && index < diameter_map->values.size()) {
+                const std::string &entry = diameter_map->values[index];
+                if (! entry.empty() && entry.find(';') == std::string::npos) {
+                    const double parsed = string_to_double_decimal_point(entry);
+                    if (parsed > 1e-4) {
+                        for (double installed : diameters) {
+                            if (std::abs(installed - parsed) <= 1e-4) {
+                                effective_diameter = installed;
+                                matched            = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            source_text = matched ? _L("AMS selected") : _L("Extruder 1 (default)");
+        } else {
+            if (index < diameters.size()) {
+                effective_diameter = diameters[index];
+                source_text        = wxString::Format(_L("Extruder %d"), int(index) + 1);
+            } else {
+                effective_diameter = first_nozzle;
+                source_text        = _L("Extruder 1 (default)");
+            }
+        }
+
+        const Preset *preset      = bundle->filaments.find_preset(bundle->filament_presets[index]);
+        const wxString preset_name = preset != nullptr ? from_u8(preset->label(false)) :
+                                                         wxString::FromUTF8(bundle->filament_presets[index].c_str());
+        const wxString size_text   = wxString::FromUTF8(format_nozzle_diameter_to_str(effective_diameter, 1).c_str()) + " mm";
+
+        const long row_id = m_filament_table->InsertItem(long(index), wxString::Format("F%d", int(index) + 1));
+        m_filament_table->SetItem(row_id, 1, preset_name);
+        m_filament_table->SetItem(row_id, 2, size_text);
+        m_filament_table->SetItem(row_id, 3, source_text);
+    }
+}
+
+void MultiNozzleSettingsDialog::update_mode_status()
+{
+    const std::vector<double> diameters = selected_diameters();
+    const bool                active    = !nozzles_all_equal(diameters);
     m_mode_status->SetLabel(active ? _L("Multi nozzle diameter mode: ON") : _L("Multi nozzle diameter mode: OFF"));
     m_mode_detail->SetLabel(active ?
         _L("The nozzles have different diameters. The plate will be sliced for mixed nozzle diameters.") :
         _L("All nozzles have the same diameter. The plate will be sliced with a single nozzle diameter."));
-    m_mode_detail->Wrap(FromDIP(600));
+    m_mode_detail->Wrap(FromDIP(620));
+    update_filament_table();
     Layout();
 }
 
@@ -208,6 +317,8 @@ void MultiNozzleSettingsDialog::apply_to_config()
                                                int(NozzleVolumeType::nvtStandard));
     }
 
+    if (m_ams_checkbox != nullptr)
+        set_multi_nozzle_ams_mode(m_ams_checkbox->GetValue(), false);
     apply_nozzle_configuration(configuration, this);
 }
 

@@ -274,6 +274,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             // the project only picks the new size up after it is reopened.
             || opt_key == "filament_diameter_map"
             || opt_key == "multi_nozzle_diameter_mode"
+            || opt_key == "multi_nozzle_ams_mode"
             || opt_key == "extruder_nozzle_diameter"
             || opt_key == "extruder_nozzle_count"
             || opt_key == "nozzle_volume_type"

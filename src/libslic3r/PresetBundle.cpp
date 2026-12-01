@@ -58,7 +58,8 @@ static std::vector<std::string> s_project_options {
     "extruder_nozzle_slot",
     "extruder_max_nozzle_count",
     "filament_diameter_map",
-    "multi_nozzle_diameter_mode"
+    "multi_nozzle_diameter_mode",
+    "multi_nozzle_ams_mode"
 };
 
 //Orca: add custom as default
@@ -2405,6 +2406,8 @@ void PresetBundle::update_num_filaments(unsigned int to_del_flament_id)
 
     erase_or_resize(filament_multi_color->values);
     erase_or_resize(filament_color_type->values);
+    if (ConfigOptionStrings *filament_diameter_map = project_config.option<ConfigOptionStrings>("filament_diameter_map"))
+        erase_or_resize(filament_diameter_map->values);
     erase_or_resize(ams_multi_color_filment);
 
     update_multi_material_filament_presets(to_del_flament_id);

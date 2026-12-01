@@ -35,6 +35,20 @@ bool nozzles_all_equal(const std::vector<double> &diameters);
 // stored mode flag: all equal sizes mean single diameter slicing.
 bool multi_nozzle_mode_active();
 
+// True when AMS mode is enabled for multi-head mixed printing: physical filaments may choose any nozzle
+// diameter installed on the machine. When disabled, filament N maps to extruder N (overflow -> extruder 1).
+bool multi_nozzle_ams_mode();
+void set_multi_nozzle_ams_mode(bool enabled, bool notify = true);
+
+// Sorted, deduplicated list of nozzle diameters installed on the machine.
+std::vector<double> available_nozzle_diameters();
+std::vector<double> available_nozzle_diameters(const std::vector<double> &diameters);
+
+// Effective nozzle diameter for a 0-based physical filament index.
+double filament_nozzle_diameter(size_t filament_index);
+// Explicitly assign a nozzle diameter to a 0-based physical filament (used when AMS mode is enabled).
+void set_filament_nozzle_diameter(size_t filament_index, double diameter);
+
 // Status lines of the nozzle settings dialog.
 wxString multi_nozzle_mode_status_text();
 wxString multi_nozzle_mode_detail_text();

@@ -20858,6 +20858,24 @@ msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
 msgstr "单击“从打印机服务器更新”以同步喷嘴数据，或在打印前手动校正喷嘴直径。"
 
+msgid "Set size"
+msgstr "设置尺寸"
+
+msgid "AMS (enable per-filament nozzle size selection)"
+msgstr "AMS（开启物理耗材独立选择喷嘴尺寸）"
+
+msgid "Physical filament to nozzle size mapping"
+msgstr "物理耗材-喷嘴尺寸映射表"
+
+msgid "Nozzle size"
+msgstr "喷嘴尺寸"
+
+msgid "AMS selected"
+msgstr "AMS 指定"
+
+msgid "Extruder 1 (default)"
+msgstr "1号挤出机（默认）"
+
 msgid "The server reports %d nozzles but the printer carries %d; the counts do "
 "not match."
 msgstr "服务器报告的是 %d 个喷嘴，但打印机上有 %d;计数不匹配。"

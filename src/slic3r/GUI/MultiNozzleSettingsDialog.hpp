@@ -3,10 +3,12 @@
 
 #include <vector>
 
+#include <wx/listctrl.h>
 #include <wx/scrolwin.h>
 #include <wx/textctrl.h>
 
 #include "GUI_Utils.hpp"
+#include "Widgets/CheckBox.hpp"
 #include "Widgets/ComboBox.hpp"
 #include "Widgets/DialogButtons.hpp"
 #include "Widgets/Label.hpp"
@@ -41,12 +43,19 @@ private:
     void build_extruder_rows(wxWindow *parent, const std::vector<double> &diameters, const std::vector<int> &flow_types);
     // Live status: the mode the current combo selection will lead to.
     void update_mode_status();
+    void update_ams_hint();
+    void update_filament_table();
     void apply_to_config();
+
+    std::vector<double> selected_diameters() const;
 
     wxScrolledWindow *m_content{ nullptr };
     wxBoxSizer       *m_content_sizer{ nullptr };
     Label            *m_mode_status{ nullptr };
     Label            *m_mode_detail{ nullptr };
+    ::CheckBox       *m_ams_checkbox{ nullptr };
+    Label            *m_filament_hint{ nullptr };
+    wxListView       *m_filament_table{ nullptr };
     // Debug: JSON the printer server would return. Read by the "update from printer server" action.
     wxTextCtrl       *m_mock_server_text{ nullptr };
 

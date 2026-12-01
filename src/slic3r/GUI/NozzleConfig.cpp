@@ -230,6 +230,89 @@ bool multi_nozzle_mode_active()
     return !nozzles_all_equal(current_nozzle_configuration().diameters);
 }
 
+bool multi_nozzle_ams_mode()
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    return bundle != nullptr && multi_nozzle_ams_mode_enabled(bundle->project_config);
+}
+
+void set_multi_nozzle_ams_mode(bool enabled, bool notify)
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    if (bundle == nullptr)
+        return;
+
+    DynamicPrintConfig project_config;
+    project_config.set_key_value("multi_nozzle_ams_mode", new ConfigOptionBool(enabled));
+    bundle->project_config.apply(project_config);
+
+    if (notify) {
+        if (Plater *plater = wxGetApp().plater()) {
+            const DynamicPrintConfig full_config = bundle->full_config();
+            plater->on_config_change(full_config, false);
+            plater->set_plater_dirty(true);
+            plater->sidebar().update_filament_mix_compatibility();
+        }
+    }
+}
+
+std::vector<double> available_nozzle_diameters(const std::vector<double> &diameters)
+{
+    std::vector<double> unique_sizes;
+    for (double diameter : diameters) {
+        if (diameter <= NOZZLE_DIAMETER_EPSILON)
+            continue;
+        const bool exists = std::any_of(unique_sizes.begin(), unique_sizes.end(), [diameter](double existing) {
+            return std::abs(existing - diameter) <= NOZZLE_DIAMETER_EPSILON;
+        });
+        if (! exists)
+            unique_sizes.push_back(diameter);
+    }
+    std::sort(unique_sizes.begin(), unique_sizes.end());
+    return unique_sizes;
+}
+
+std::vector<double> available_nozzle_diameters()
+{
+    return available_nozzle_diameters(current_nozzle_configuration().diameters);
+}
+
+double filament_nozzle_diameter(size_t filament_index)
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    if (bundle == nullptr)
+        return 0.4;
+    const DynamicPrintConfig full_config = bundle->full_config();
+    return double(nozzle_diameter_for_filament(full_config, unsigned(filament_index) + 1));
+}
+
+void set_filament_nozzle_diameter(size_t filament_index, double diameter)
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    if (bundle == nullptr)
+        return;
+
+    size_t filament_count = std::max(bundle->filament_presets.size(), filament_index + 1);
+    std::vector<std::string> map_values;
+    if (const ConfigOptionStrings *existing = bundle->project_config.option<ConfigOptionStrings>("filament_diameter_map")) {
+        map_values = existing->values;
+        filament_count = std::max(filament_count, map_values.size());
+    }
+    map_values.resize(filament_count);
+    map_values[filament_index] = format_nozzle_diameter_to_str(diameter, 1);
+
+    DynamicPrintConfig project_config;
+    project_config.set_key_value("filament_diameter_map", new ConfigOptionStrings(std::move(map_values)));
+    bundle->project_config.apply(project_config);
+
+    if (Plater *plater = wxGetApp().plater()) {
+        const DynamicPrintConfig full_config = bundle->full_config();
+        plater->on_config_change(full_config, false);
+        plater->set_plater_dirty(true);
+        plater->sidebar().update_filament_mix_compatibility();
+    }
+}
+
 wxString multi_nozzle_mode_status_text()
 {
     return multi_nozzle_mode_active() ? _L("Multi nozzle diameter mode: ON") : _L("Multi nozzle diameter mode: OFF");
@@ -291,13 +374,30 @@ void apply_nozzle_configuration(const NozzleConfiguration &configuration, wxWind
     nozzle_volume_types->keys_map  = &ConfigOptionEnum<NozzleVolumeType>::get_enum_values();
     project_config.set_key_value("nozzle_volume_type", nozzle_volume_types);
 
-    // Filament N prints with nozzle N. The legacy per-filament override is cleared so it cannot shadow the
-    // nozzle the filament index points at.
+    // When AMS mode is OFF, filament N prints with nozzle N (overflow -> nozzle 1), so clear per-filament
+    // overrides. When AMS mode is ON, keep valid per-filament selections and clear any diameter that is no
+    // longer installed on the machine so it falls back to nozzle 1.
     size_t filament_count = bundle->filament_presets.size();
-    if (const ConfigOptionStrings *existing = bundle->project_config.option<ConfigOptionStrings>("filament_diameter_map"))
+    const ConfigOptionStrings *existing = bundle->project_config.option<ConfigOptionStrings>("filament_diameter_map");
+    if (existing != nullptr)
         filament_count = std::max(filament_count, existing->values.size());
-    std::vector<std::string> cleared_filament_map(filament_count);
-    project_config.set_key_value("filament_diameter_map", new ConfigOptionStrings(cleared_filament_map));
+    std::vector<std::string> updated_filament_map(filament_count);
+    if (multi_nozzle_ams_mode_enabled(bundle->project_config) && existing != nullptr) {
+        for (size_t i = 0; i < existing->values.size(); ++i) {
+            const std::string &entry = existing->values[i];
+            if (entry.empty() || entry.find(';') != std::string::npos)
+                continue;
+            double parsed = 0.;
+            if (! parse_strict_double(entry, parsed) || parsed <= NOZZLE_DIAMETER_EPSILON)
+                continue;
+            const bool installed = std::any_of(diameters.begin(), diameters.end(), [parsed](double d) {
+                return std::abs(d - parsed) <= NOZZLE_DIAMETER_EPSILON;
+            });
+            if (installed)
+                updated_filament_map[i] = format_nozzle_diameter_to_str(parsed, 1);
+        }
+    }
+    project_config.set_key_value("filament_diameter_map", new ConfigOptionStrings(std::move(updated_filament_map)));
 
     bundle->project_config.apply(project_config);
 
@@ -307,6 +407,7 @@ void apply_nozzle_configuration(const NozzleConfiguration &configuration, wxWind
         const DynamicPrintConfig full_config = bundle->full_config();
         plater->on_config_change(full_config, false);
         plater->set_plater_dirty(true);
+        plater->sidebar().update_filament_mix_compatibility();
     }
 }
 

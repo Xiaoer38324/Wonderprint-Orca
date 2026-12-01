@@ -618,6 +618,12 @@ bool multi_nozzle_diameter_mode_enabled(const ConfigOptionResolver &config)
     return true;
 }
 
+bool multi_nozzle_ams_mode_enabled(const ConfigOptionResolver &config)
+{
+    const ConfigOptionBool *ams = config.option<ConfigOptionBool>("multi_nozzle_ams_mode");
+    return ams != nullptr && ams->value;
+}
+
 std::string printer_nozzle_diameter_mode_tag(const ConfigBase &config)
 {
     if (const ConfigOptionString *mode = config.option<ConfigOptionString>("printer_nozzle_diameter_mode"); mode != nullptr)
@@ -700,13 +706,36 @@ int layer_grid_subdivision(const ConfigBase &config)
 
 float nozzle_diameter_for_filament(const ConfigBase &config, unsigned int filament_id)
 {
-    // One nozzle per extruder and one extruder per filament slot: filament N is printed with nozzle N.
-    // The legacy per-filament override (filament_diameter_map) and the filament-to-extruder map are ignored
-    // here on purpose: the nozzle size belongs to the nozzle, not to the filament.
-    // get_at() clamps to the first nozzle, which is what a single nozzle machine with several filaments needs.
-    const unsigned int nozzle_index = filament_id == 0 ? 0 : filament_id - 1;
     const ConfigOptionFloats *nozzles = config.option<ConfigOptionFloats>("nozzle_diameter");
-    return nozzles != nullptr ? float(nozzles->get_at(nozzle_index)) : 0.f;
+    if (nozzles == nullptr || nozzles->values.empty())
+        return 0.f;
+
+    const double       first_nozzle = nozzles->values.front();
+    const unsigned int slot_index   = filament_id == 0 ? 0 : filament_id - 1;
+
+    if (multi_nozzle_ams_mode_enabled(config)) {
+        // AMS mode ON: each physical filament can choose any nozzle diameter installed on the machine.
+        // Unset, invalid, or removed diameters (and filament_id == 0) default to extruder 1's nozzle diameter.
+        if (filament_id > 0) {
+            if (const ConfigOptionStrings *map = config.option<ConfigOptionStrings>("filament_diameter_map");
+                map != nullptr && slot_index < map->values.size()) {
+                const std::string &entry = map->values[slot_index];
+                if (! entry.empty() && entry.find(';') == std::string::npos) {
+                    const double parsed = string_to_double_decimal_point(entry);
+                    if (parsed > EPSILON) {
+                        for (double installed : nozzles->values) {
+                            if (std::abs(installed - parsed) <= 1e-4)
+                                return float(installed);
+                        }
+                    }
+                }
+            }
+        }
+        return float(first_nozzle);
+    }
+
+    // AMS mode OFF: filament N maps to extruder N; filaments beyond the extruder count default to extruder 1.
+    return float(slot_index < nozzles->values.size() ? nozzles->values[slot_index] : first_nozzle);
 }
 
 std::string format_nozzle_diameter_to_str(double diameter, int precision)
@@ -5242,6 +5271,13 @@ void PrintConfigDef::init_fff_params()
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionBool{ false });
 
+    def = this->add("multi_nozzle_ams_mode", coBool);
+    def->label = L("AMS");
+    def->tooltip = L("When enabled, each physical filament can choose any nozzle diameter installed on the machine. "
+                     "When disabled, physical filament N maps to extruder N and overflow defaults to extruder 1.");
+    def->mode = comDevelop;
+    def->set_default_value(new ConfigOptionBool{ false });
+
     def = this->add("handle_hotend_as_extruder", coBool);
     // internal use only, don't need translation
     def->label = "Handle hotend as extruder";
@@ -8387,10 +8423,12 @@ void DynamicPrintConfig::normalize_fdm(int used_filaments)
         */
     }
 
-    // Nozzle sizes belong to the nozzles now: filament N prints with nozzle N. The old per-filament override
-    // is obsolete, so a value left over from a project written by an older build must not survive a load.
-    if (ConfigOptionStrings *map = this->option<ConfigOptionStrings>("filament_diameter_map", false); map != nullptr)
-        map->values.clear();
+    // When AMS mode is off, physical filaments map directly to extruders by index and per-filament overrides
+    // are cleared so stale values from older projects do not linger. When AMS mode is on, keep user selections.
+    if (! multi_nozzle_ams_mode_enabled(*this)) {
+        if (ConfigOptionStrings *map = this->option<ConfigOptionStrings>("filament_diameter_map", false); map != nullptr)
+            map->values.clear();
+    }
 }
 
 //BBS:divide normalize_fdm to 2 steps and call them one by one in Print::Apply

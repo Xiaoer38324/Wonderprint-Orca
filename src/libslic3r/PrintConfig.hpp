@@ -1380,6 +1380,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     // diameters, every filament selects the nozzle it is printed with and the print is sliced on the
     // grid of the smallest nozzle. See AdaptiveLayerMerge.hpp for the band merging algorithm.
     ((ConfigOptionBool,                multi_nozzle_diameter_mode))
+    ((ConfigOptionBool,                multi_nozzle_ams_mode))
     ((ConfigOptionBool,                handle_hotend_as_extruder))
     ((ConfigOptionInts,                extruder_nozzle_count))
     ((ConfigOptionFloats,              extruder_nozzle_diameter))
@@ -2123,6 +2124,8 @@ size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id);
 // nozzle_diameter list.
 bool                     has_authoritative_per_slot_nozzle_diameters(bool handle_hotend_as_extruder, const std::vector<int> &slot_counts, const std::vector<double> &slot_diameters);
 bool                     multi_nozzle_diameter_mode_enabled(const ConfigOptionResolver &config);
+// True when AMS mode is enabled for multi-head mixed printing (per-filament nozzle diameter selection).
+bool                     multi_nozzle_ams_mode_enabled(const ConfigOptionResolver &config);
 // Diameters installed on the machine: per-slot list when authoritative, otherwise the per-extruder list.
 const std::vector<double>* configured_nozzle_diameters(const ConfigBase &config);
 // True when the mode is enabled and the machine really carries more than one nozzle diameter.
