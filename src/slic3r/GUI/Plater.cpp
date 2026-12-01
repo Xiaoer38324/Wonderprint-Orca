@@ -1701,9 +1701,6 @@ Sidebar::Sidebar(Plater *parent)
             if (p->panel_nozzle_rack != nullptr)
                 p->panel_nozzle_rack->reload();
         });
-        // Debug-only entry until the real printer-server request replaces the mock.
-        p->m_printer_server_refresh->Show(wxGetApp().app_config != nullptr &&
-                                          wxGetApp().app_config->get_bool("developer_mode"));
 
         // ORCA use sync button on titlebar
         p->m_printer_bbl_sync = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "printer_sync_not");
@@ -4856,16 +4853,6 @@ void Sidebar::update_ui_from_settings()
 {
     // BBS
     //p->object_manipulation->update_ui_from_settings();
-    // The printer-server refresh is a debug entry: follow the developer mode live so toggling it in the
-    // preferences does not require a restart.
-    if (p->m_printer_server_refresh != nullptr) {
-        const bool developer_mode = wxGetApp().app_config != nullptr && wxGetApp().app_config->get_bool("developer_mode");
-        if (p->m_printer_server_refresh->IsShown() != developer_mode) {
-            p->m_printer_server_refresh->Show(developer_mode);
-            if (p->m_panel_printer_title != nullptr)
-                p->m_panel_printer_title->Layout();
-        }
-    }
     // update Cut gizmo, if it's open
     p->plater->canvas3D()->update_gizmos_on_off_state();
     p->plater->set_current_canvas_as_dirty();
