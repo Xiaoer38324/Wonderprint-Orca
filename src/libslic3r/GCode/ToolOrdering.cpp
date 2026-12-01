@@ -1147,28 +1147,14 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
         bool has_cfg_min = false;
         bool has_cfg_max = false;
         for (unsigned int fid : group_filaments[g]) {
-            // Resolve physical extruder slot via filament_map so min/max_layer_height match the right nozzle.
-            size_t ext_idx = size_t(fid);
-            if (fid < config.filament_map.values.size() && config.filament_map.values[fid] > 0)
-                ext_idx = size_t(config.filament_map.values[fid] - 1);
-            if (ext_idx < config.nozzle_diameter.values.size()) {
-                // Only accept configured limits that are physically plausible for diameter D.
-                // Switching an extruder's nozzle_diameter (e.g. 0.4mm -> 0.8mm) can leave stale
-                // min/max_layer_height values from the previous diameter (e.g. 0.08/0.28 on a 0.8mm
-                // nozzle), which would wrongly cap 0.8mm below 0.6mm's layer height.
-                if (ext_idx < config.min_layer_height.values.size()) {
-                    const double v = config.min_layer_height.values[ext_idx];
-                    if (v >= def_min - EPSILON && v <= 0.35 * D + EPSILON) {
-                        cfg_min = std::max(cfg_min, v);
-                        has_cfg_min = true;
-                    }
+            if (fid < config.nozzle_diameter.values.size()) {
+                if (fid < config.min_layer_height.values.size() && config.min_layer_height.values[fid] > EPSILON) {
+                    cfg_min = std::max(cfg_min, config.min_layer_height.values[fid]);
+                    has_cfg_min = true;
                 }
-                if (ext_idx < config.max_layer_height.values.size()) {
-                    const double v = config.max_layer_height.values[ext_idx];
-                    if (v >= 0.60 * D - EPSILON && v <= def_max + EPSILON) {
-                        cfg_max = std::min(cfg_max, v);
-                        has_cfg_max = true;
-                    }
+                if (fid < config.max_layer_height.values.size() && config.max_layer_height.values[fid] > EPSILON) {
+                    cfg_max = std::min(cfg_max, config.max_layer_height.values[fid]);
+                    has_cfg_max = true;
                 }
             }
         }
