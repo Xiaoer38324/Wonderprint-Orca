@@ -976,7 +976,17 @@ bool PlaterPresetComboBox::switch_to_tab()
         const std::string& selected_preset = GetString(GetSelection()).ToUTF8().data();
         if (!boost::algorithm::starts_with(selected_preset, Preset::suffix_modified()))
         {
-            const std::string& preset_name = wxGetApp().preset_bundle->filaments.get_preset_name_by_alias(selected_preset);
+            PresetBundle *bundle = wxGetApp().preset_bundle;
+            std::string   preset_name;
+            if (bundle != nullptr && m_filament_idx >= 0 && size_t(m_filament_idx) < bundle->filament_presets.size()) {
+                const std::string &stored_name = bundle->filament_presets[size_t(m_filament_idx)];
+                if (Preset *stored_preset = bundle->filaments.find_preset(stored_name, false); stored_preset != nullptr) {
+                    stored_preset->is_visible = true;
+                    preset_name               = stored_preset->name;
+                }
+            }
+            if (preset_name.empty() && bundle != nullptr)
+                preset_name = bundle->filaments.get_preset_name_by_alias(selected_preset);
             if (wxGetApp().get_tab(m_type)->select_preset(preset_name))
                 wxGetApp().get_tab(m_type)->get_combo_box()->set_filament_idx(m_filament_idx);
             else {

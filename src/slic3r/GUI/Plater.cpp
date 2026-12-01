@@ -10347,6 +10347,22 @@ void Plater::priv::on_select_preset(wxCommandEvent &evt)
         Preset::remove_suffix_modified(wx_name.ToUTF8().data()));
 
     if (preset_type == Preset::TYPE_FILAMENT) {
+        if (smart_nozzle_adaptation_enabled()) {
+            PresetBundle     *bundle          = wxGetApp().preset_bundle;
+            const Preset     *resolved_preset = bundle != nullptr ? bundle->filaments.find_preset(preset_name, false) : nullptr;
+            const std::string machine_name    = current_printer_model_name();
+            if (bundle != nullptr && resolved_preset != nullptr && resolved_preset->is_system && !machine_name.empty()) {
+                const double      eff_diameter = filament_nozzle_diameter(size_t(idx));
+                const std::string matched      = find_matching_filament_preset(*bundle, preset_name, eff_diameter, machine_name);
+                if (!matched.empty()) {
+                    if (Preset *target = bundle->filaments.find_preset(matched, false); target != nullptr) {
+                        target->is_visible    = true;
+                        target->is_compatible = true;
+                    }
+                    preset_name = matched;
+                }
+            }
+        }
         wxGetApp().preset_bundle->set_filament_preset(idx, preset_name);
         wxGetApp().plater()->update_project_dirty_from_presets();
         wxGetApp().preset_bundle->export_selections(*wxGetApp().app_config);
