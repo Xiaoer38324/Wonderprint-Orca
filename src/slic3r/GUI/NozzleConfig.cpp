@@ -351,9 +351,31 @@ void apply_nozzle_configuration(const NozzleConfiguration &configuration, wxWind
 
     // Printer scope: the nozzle size of every extruder. One nozzle per extruder, so the diameter list has
     // exactly one entry per extruder. This is the list nozzle_diameter_for_filament() reads.
+    // Also keep min_layer_height / max_layer_height consistent whenever an extruder's nozzle diameter changes
+    // or falls out of range, so stale limits from a previous diameter (e.g. 0.4mm -> 0.8mm) do not persist.
+    DynamicPrintConfig &edited_printer = bundle->printers.get_edited_preset().config;
+    const ConfigOptionFloats *prev_diameters = edited_printer.option<ConfigOptionFloats>("nozzle_diameter");
+    const ConfigOptionFloats *prev_min_lh    = edited_printer.option<ConfigOptionFloats>("min_layer_height");
+    const ConfigOptionFloats *prev_max_lh    = edited_printer.option<ConfigOptionFloats>("max_layer_height");
+    std::vector<double> min_lh(size_t(count), 0.08);
+    std::vector<double> max_lh(size_t(count), 0.28);
+    for (size_t i = 0; i < size_t(count); ++i) {
+        const double d = diameters[i];
+        const double def_min = std::round(0.20 * d * 100.0) / 100.0;
+        const double def_max = std::round(0.70 * d * 100.0) / 100.0;
+        const double old_d = (prev_diameters != nullptr && i < prev_diameters->values.size()) ? prev_diameters->values[i] : 0.0;
+        const bool diameter_changed = std::abs(old_d - d) > NOZZLE_DIAMETER_EPSILON;
+        const double old_min = (prev_min_lh != nullptr && i < prev_min_lh->values.size()) ? prev_min_lh->values[i] : 0.0;
+        const double old_max = (prev_max_lh != nullptr && i < prev_max_lh->values.size()) ? prev_max_lh->values[i] : 0.0;
+        min_lh[i] = (!diameter_changed && old_min >= 0.20 * d - 1e-4 && old_min <= 0.35 * d + 1e-4) ? old_min : def_min;
+        max_lh[i] = (!diameter_changed && old_max >= 0.60 * d - 1e-4 && old_max <= 0.75 * d + 1e-4) ? old_max : def_max;
+    }
+
     DynamicPrintConfig printer_config;
     printer_config.set_key_value("nozzle_diameter", new ConfigOptionFloats(diameters));
-    bundle->printers.get_edited_preset().config.apply(printer_config);
+    printer_config.set_key_value("min_layer_height", new ConfigOptionFloats(std::move(min_lh)));
+    printer_config.set_key_value("max_layer_height", new ConfigOptionFloats(std::move(max_lh)));
+    edited_printer.apply(printer_config);
     if (Tab *tab = wxGetApp().get_tab(Preset::TYPE_PRINTER)) {
         tab->update_dirty();
         tab->reload_config();
