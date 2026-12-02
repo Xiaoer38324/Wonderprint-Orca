@@ -1368,7 +1368,38 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         std::string tcr_gcode,
             tcr_escaped_gcode = gcodegen.placeholder_parser_process("tcr_rotated_gcode", tcr_rotated_gcode, new_extruder_id, &config);
         unescape_string_cstyle(tcr_escaped_gcode, tcr_gcode);
+
+        // Guard bed-contact wipe tower / brim extrusion: enforce first-layer acceleration/jerk and fans off.
+        const auto &cfg = gcodegen.config();
+        const ConfigBase &full_cfg = (gcodegen.m_print != nullptr) ? static_cast<const ConfigBase &>(gcodegen.m_print->config())
+                                                                   : static_cast<const ConfigBase &>(cfg);
+        const double grid_sub = double(std::max(1, layer_grid_subdivision(full_cfg)));
+        double actual_first_layer_h = std::max(0.0, cfg.initial_layer_print_height.value) / grid_sub;
+        if (gcodegen.m_print != nullptr && !gcodegen.m_print->objects().empty())
+            actual_first_layer_h = std::min(actual_first_layer_h, double(gcodegen.m_print->objects().front()->slicing_parameters().first_print_layer_height));
+        const double actual_first_layer_z = actual_first_layer_h + cfg.z_offset.value;
+        const double min_tower_z = (tcr.has_separate_blocks && tcr.unload_print_z > 0.f) ? std::min(z_enter, z_wipe) : z_wipe;
+        const bool is_bed_contact_tower = !tcr.priming && actual_first_layer_z > EPSILON &&
+                                          min_tower_z <= actual_first_layer_z + 1e-4;
+        if (is_bed_contact_tower) {
+            if (cfg.default_acceleration.value > 0 && cfg.initial_layer_acceleration.value > 0) {
+                const unsigned int acc = (unsigned int) floor(cfg.initial_layer_acceleration.value + 0.5);
+                const double jerk = (cfg.default_jerk.value > 0 && cfg.initial_layer_jerk.value > 0) ? cfg.initial_layer_jerk.value : 0.0;
+                if (gcodegen.writer().get_gcode_flavor() == gcfKlipper) {
+                    gcode += gcodegen.writer().set_accel_and_jerk(acc, jerk);
+                } else {
+                    gcode += gcodegen.writer().set_print_acceleration(acc);
+                    if (jerk > 0.0)
+                        gcode += gcodegen.writer().set_jerk_xy(jerk);
+                }
+            }
+            gcode += gcodegen.writer().set_fan(0);
+            if (cfg.auxiliary_fan.value)
+                gcode += gcodegen.writer().set_additional_fan(0);
+        }
         gcode += tcr_gcode;
+        if (is_bed_contact_tower && !gcodegen.first_printing_phase())
+            gcode += ";_FORCE_RESUME_FAN_SPEED\n";
         check_add_eol(toolchange_gcode_str);
 
         // SoftFever: set new PA for new filament

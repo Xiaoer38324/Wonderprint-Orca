@@ -1174,12 +1174,19 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
         }
     }
 
-    // First-layer anchoring: skip leading support-only layers below initial_layer_print_height that have no toolchanges.
-    const double initial_layer_h = std::max(0.0, config.initial_layer_print_height.value);
+    // First-layer anchoring: skip leading support-only layers below actual first print layer height that have no toolchanges.
+    const double grid_sub = (m_print_full_config != nullptr)
+        ? double(std::max(1, layer_grid_subdivision(*m_print_full_config)))
+        : 1.0;
+    double initial_layer_h = std::max(0.0, config.initial_layer_print_height.value) / grid_sub;
+    if (m_print != nullptr && !m_print->objects().empty())
+        initial_layer_h = std::min(initial_layer_h, double(m_print->objects().front()->slicing_parameters().first_print_layer_height));
+    else if (m_print_object_ptr != nullptr)
+        initial_layer_h = std::min(initial_layer_h, double(m_print_object_ptr->slicing_parameters().first_print_layer_height));
     {
         int prev_tool = -1;
         for (LayerTools &lt : m_layer_tools) {
-            if (lt.print_z >= initial_layer_h - EPSILON)
+            if (lt.has_object || lt.print_z >= initial_layer_h - EPSILON)
                 break;
             const bool has_tc = lt.extruders.size() > 1 ||
                                 (prev_tool != -1 && !lt.extruders.empty() && int(lt.extruders.front()) != prev_tool);

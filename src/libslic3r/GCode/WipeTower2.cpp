@@ -3559,9 +3559,16 @@ WipeTower::ToolChangeResult WipeTower2::finish_outer_wall_single(size_t tool, fl
     const float saved_z      = m_z_pos;
     const size_t saved_tool  = m_current_tool;
 
-    const float line_w  = tool_line_width(tool);
-    const float flow    = tool_extrusion_flow(tool, pass_h);
-    const float spacing = line_w - pass_h * float(1. - M_PI_4);
+    const float line_w      = tool_line_width(tool);
+    const float flow        = tool_extrusion_flow(tool, pass_h);
+    const float spacing     = std::max(0.5f * line_w, line_w - pass_h * float(1. - M_PI_4));
+    const int   shell_loops = std::max(1, int(std::floor(plan_width() / line_w + WT_EPSILON)));
+    // Anchor innermost rib loop at exact rounded-rectangle overlap distance `spacing` from the tower block outer perimeter
+    // (whose centerline sits at plan_width() + 0.5 * line_w), then step outward by `spacing` per loop.
+    const float inner_inset = plan_width() + 0.5f * line_w - spacing;
+    const float outer_inset = std::max(0.f, inner_inset - float(shell_loops - 1) * spacing);
+    const float wt_w        = std::max(line_w, m_wipe_tower_width - 2.f * outer_inset);
+    const float wt_d        = std::max(line_w, m_wipe_tower_depth - 2.f * outer_inset);
 
     m_current_tool    = tool;
     m_perimeter_width = line_w;
@@ -3584,24 +3591,22 @@ WipeTower::ToolChangeResult WipeTower2::finish_outer_wall_single(size_t tool, fl
 
     const float travel_f = m_travel_speed > WT_EPSILON ? m_travel_speed * 60.f : 30000.f;
 
-    WipeTower::box_coordinates wt_box(Vec2f(0.f, 0.f), m_wipe_tower_width, m_wipe_tower_depth);
+    WipeTower::box_coordinates wt_box(Vec2f(outer_inset, outer_inset), wt_w, wt_d);
     Polygon poly;
     if (m_wall_type == (int)wtwCone) {
-        const bool infill_cone = is_first_layer && m_wipe_tower_width > 2.f * spacing && m_wipe_tower_depth > 2.f * spacing;
+        const bool infill_cone = is_first_layer && wt_w > 2.f * spacing && wt_d > 2.f * spacing;
         poly = generate_support_cone_wall(writer, wt_box, feedrate, infill_cone, spacing, true);
     } else {
         poly = generate_support_rib_wall(writer, wt_box, feedrate, is_first_layer, m_wall_type == (int)wtwRib, true, false, true);
     }
 
-    // Equal-thickness inner reinforcement loops if the wall nozzle is narrower than the planned wall width.
-    if (plan_width() > line_w + WT_EPSILON) {
-        Polygon shell_poly = poly;
-        const int shell_loops = std::max(1, int(std::ceil(plan_width() / line_w - WT_EPSILON)));
+    // Equal-thickness bonded inner reinforcement loops stepping inward by exact `spacing` from the outermost contour.
+    if (shell_loops > 1) {
         for (int shell_idx = 1; shell_idx < shell_loops; ++shell_idx) {
-            Polygons shrunk = offset(shell_poly, -scale_(line_w));
+            Polygons shrunk = offset(poly, -scale_(spacing * float(shell_idx)));
             if (shrunk.empty())
                 break;
-            shell_poly = shrunk.front();
+            const Polygon &shell_poly = shrunk.front();
             const int cp = shell_poly.closest_point_index(Point::new_scale(writer.x(), writer.y()));
             writer.travel(unscale(shell_poly.points[cp]).cast<float>(), travel_f);
             for (int j = cp + 1; true; ++j) {
