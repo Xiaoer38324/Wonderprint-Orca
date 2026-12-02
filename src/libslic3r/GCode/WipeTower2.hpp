@@ -300,6 +300,8 @@ private:
         float cur_depth       = 0.f;    // Consumed Y depth on currently open Z plane
         float current_z       = 0.f;
         float current_h       = 0.f;
+        float zone_z          = 0.f;    // True printed top Z of completed planes in this block
+        float plane_base_z    = 0.f;    // True printed Z directly underneath the currently open plane
         bool  is_open         = false;  // True while current Z plane supports cross-layer sharing
         int   last_tool       = -1;     // Last tool that extruded in this block
     };
@@ -420,6 +422,20 @@ private:
     // (speed, spacing, temperatures, fan) has to use this combined test.
     bool is_effective_first_layer() const { return m_first_tower_layer || is_first_layer(); }
 
+    // Blocked-tower wipe Y-spacing: for coarse nozzles (>= 0.6 mm), never let extra spacing open air gaps
+    // wider than the bonded rounded-rectangle pitch so adjacent purge lines fuse cleanly instead of hanging loose.
+    float blocked_wipe_y_spacing(size_t tool, float layer_height, bool first_layer) const
+    {
+        const float w      = tool_line_width(tool);
+        const float line_w = w * m_extra_flow;
+        float dy = (first_layer ? m_extra_flow : m_extra_spacing_wipe) * w;
+        if (tool_nozzle_diameter(tool) >= 0.55f) {
+            const float bonded = std::max(0.55f * line_w, line_w - layer_height * float(1. - M_PI_4));
+            dy = std::min(dy, bonded);
+        }
+        return dy;
+    }
+
 	// Calculates extrusion flow needed to produce required line width for given layer height
 	float extrusion_flow(float layer_height = -1.f) const	// negative layer_height - return current m_extrusion_flow
 	{
@@ -517,8 +533,8 @@ private:
     WipeTowerInfo::ToolChange make_toolchange_blocked(unsigned int old_tool, unsigned int new_tool,
                                                       float old_block_h, float new_block_h, float wipe_volume);
     WipeTower::ToolChangeResult tool_change_blocked(size_t tool, const WipeTowerInfo::ToolChange *tc_ptr = nullptr);
-    WipeTower::ToolChangeResult finish_block(int group_id, size_t tool, bool solid_infill, bool is_first_layer, float reserved_front_depth = 0.f);
-    WipeTower::ToolChangeResult finish_block_single(int group_id, size_t tool, bool solid_infill, bool is_first_layer, float reserved_front_depth, float pass_z, float pass_h);
+    WipeTower::ToolChangeResult finish_block(int group_id, size_t tool, bool solid_infill, bool dense_infill, bool is_first_layer, float reserved_front_depth = 0.f);
+    WipeTower::ToolChangeResult finish_block_single(int group_id, size_t tool, bool solid_infill, bool dense_infill, bool is_first_layer, float reserved_front_depth, float pass_z, float pass_h);
     WipeTower::ToolChangeResult finish_outer_wall(size_t tool, float wall_z, float wall_h, bool is_first_layer);
     WipeTower::ToolChangeResult finish_outer_wall_single(size_t tool, float pass_z, float pass_h, bool is_first_layer, bool emit_brim);
     // Set while generating a Local-Z pass toolchange so tool_change() uses its

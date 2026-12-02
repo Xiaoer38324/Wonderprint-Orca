@@ -130,7 +130,8 @@ struct WipeTowerBlockLayerPlan
     bool   active        = false; // This block has activity (unload / wipe / support backfill) on this model layer
     bool   new_z_layer   = false; // True to open a new Z plane; false to reuse the previous unclosed Z plane
     bool   close_block   = false; // Close/fill remaining area of this block at the end of this model layer
-    bool   solid_infill  = false; // Use solid infill (first layer or transition cap before finer nozzle)
+    bool   solid_infill  = false; // Use solid infill (first layer or transition cap before nozzle switch)
+    bool   dense_infill  = false; // Use dense bridging (~2.5 mm) beneath a fine-to-coarse solid transition cap
     double print_z       = 0.0;   // Top print Z of this block's current plane
     double layer_height  = 0.0;   // Layer height of this block's current plane
     int    executor_tool = -1;    // Active tool executing backfill/wall (-1 means block's own wiping/unloading tool)

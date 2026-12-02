@@ -1403,10 +1403,28 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
             const double gap = model_z[k] - cur_block_z[g];
 
             if (need_wipe[k][g] || need_unload[k][g]) {
+                double eff_gap = gap;
+                // If an unclosed thin backfill plane (not the bed layer) sits directly below and leaves
+                // less than h_min[g], drop that unclosed backfill so this native tool accumulates real dz
+                // instead of squeezing into a narrow gap.
+                if (eff_gap < h_min[g] - EPSILON && open_layer_idx[g] > 0 &&
+                    last_block_h[g] < h_min[g] - EPSILON) {
+                    auto &prev_bp = m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g];
+                    if (prev_bp.executor_tool != -1 && !prev_bp.close_block) {
+                        prev_bp.active      = false;
+                        prev_bp.new_z_layer = false;
+                        prev_bp.close_block = false;
+                        cur_block_z[g]     -= last_block_h[g];
+                        last_block_h[g]     = 0.0;
+                        open_layer_idx[g]   = -1;
+                        eff_gap             = model_z[k] - cur_block_z[g];
+                    }
+                }
+
                 const bool can_reuse = open_layer_idx[g] >= 0 &&
                                        last_block_h[g] >= h_min[g] - EPSILON &&
                                        last_block_h[g] <= h_max[g] + EPSILON;
-                if (gap < h_min[g] - EPSILON && can_reuse) {
+                if (eff_gap < h_min[g] - EPSILON && can_reuse) {
                     // Reuse existing unclosed Z plane (same Z, adjacent Y strip).
                     auto &prev_bp = m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g];
                     if (prev_bp.solid_infill) {
@@ -1421,33 +1439,20 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
                     bp.executor_tool  = -1;
                     open_layer_idx[g] = int(k);
                 } else {
-                    const double step = std::min(std::max(0.0, gap), h_max[g]);
-                    if (step <= EPSILON && open_layer_idx[g] >= 0) {
-                        auto &prev_bp = m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g];
-                        if (prev_bp.solid_infill) {
-                            bp.solid_infill      = true;
-                            prev_bp.solid_infill = false;
-                        }
-                        bp.active         = true;
-                        bp.new_z_layer    = false;
-                        bp.close_block    = false;
-                        bp.print_z        = cur_block_z[g];
-                        bp.layer_height   = last_block_h[g];
-                        bp.executor_tool  = -1;
-                        open_layer_idx[g] = int(k);
-                    } else {
-                        if (open_layer_idx[g] >= 0)
-                            m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g].close_block = true;
-                        cur_block_z[g]   += step;
-                        last_block_h[g]   = step;
-                        bp.active         = true;
-                        bp.new_z_layer    = true;
-                        bp.close_block    = false;
-                        bp.print_z        = cur_block_z[g];
-                        bp.layer_height   = step;
-                        bp.executor_tool  = -1;
-                        open_layer_idx[g] = int(k);
-                    }
+                    // Always advance Z by a printable step >= h_min[g] so print_z, layer_height, and
+                    // physical dz stay strictly equal and E is never inflated into a narrower gap.
+                    if (open_layer_idx[g] >= 0)
+                        m_layer_tools[layers[size_t(open_layer_idx[g])]].wipe_tower_block_plans[g].close_block = true;
+                    const double step = std::min(std::max(eff_gap, h_min[g]), h_max[g]);
+                    cur_block_z[g]   += step;
+                    last_block_h[g]   = step;
+                    bp.active         = true;
+                    bp.new_z_layer    = true;
+                    bp.close_block    = false;
+                    bp.print_z        = cur_block_z[g];
+                    bp.layer_height   = step;
+                    bp.executor_tool  = -1;
+                    open_layer_idx[g] = int(k);
                 }
             } else {
                 // Idle block on this model layer: check if an active tool can opportunistically backfill it.
@@ -1467,9 +1472,12 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
                                                (k + 1 == n && gap >= h_min[size_t(g_act)] - EPSILON);
                     if (want_backfill) {
                         double step = std::min(gap, h_max[size_t(g_act)]);
-                        // Reserve at least h_min[g] vertical room before the next native event of block g.
+                        // Reserve comfortable vertical room before the next native event of block g
+                        // (e.g. 0.21 mm for 0.6 mm, 0.28 mm for 0.8 mm, clamped to [h_min[g], h_pref[g]])
+                        // so coarse nozzles land in a healthy 0.20~0.32 mm dz window instead of scraping h_min.
                         if (next_own_z[k][g] > 0.0) {
-                            const double max_allowed_z = next_own_z[k][g] - h_min[g];
+                            const double reserve_h     = std::clamp(0.35 * double(m_tower_diameter_groups[g]), h_min[g], h_pref[g]);
+                            const double max_allowed_z = next_own_z[k][g] - reserve_h;
                             if (cur_block_z[g] + step > max_allowed_z + EPSILON)
                                 step = max_allowed_z - cur_block_z[g];
                         }
@@ -1538,16 +1546,25 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
         }
     }
 
-    // Post-pass 3: mark solid transition cap on the 1-2 coarser-nozzle backfill planes immediately preceding a native wipe/unload.
+    // Post-pass 3:
+    //  (a) Mark solid transition cap on the 1-2 coarser-nozzle backfill planes immediately preceding a native wipe/unload
+    //      of a finer block.
+    //  (b) When a coarse block (>= 0.6 mm) was backfilled by a finer nozzle with sparse empty grid right before its
+    //      native wipe/unload, mark the immediately preceding fine-backfill plane as a 100% solid transition cap
+    //      (and the plane before that, if also fine backfill, as dense bridging ~2.5 mm) so the coarse nozzle lands
+    //      on a flat solid foundation instead of an ~8.9 mm sparse grid.
     for (size_t g = 0; g < G; ++g) {
+        const bool is_coarse_block = m_tower_diameter_groups[g] >= 0.55f;
         struct BlockPlaneInfo {
             size_t close_k            = 0;
             bool   is_native          = false;
             bool   is_coarse_backfill = false;
+            bool   is_fine_backfill   = false;
         };
         std::vector<BlockPlaneInfo> planes;
         bool cur_native          = false;
         bool cur_coarse_backfill = false;
+        bool cur_fine_backfill   = false;
         bool in_plane            = false;
         for (size_t k = 0; k < n; ++k) {
             const WipeTowerBlockLayerPlan &bp = m_layer_tools[layers[k]].wipe_tower_block_plans[g];
@@ -1556,14 +1573,20 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
             if (!in_plane || bp.new_z_layer) {
                 cur_native          = false;
                 cur_coarse_backfill = false;
+                cur_fine_backfill   = false;
                 in_plane            = true;
             }
-            if (bp.executor_tool == -1)
+            if (bp.executor_tool == -1) {
                 cur_native = true;
-            else if (filament_to_diameter_group(unsigned(bp.executor_tool)) > int(g))
-                cur_coarse_backfill = true;
+            } else {
+                const int exec_g = filament_to_diameter_group(unsigned(bp.executor_tool));
+                if (exec_g > int(g))
+                    cur_coarse_backfill = true;
+                else if (exec_g >= 0 && exec_g < int(g))
+                    cur_fine_backfill = true;
+            }
             if (bp.close_block) {
-                planes.push_back({k, cur_native, !cur_native && cur_coarse_backfill});
+                planes.push_back({k, cur_native, !cur_native && cur_coarse_backfill, !cur_native && cur_fine_backfill});
                 in_plane = false;
             }
         }
@@ -1574,6 +1597,10 @@ void ToolOrdering::plan_wipe_tower_z(const PrintConfig &config)
                         break;
                     m_layer_tools[layers[planes[p - size_t(back)].close_k]].wipe_tower_block_plans[g].solid_infill = true;
                 }
+            } else if (is_coarse_block && planes[p].is_native && planes[p - 1].is_fine_backfill) {
+                m_layer_tools[layers[planes[p - 1].close_k]].wipe_tower_block_plans[g].solid_infill = true;
+                if (p >= 2 && planes[p - 2].is_fine_backfill)
+                    m_layer_tools[layers[planes[p - 2].close_k]].wipe_tower_block_plans[g].dense_infill = true;
             }
         }
     }
