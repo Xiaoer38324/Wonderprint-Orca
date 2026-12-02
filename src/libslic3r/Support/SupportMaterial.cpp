@@ -1647,7 +1647,14 @@ static inline ExPolygons detect_overhangs(
                 layer.sharp_tails = diff_ex(layer.sharp_tails, blocker);
             }
 
-            if (bridge_no_support) {
+            bool skip_bridge_removal = false;
+            if (multi_diameter) {
+                const double region_nozzle = std::min(
+                    nozzle_diameter_for_filament(print_config, layerm->region().config().wall_filament.value),
+                    nozzle_diameter_for_filament(print_config, layerm->region().config().solid_infill_filament.value));
+                skip_bridge_removal = (region_nozzle > EPSILON && region_nozzle <= 0.25 + EPSILON);
+            }
+            if (bridge_no_support && ! skip_bridge_removal) {
                 //FIXME Expensive, potentially not precise enough. Misses gap fill extrusions, which bridge.
                 SupportMaterialInternal::remove_bridges_from_contacts(
                     print_config, lower_layer, lower_layer_slices, multi_diameter, lower_layer_polygons, *layerm, fw, diff_polygons);
@@ -2433,10 +2440,53 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
 
             if (!cluster.is_sharp_tail && !cluster.is_cantilever) {
                 // 2. check overhang cluster size is small
+                coordf_t erode_r = fw_scaled;
+                coordf_t min_dim = 2.0 * fw_scaled;
+                if (multi_diameter) {
+                    double   cluster_nozzle     = 0.;
+                    coordf_t cluster_fw_scaled  = 0.;
+                    for (const auto &[layer_id, ov_ptrs] : cluster.layer_overhangs) {
+                        if (layer_id < 0 || size_t(layer_id) >= num_layers)
+                            continue;
+                        const Layer *layer = object.get_layer(size_t(layer_id));
+                        for (const LayerRegion *layerm : layer->regions()) {
+                            const double region_nozzle = std::min(
+                                nozzle_diameter_for_filament(*m_print_config, layerm->region().config().wall_filament.value),
+                                nozzle_diameter_for_filament(*m_print_config, layerm->region().config().solid_infill_filament.value));
+                            if (region_nozzle <= EPSILON)
+                                continue;
+                            ExPolygons footprint = region_extruded_expolygons(*layerm, size_t(layer_id), true);
+                            if (footprint.empty())
+                                continue;
+                            bool overlaps_ov = false;
+                            for (const ExPolygon *ov : ov_ptrs)
+                                if (overlaps(footprint, { *ov })) {
+                                    overlaps_ov = true;
+                                    break;
+                                }
+                            if (! overlaps_ov)
+                                continue;
+                            const coordf_t region_fw = coordf_t(layerm->flow(frExternalPerimeter).scaled_width());
+                            if (cluster_nozzle <= EPSILON || region_nozzle < cluster_nozzle) {
+                                cluster_nozzle    = region_nozzle;
+                                cluster_fw_scaled = region_fw;
+                            }
+                        }
+                    }
+                    if (cluster_nozzle > EPSILON && cluster_fw_scaled > EPSILON) {
+                        if (cluster_nozzle <= 0.25 + EPSILON) {
+                            erode_r = 0.5 * cluster_fw_scaled;
+                            min_dim = 1.0 * cluster_fw_scaled;
+                        } else {
+                            erode_r = cluster_fw_scaled;
+                            min_dim = 2.0 * cluster_fw_scaled;
+                        }
+                    }
+                }
                 cluster.is_small_overhang = false;
-                auto erode1 = offset_ex(cluster.merged_overhangs_dilated, -1.0 * fw_scaled);
+                auto erode1 = offset_ex(cluster.merged_overhangs_dilated, -erode_r);
                 Point bbox_sz = get_extents(erode1).size();
-                if (bbox_sz.x() < 2 * fw_scaled || bbox_sz.y() < 2 * fw_scaled) {
+                if (bbox_sz.x() < min_dim || bbox_sz.y() < min_dim) {
                     cluster.is_small_overhang = true;
                 }
             }

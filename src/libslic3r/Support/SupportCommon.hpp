@@ -19,6 +19,7 @@ class SupportLayer;
 // retained footprint from the band bottom up, so on its lower layers it occupies XY their lslices do not
 // hold. Only patches spanning the layer count: marker copies reach down to the band's planned floor, below a
 // locally clipped patch's own bottom_idx. Not unioned.
+ExPolygons layer_extruded_expolygons(const Layer &layer, size_t layer_idx, bool multi_diameter);
 Polygons merged_band_footprint(const Layer &layer, size_t layer_idx);
 
 // BBS multi-diameter: merge the generated support areas into slabs a coarse nozzle can actually extrude, and

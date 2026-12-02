@@ -46,7 +46,7 @@ namespace Slic3r {
 
 // BBS multi-diameter: extract polygons actually extruded at `layer_idx` (including merged bands spanning across it),
 // excluding regions suppressed as unprintable orphans so support logic never collides with phantom slices.
-static ExPolygons layer_extruded_expolygons(const Layer &layer, size_t layer_idx, bool multi_diameter)
+ExPolygons layer_extruded_expolygons(const Layer &layer, size_t layer_idx, bool multi_diameter)
 {
     if (! multi_diameter)
         return layer.lslices;

@@ -11,6 +11,7 @@
 #include "MutablePolygon.hpp"
 #include "PrintConfig.hpp"
 #include "SLA/IndexedMesh.hpp"
+#include "Support/SupportCommon.hpp"
 #include "Support/SupportMaterial.hpp"
 #include "Support/SupportSpotsGenerator.hpp"
 #include "Support/TreeSupport.hpp"
@@ -4118,12 +4119,27 @@ void PrintObject::remove_bridges_from_contacts(
     float fw = extrusion_width;
     Lines overhang_perimeters = to_lines(*overhang_regions);
     auto layer_regions = current_layer->regions();
-    Polygons lower_layer_polygons = to_polygons(lower_layer->lslices);
+    const bool multi_diameter = current_layer->object()->print()->uses_multiple_nozzle_diameters();
+    const ExPolygons lower_effective_slices = multi_diameter ?
+        layer_extruded_expolygons(*lower_layer, lower_layer->id(), true) : ExPolygons();
+    const ExPolygons &lower_slices_ref = multi_diameter ? lower_effective_slices : lower_layer->lslices;
+    const std::vector<BoundingBox> lower_effective_bboxes = multi_diameter ?
+        get_extents_vector(lower_effective_slices) : std::vector<BoundingBox>();
+    const std::vector<BoundingBox> &lower_bboxes_ref = multi_diameter ? lower_effective_bboxes : lower_layer->lslices_bboxes;
+    Polygons lower_layer_polygons = to_polygons(lower_slices_ref);
     const PrintObjectConfig& object_config = current_layer->object()->config();
+    const PrintConfig& print_config = current_layer->object()->print()->config();
 
     Polygons all_bridges;
     for (LayerRegion* layerm : layer_regions)
     {
+        if (multi_diameter) {
+            const double region_nozzle = std::min(
+                nozzle_diameter_for_filament(print_config, layerm->region().config().wall_filament.value),
+                nozzle_diameter_for_filament(print_config, layerm->region().config().solid_infill_filament.value));
+            if (region_nozzle > EPSILON && region_nozzle <= 0.25 + EPSILON)
+                continue;
+        }
         Polygons bridges;
         // Surface supporting this layer, expanded by 0.5 * nozzle_diameter, as we consider this kind of overhang to be sufficiently supported.
         Polygons lower_grown_slices = offset(lower_layer_polygons,
@@ -4146,9 +4162,9 @@ void PrintObject::remove_bridges_from_contacts(
                 // Is the straight perimeter segment supported at both sides?
                 Point pts[2] = { polyline.first_point(), polyline.last_point() };
                 bool  supported[2] = { false, false };
-                for (size_t i = 0; i < lower_layer->lslices.size() && !(supported[0] && supported[1]); ++i)
+                for (size_t i = 0; i < lower_slices_ref.size() && !(supported[0] && supported[1]); ++i)
                     for (int j = 0; j < 2; ++j)
-                        if (!supported[j] && lower_layer->lslices_bboxes[i].contains(pts[j]) && lower_layer->lslices[i].contains(pts[j]))
+                        if (!supported[j] && lower_bboxes_ref[i].contains(pts[j]) && lower_slices_ref[i].contains(pts[j]))
                             supported[j] = true;
                 if (supported[0] && supported[1]) {
                     Polylines lines;

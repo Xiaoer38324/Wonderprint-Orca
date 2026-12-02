@@ -449,8 +449,9 @@ private:
     float    DO_NOT_MOVER_UNDER_MM = 0.0;
     coordf_t base_radius                        = 0.0;
     coordf_t tip_radius                         = 0.4;
+    double   m_effective_branch_distance        = 0.0;
     const coordf_t MAX_BRANCH_RADIUS = 10.0;
-    const coordf_t MIN_BRANCH_RADIUS = 0.4;
+    coordf_t       MIN_BRANCH_RADIUS = 0.4;
     const coordf_t MAX_BRANCH_RADIUS_FIRST_LAYER = 12.0;
     const coordf_t MIN_BRANCH_RADIUS_FIRST_LAYER = 2.0;
     double diameter_angle_scale_factor = tan(5.0*M_PI/180.0);
