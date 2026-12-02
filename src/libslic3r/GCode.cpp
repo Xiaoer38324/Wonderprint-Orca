@@ -4732,7 +4732,7 @@ void local_z_pass_extruders(const SubLayerPlan &plan, size_t number_of_extruders
         const bool has_fixed = extruder_idx < plan.fixed_painted_masks_by_extruder.size() &&
                                !plan.fixed_painted_masks_by_extruder[extruder_idx].empty();
         if (has_painted || has_fixed)
-            out.push_back(unsigned int(extruder_idx));
+            out.push_back(static_cast<unsigned int>(extruder_idx));
     }
 }
 
