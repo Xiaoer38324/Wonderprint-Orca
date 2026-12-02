@@ -937,9 +937,36 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                 // Calculate the actual flow we'll be using for this infill.
 		        params.bridge = is_bridge || Fill::use_bridge_flow(params.pattern);
                 const bool is_thick_bridge = surface.is_bridge() && (surface.is_internal_bridge() ? object_config.thick_internal_bridges : object_config.thick_bridges);
+                double bridge_layer_height = 0.;
+                if (is_bridge && multi_nozzle_diameter_mode_enabled(layer.object()->print()->full_print_config())) {
+                    if (surface.thickness > EPSILON) {
+                        bridge_layer_height = surface.thickness;
+                    } else if (!layerm.adaptive_merge_patches.empty()) {
+                        double best_overlap = 0.;
+                        for (const AdaptiveMergePatch &patch : layerm.adaptive_merge_patches) {
+                            if (!patch.group_top || patch.merged_height <= EPSILON)
+                                continue;
+                            if (!patch.area().empty()) {
+                                const ExPolygons ov = intersection_ex(ExPolygons{ surface.expolygon }, patch.area());
+                                const double ov_area = ov.empty() ? 0. : area(ov);
+                                if (ov_area > best_overlap) {
+                                    best_overlap = ov_area;
+                                    bridge_layer_height = patch.merged_height;
+                                }
+                            }
+                        }
+                        if (bridge_layer_height <= EPSILON) {
+                            for (const AdaptiveMergePatch &patch : layerm.adaptive_merge_patches)
+                                if (patch.group_top && patch.merged_height > bridge_layer_height)
+                                    bridge_layer_height = patch.merged_height;
+                        }
+                    }
+                    if (bridge_layer_height <= EPSILON)
+                        bridge_layer_height = layer.height;
+                }
 				params.flow   = params.bridge ?
 					//Orca: enable thick bridge based on config
-					layerm.bridging_flow(extrusion_role, is_thick_bridge) :
+					layerm.bridging_flow(extrusion_role, is_thick_bridge, bridge_layer_height) :
 					layerm.flow(extrusion_role, (surface.thickness == -1) ? layer.height : surface.thickness);
 				// record speed params
                 if (!params.bridge) {

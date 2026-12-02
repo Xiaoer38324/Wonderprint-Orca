@@ -1,4 +1,5 @@
 #include "Layer.hpp"
+#include "AdaptiveLayerMerge.hpp"
 #include "BridgeDetector.hpp"
 #include "ClipperUtils.hpp"
 #include "Geometry.hpp"
@@ -35,17 +36,60 @@ Flow LayerRegion::flow(FlowRole role, double layer_height) const
 
 Flow LayerRegion::bridging_flow(FlowRole role, bool thick_bridge) const
 {
-    const PrintRegion       &region         = this->region();
-    const PrintRegionConfig &region_config  = region.config();
-    const PrintObject       &print_object   = *this->layer()->object();
+    return this->bridging_flow(role, thick_bridge, 0.);
+}
+
+Flow LayerRegion::bridging_flow(FlowRole role, bool thick_bridge, double layer_height) const
+{
+    const PrintRegion        &region         = this->region();
+    const PrintRegionConfig  &region_config  = region.config();
+    const PrintObject        &print_object   = *this->layer()->object();
+    const PrintConfig        &print_config   = print_object.print()->config();
+    const DynamicPrintConfig &full_config    = print_object.print()->full_print_config();
+    const bool                multi_diameter = multi_nozzle_diameter_mode_enabled(full_config);
+    const unsigned int        extruder_id    = region.extruder(role);
     Flow bridge_flow;
-    auto nozzle_diameter = float(print_object.print()->config().nozzle_diameter.get_at(region.extruder(role) - 1));
+    float nozzle_diameter = multi_diameter
+        ? nozzle_diameter_for_filament(print_config, extruder_id)
+        : float(print_config.nozzle_diameter.get_at(extruder_id - 1));
+    if (nozzle_diameter <= EPSILON)
+        nozzle_diameter = float(print_config.nozzle_diameter.get_at(extruder_id - 1));
     if (thick_bridge) {
         // The old Slic3r way (different from all other slicers): Use rounded extrusions.
         // Get the configured nozzle_diameter for the extruder associated to the flow role requested.
         // Here this->extruder(role) - 1 may underflow to MAX_INT, but then the get_at() will follback to zero'th element, so everything is all right.
         // Applies default bridge spacing.
         bridge_flow = Flow::bridging_flow(float(sqrt(region_config.bridge_flow)) * nozzle_diameter, nozzle_diameter);
+    } else if (multi_diameter && layer_height > EPSILON) {
+        // Multi-nozzle diameter model thin-bridge mode: use the caller-resolved merged layer height
+        // (never falling back to the fine global grid height) and enforce this extruder's min_layer_height.
+        const AdaptiveLayerHeightRange range = adaptive_layer_height_range(double(nozzle_diameter));
+        double min_lh = range.min_height;
+        if (!multi_nozzle_ams_mode_enabled(full_config) && extruder_id > 0 &&
+            size_t(extruder_id - 1) < print_config.min_layer_height.values.size()) {
+            const double cfg_min = print_config.min_layer_height.values[extruder_id - 1];
+            if (cfg_min > EPSILON)
+                min_lh = std::max(min_lh, cfg_min);
+        }
+        double bridge_h = std::max(layer_height, min_lh);
+
+        // Coarse nozzles (>= 0.6 mm) extruded too thin in mid-air (high width/height ratio without a squish
+        // surface underneath) draw down into thin circular threads with gaps between lines. Lift the bridge
+        // thickness to at least 0.5*D (matching standard 0.4 mm @ 0.2 mm draw ratio ~1.67x) while staying
+        // within the nozzle's printable window and below print_z.
+        if (nozzle_diameter >= 0.55f) {
+            double plump_h = std::min(0.50 * double(nozzle_diameter), range.max_height);
+            if (m_layer->print_z > min_lh + 0.05)
+                plump_h = std::min(plump_h, m_layer->print_z - 0.02);
+            bridge_h = std::max(bridge_h, plump_h);
+        }
+
+        // Bridges never print on the build plate (first_layer = false); keep height safely below width.
+        const double probe_h    = std::min(double(m_layer->height), 0.25 * double(nozzle_diameter));
+        const Flow   probe_flow = m_region->flow(print_object, role, std::max(probe_h, 0.01), false);
+        const double max_safe_h = std::max(min_lh, 0.85 * double(probe_flow.width()));
+        bridge_h                = std::min(bridge_h, max_safe_h);
+        bridge_flow             = m_region->flow(print_object, role, bridge_h, false).with_flow_ratio(region_config.bridge_flow);
     } else {
         // The same way as other slicers: Use normal extrusions. Apply bridge_flow while maintaining the original spacing.
         bridge_flow = this->flow(role).with_flow_ratio(region_config.bridge_flow);
