@@ -86,6 +86,10 @@ private:
 */
 
 	// Following objects are not owned by SupportMaterial class.
+	// Multi-diameter effective extruded slices per object layer (empty when single-diameter, in which case layer->lslices is used directly).
+	std::vector<ExPolygons>  m_effective_layer_slices;
+	const ExPolygons&        effective_layer_slices(const PrintObject &object, size_t layer_id) const;
+
 	const PrintObject 		*m_object;
 	const PrintConfig 		*m_print_config;
 	const PrintObjectConfig *m_object_config;

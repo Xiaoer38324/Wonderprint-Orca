@@ -366,6 +366,32 @@ inline void layers_append(SupportGeneratorLayersPtr &dst, const SupportGenerator
     dst.insert(dst.end(), src.begin(), src.end());
 }
 
+// BBS multi-diameter: return the regions' extruded footprint at layer_id (including merged bands
+// spanning across it), dropping suppressed unprintable orphans whose contours never reach the printer.
+static Polygons region_extruded_polygons(const LayerRegion &layerm, size_t layer_id, bool multi_diameter)
+{
+    if (! multi_diameter || layerm.adaptive_merge_patches.empty())
+        return to_polygons(layerm.slices.surfaces);
+    Polygons polygons;
+    for (const AdaptiveMergePatch &patch : layerm.adaptive_merge_patches)
+        if (patch.bottom_idx <= layer_id && layer_id <= patch.top_idx && ! patch.area().empty())
+            polygons_append(polygons, to_polygons(patch.area()));
+    return polygons;
+}
+
+static ExPolygons region_extruded_expolygons(const LayerRegion &layerm, size_t layer_id, bool multi_diameter)
+{
+    if (! multi_diameter || layerm.adaptive_merge_patches.empty())
+        return layerm.raw_slices;
+    Polygons polygons = region_extruded_polygons(layerm, layer_id, true);
+    return polygons.empty() ? ExPolygons() : union_ex(polygons);
+}
+
+const ExPolygons& PrintObjectSupportMaterial::effective_layer_slices(const PrintObject &object, size_t layer_id) const
+{
+    return m_effective_layer_slices.empty() ? object.layers()[layer_id]->lslices : m_effective_layer_slices[layer_id];
+}
+
 // Support layer that is covered by some form of dense interface.
 static constexpr const std::initializer_list<SupporLayerType> support_types_interface { 
     SupporLayerType::RaftInterface, SupporLayerType::BottomContact, SupporLayerType::BottomInterface, SupporLayerType::TopContact, SupporLayerType::TopInterface
@@ -378,6 +404,22 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     coordf_t max_object_layer_height = 0.;
     for (size_t i = 0; i < object.layer_count(); ++ i)
         max_object_layer_height = std::max(max_object_layer_height, object.layers()[i]->height);
+
+    m_effective_layer_slices.clear();
+    if (object.print()->uses_multiple_nozzle_diameters()) {
+        const size_t n_layers = object.layer_count();
+        m_effective_layer_slices.resize(n_layers);
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, n_layers), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
+                const Layer &layer = *object.layers()[layer_id];
+                Polygons footprint;
+                for (const LayerRegion *layerm : layer.regions())
+                    polygons_append(footprint, region_extruded_polygons(*layerm, layer_id, true));
+                if (! footprint.empty())
+                    m_effective_layer_slices[layer_id] = union_ex(footprint);
+            }
+        });
+    }
 
     // Layer instances will be allocated by std::deque and they will be kept until the end of this function call.
     // The layers will be referenced by various LayersPtr (of type std::vector<Layer*>)
@@ -1247,6 +1289,8 @@ namespace SupportMaterialInternal {
     static void remove_bridges_from_contacts(
         const PrintConfig   &print_config, 
         const Layer         &lower_layer,
+        const ExPolygons    &lower_layer_expolys,
+        bool                 use_effective_lower,
         const Polygons      &lower_layer_polygons,
         const LayerRegion   &layerm,
         float                fw, 
@@ -1294,10 +1338,14 @@ namespace SupportMaterialInternal {
                     // Is the straight perimeter segment supported at both sides?
                     Point pts[2]       = { polyline.first_point(), polyline.last_point() };
                     bool  supported[2] = { false, false };
-                    for (size_t i = 0; i < lower_layer.lslices.size() && ! (supported[0] && supported[1]); ++ i)
-                        for (int j = 0; j < 2; ++ j)
-                            if (! supported[j] && lower_layer.lslices_bboxes[i].contains(pts[j]) && lower_layer.lslices[i].contains(pts[j]))
+                    for (size_t i = 0; i < lower_layer_expolys.size() && ! (supported[0] && supported[1]); ++ i)
+                        for (int j = 0; j < 2; ++ j) {
+                            const bool in_bbox = use_effective_lower ?
+                                get_extents(lower_layer_expolys[i]).contains(pts[j]) :
+                                lower_layer.lslices_bboxes[i].contains(pts[j]);
+                            if (! supported[j] && in_bbox && lower_layer_expolys[i].contains(pts[j]))
                                 supported[j] = true;
+                        }
                     if (supported[0] && supported[1])
                         // Offset a polyline into a thick line.
                         polygons_append(bridges, offset(polyline, w));
@@ -1339,7 +1387,6 @@ std::vector<Polygons> PrintObjectSupportMaterial::buildplate_covered(const Print
         buildplate_covered.assign(object.layers().size(), Polygons());
         //FIXME prefix sum algorithm, parallelize it! Parallelization will also likely be more numerically stable.
         for (size_t layer_id = 1; layer_id < object.layers().size(); ++ layer_id) {
-            const Layer &lower_layer = *object.layers()[layer_id-1];
             // Merge the new slices with the preceding slices.
             // Apply the safety offset to the newly added polygons, so they will connect
             // with the polygons collected before,
@@ -1347,7 +1394,7 @@ std::vector<Polygons> PrintObjectSupportMaterial::buildplate_covered(const Print
             // inflate the polygons over and over.
             Polygons &covered = buildplate_covered[layer_id];
             covered = buildplate_covered[layer_id - 1];
-            polygons_append(covered, offset(lower_layer.lslices, scale_(0.01)));
+            polygons_append(covered, offset(this->effective_layer_slices(object, layer_id - 1), scale_(0.01)));
             covered = union_(covered);
         }
         BOOST_LOG_TRIVIAL(debug) << "PrintObjectSupportMaterial::buildplate_covered() - end";
@@ -1357,7 +1404,7 @@ std::vector<Polygons> PrintObjectSupportMaterial::buildplate_covered(const Print
 
 struct SupportAnnotations
 {
-    SupportAnnotations(const PrintObject &object, const std::vector<Polygons> &buildplate_covered) :
+    SupportAnnotations(const PrintObject &object, const std::vector<Polygons> &buildplate_covered, const std::vector<ExPolygons> &effective_slices) :
         enforcers_layers(object.slice_support_enforcers()),
         blockers_layers(object.slice_support_blockers()),
         buildplate_covered(buildplate_covered)
@@ -1365,6 +1412,52 @@ struct SupportAnnotations
         // Append custom supports.
         object.project_and_append_custom_facets(false, EnforcerBlockerType::ENFORCER, enforcers_layers);
         object.project_and_append_custom_facets(false, EnforcerBlockerType::BLOCKER, blockers_layers);
+
+        if (! effective_slices.empty()) {
+            const size_t num_layers = object.layer_count();
+            // Cascade enforcers falling on suppressed unprinted orphan slices upward to the next extruded layer.
+            for (size_t layer_id = 0; layer_id + 1 < num_layers && layer_id < enforcers_layers.size(); ++ layer_id) {
+                if (enforcers_layers[layer_id].empty())
+                    continue;
+                const Polygons raw_polys = to_polygons(object.layers()[layer_id]->lslices);
+                if (raw_polys.empty())
+                    continue;
+                const Polygons eff_polys  = to_polygons(effective_slices[layer_id]);
+                const Polygons suppressed = eff_polys.empty() ? raw_polys : diff(raw_polys, eff_polys);
+                if (! suppressed.empty()) {
+                    Polygons carried = intersection(enforcers_layers[layer_id], suppressed);
+                    if (! carried.empty() && layer_id + 1 < enforcers_layers.size())
+                        polygons_append(enforcers_layers[layer_id + 1], std::move(carried));
+                }
+            }
+            // Project enforcers & blockers inside a multi-diameter merged band down to its physical bottom layer.
+            for (size_t layer_id = 0; layer_id < num_layers; ++ layer_id) {
+                for (const LayerRegion *layerm : object.layers()[layer_id]->regions()) {
+                    for (const AdaptiveMergePatch &patch : layerm->adaptive_merge_patches) {
+                        if (! patch.group_top || patch.area().empty() || patch.bottom_idx >= patch.top_idx)
+                            continue;
+                        const Polygons patch_polys = to_polygons(patch.area());
+                        const size_t   dst_id      = patch.bottom_idx;
+                        const size_t   max_k       = std::min(patch.top_idx, num_layers - 1);
+                        for (size_t k = dst_id + 1; k <= max_k; ++ k) {
+                            if (k < enforcers_layers.size() && ! enforcers_layers[k].empty() && dst_id < enforcers_layers.size()) {
+                                Polygons proj = intersection(enforcers_layers[k], patch_polys);
+                                if (! proj.empty())
+                                    polygons_append(enforcers_layers[dst_id], std::move(proj));
+                            }
+                            if (k < blockers_layers.size() && ! blockers_layers[k].empty() && dst_id < blockers_layers.size()) {
+                                Polygons proj = intersection(blockers_layers[k], patch_polys);
+                                if (! proj.empty())
+                                    polygons_append(blockers_layers[dst_id], std::move(proj));
+                            }
+                        }
+                    }
+                }
+            }
+            for (Polygons &enforcer : enforcers_layers)
+                if (! enforcer.empty())
+                    enforcer = union_(enforcer);
+        }
 
         // Expand the blocker a bit. Custom blockers produce strips
         // spanning just the projection between the two slices.
@@ -1402,7 +1495,10 @@ static const double sharp_tail_max_support_height = 16.f;
 static inline ExPolygons detect_overhangs(
     const Layer             &layer,
     const size_t             layer_id,
+    const ExPolygons        &layer_slices,
+    const ExPolygons        &lower_layer_slices,
     Polygons                &lower_layer_polygons,
+    bool                     multi_diameter,
     const PrintConfig       &print_config, 
     const PrintObjectConfig &object_config,
     SupportAnnotations      &annotations, 
@@ -1431,9 +1527,9 @@ static inline ExPolygons detect_overhangs(
     if (layer_id == 0)
     {
         // Don't fill in the holes. The user may apply a higher raft_expansion if one wants a better 1st layer adhesion.
-        overhang_polygons = to_polygons(layer.lslices);
+        overhang_polygons = to_polygons(layer_slices);
 
-        for (auto& slice : layer.lslices) {
+        for (auto& slice : layer_slices) {
             auto bbox_size = get_extents(slice).size();
             if (g_config_support_sharp_tails &&
                 !(bbox_size.x() > length_thresh_well_supported && bbox_size.y() > length_thresh_well_supported))
@@ -1453,28 +1549,36 @@ static inline ExPolygons detect_overhangs(
         // FIXME if there are multiple regions with different extrusion width, the following code may not be right.
         float fw = float(layer.regions().front()->flow(frExternalPerimeter).scaled_width());
         ExPolygons lower_layer_expolys;
-        for (const ExPolygon& expoly : lower_layer.lslices) {
+        for (const ExPolygon& expoly : lower_layer_slices) {
             if (!offset_ex(expoly, -fw / 2).empty()) {
                 lower_layer_expolys.emplace_back(expoly);
             }
         }
 
         for (LayerRegion *layerm : layer.regions()) {
+            Polygons layerm_polygons = region_extruded_polygons(*layerm, layer_id, multi_diameter);
+            if (layerm_polygons.empty())
+                continue;
             // Extrusion width accounts for the roundings of the extrudates.
             // It is the maximum widh of the extrudate.
             float fw = float(layerm->flow(frExternalPerimeter).scaled_width());
+            double effective_lower_h = lower_layer.height;
+            if (multi_diameter && ! layerm->adaptive_merge_patches.empty()) {
+                for (const AdaptiveMergePatch &patch : layerm->adaptive_merge_patches)
+                    if (patch.bottom_idx == layer_id && ! patch.area().empty())
+                        effective_lower_h = std::max(effective_lower_h, patch.merged_height);
+            }
             lower_layer_offset  = 
                 (layer_id < (size_t)object_config.enforce_support_layers.value) ? 
                     // Enforce a full possible support, ignore the overhang angle.
                     0.f :
                 (threshold_rad > 0. ? 
                     // Overhang defined by an angle.
-                    float(scale_(lower_layer.height / tan(threshold_rad))) :
+                    float(scale_(effective_lower_h / tan(threshold_rad))) :
                     // Overhang defined by overlap.
                     fw - float(scale_(object_config.support_threshold_overlap.get_abs_value(unscale_(fw)))));
             // Overhang polygons for this layer and region.
             Polygons diff_polygons;
-            Polygons layerm_polygons = to_polygons(layerm->slices.surfaces);
             if (lower_layer_offset == 0.f) {
                 // Support everything.
                 diff_polygons = diff(layerm_polygons, lower_layer_polygons);
@@ -1504,7 +1608,13 @@ static inline ExPolygons detect_overhangs(
 
                 // BBS
                 if (g_config_support_sharp_tails) {
-                    for (ExPolygon& expoly : layerm->raw_slices) {
+                    ExPolygons raw_storage;
+                    const ExPolygons *raw_ptr = &layerm->raw_slices;
+                    if (multi_diameter && ! layerm->adaptive_merge_patches.empty()) {
+                        raw_storage = region_extruded_expolygons(*layerm, layer_id, true);
+                        raw_ptr = &raw_storage;
+                    }
+                    for (const ExPolygon& expoly : *raw_ptr) {
                         if (offset_ex(expoly, -0.5 * fw).empty()) continue;
                         bool is_sharp_tail = false;
                         float accum_height = layer.height;
@@ -1540,7 +1650,7 @@ static inline ExPolygons detect_overhangs(
             if (bridge_no_support) {
                 //FIXME Expensive, potentially not precise enough. Misses gap fill extrusions, which bridge.
                 SupportMaterialInternal::remove_bridges_from_contacts(
-                    print_config, lower_layer, lower_layer_polygons, *layerm, fw, diff_polygons);
+                    print_config, lower_layer, lower_layer_slices, multi_diameter, lower_layer_polygons, *layerm, fw, diff_polygons);
             }
 
             if (diff_polygons.empty() || offset(diff_polygons, -0.1 * fw).empty())
@@ -1557,7 +1667,7 @@ static inline ExPolygons detect_overhangs(
     if (layer.lower_layer) {
         for (ExPolygon& poly : overhang_areas) {
             float fw = float(layer.regions().front()->flow(frExternalPerimeter).scaled_width());
-            auto cluster_boundary_ex = intersection_ex(poly, offset_ex(layer.lower_layer->lslices, std::max(fw, lower_layer_offset) + scale_(0.1)));
+            auto cluster_boundary_ex = intersection_ex(poly, offset_ex(lower_layer_slices, std::max(fw, lower_layer_offset) + scale_(0.1)));
             Polygons cluster_boundary = to_polygons(cluster_boundary_ex);
             if (cluster_boundary.empty()) continue;
             double dist_max = 0;
@@ -1583,8 +1693,11 @@ static inline ExPolygons detect_overhangs(
 static inline std::tuple<Polygons, Polygons, double> detect_contacts(
     const Layer& layer,
     const size_t             layer_id,
+    const ExPolygons&        layer_slices,
+    const ExPolygons&        lower_layer_slices,
     Polygons& overhang_polygons,
     Polygons& lower_layer_polygons,
+    bool                     multi_diameter,
     const PrintConfig& print_config,
     const PrintObjectConfig& object_config,
     SupportAnnotations& annotations,
@@ -1615,19 +1728,19 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
         // Generate overhang / contact_polygons for non-raft layers.
         const Layer& lower_layer = *layer.lower_layer;
         const bool   has_enforcer = !annotations.enforcers_layers.empty() && !annotations.enforcers_layers[layer_id].empty();
-        const ExPolygons& lower_layer_expolys = lower_layer.lslices;
+        const ExPolygons& lower_layer_expolys = lower_layer_slices;
         const ExPolygons& lower_layer_sharptails = lower_layer.sharp_tails;
 
         // Cache support trimming polygons derived from lower layer polygons, possible merged with "on build plate only" trimming polygons.
         auto slices_margin_update =
-            [&slices_margin, &layer, &lower_layer, &lower_layer_polygons, buildplate_only, has_enforcer, &annotations, layer_id]
+            [&slices_margin, &layer, &lower_layer_slices, &lower_layer_polygons, buildplate_only, has_enforcer, &annotations, layer_id]
         (float slices_margin_offset, float no_interface_offset) {
             if (slices_margin.offset != slices_margin_offset) {
                 slices_margin.offset = slices_margin_offset;
                 slices_margin.polygons = (slices_margin_offset == 0.f) ?
                     lower_layer_polygons :
                     // What is the purpose of no_interface_offset? Likely to not trim the contact layer by lower layer regions that are too thin to extrude?
-                    offset2(lower_layer.lslices, -no_interface_offset * 0.5f, slices_margin_offset + no_interface_offset * 0.5f, SUPPORT_SURFACES_OFFSET_PARAMETERS);
+                    offset2(lower_layer_slices, -no_interface_offset * 0.5f, slices_margin_offset + no_interface_offset * 0.5f, SUPPORT_SURFACES_OFFSET_PARAMETERS);
                 if (buildplate_only && !annotations.buildplate_covered[layer_id].empty()) {
                     if (has_enforcer)
                         // Make a backup of trimming polygons before enforcing "on build plate only".
@@ -1643,7 +1756,9 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
 
         float lower_layer_offset = 0;
         for (LayerRegion* layerm : layer.regions()) {
-            Polygons layerm_polygons = to_polygons(layerm->slices.surfaces);
+            Polygons layerm_polygons = region_extruded_polygons(*layerm, layer_id, multi_diameter);
+            if (layerm_polygons.empty())
+                continue;
 
             // Overhang polygons for this layer and region.
             Polygons diff_polygons = intersection(overhang_polygons, layerm_polygons);
@@ -1685,7 +1800,7 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
 #ifdef SLIC3R_DEBUG
                 ExPolygons enforcers_united = union_ex(enforcer_polygons_src);
 #endif // SLIC3R_DEBUG
-                enforcer_polygons = diff(intersection(layer.lslices, enforcer_polygons_src),
+                enforcer_polygons = diff(intersection(layer_slices, enforcer_polygons_src),
                     // Inflate just a tiny bit to avoid intersection of the overhang areas with the object.
                     expand(lower_layer_polygons, 0.05f * no_interface_offset, SUPPORT_SURFACES_OFFSET_PARAMETERS));
 #ifdef SLIC3R_DEBUG
@@ -1807,7 +1922,7 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
         }
         const bool     has_raft    = slicing_params.raft_layers() > 1;
         const coordf_t min_print_z = has_raft ? slicing_params.raft_contact_top_z : slicing_params.first_print_layer_height;
-        if (print_z < min_print_z + support_layer_height_min) {
+        if (print_z < min_print_z + support_layer_height_min - EPSILON) {
             // Align the layer with the 1st layer height or the raft contact layer.
             // With raft active, any contact layer below the raft_contact_top_z will be brought to raft_contact_top_z to extend the raft area.
             print_z  = min_print_z;
@@ -2043,7 +2158,7 @@ static void merge_contact_layers(const SlicingParameters &slicing_params, double
     for (; i < int(layers.size()); ++ k) {
         // Find the span of layers closer than m_support_layer_height_min.
         int j = i + 1;
-        coordf_t zmax = layers[i]->print_z + support_layer_height_min + EPSILON;
+        coordf_t zmax = layers[i]->print_z + support_layer_height_min - EPSILON;
         for (; j < (int)layers.size() && layers[j]->print_z < zmax; ++ j) ;
         if (i + 1 < j) {
             // Merge the layers layers (i + 1) to (j - 1) into the layers[i].
@@ -2147,7 +2262,7 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
     }
 
     // Slice support enforcers / support blockers.
-    SupportAnnotations annotations(object, buildplate_covered);
+    SupportAnnotations annotations(object, buildplate_covered, m_effective_layer_slices);
 
     // Output layers, sorted by top Z.
     SupportGeneratorLayersPtr contact_out;
@@ -2163,6 +2278,8 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
     // and the other for the overhangs extruded with a normal flow.
     contact_out.assign(num_layers * 2, nullptr);
 
+    const bool multi_diameter = ! m_effective_layer_slices.empty();
+    const ExPolygons empty_slices;
     std::vector<ExPolygons> overhangs_per_layers(num_layers);
     size_t layer_id_start = this->has_raft() ? 0 : 1;
      // main part of overhang detection can be parallel
@@ -2170,9 +2287,11 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
         [&](const tbb::blocked_range<size_t>& range) {
             for (size_t layer_id = range.begin(); layer_id < range.end(); layer_id++) {
                 const Layer& layer = *object.layers()[layer_id];
-                Polygons            lower_layer_polygons = (layer_id == 0) ? Polygons() : to_polygons(object.layers()[layer_id - 1]->lslices);
+                const ExPolygons &layer_slices = this->effective_layer_slices(object, layer_id);
+                const ExPolygons &lower_slices = (layer_id == 0) ? empty_slices : this->effective_layer_slices(object, layer_id - 1);
+                Polygons          lower_layer_polygons = to_polygons(lower_slices);
 
-                overhangs_per_layers[layer_id] = detect_overhangs(layer, layer_id, lower_layer_polygons, *m_print_config, *m_object_config, annotations, m_support_params.gap_xy
+                overhangs_per_layers[layer_id] = detect_overhangs(layer, layer_id, layer_slices, lower_slices, lower_layer_polygons, multi_diameter, *m_print_config, *m_object_config, annotations, m_support_params.gap_xy
 #ifdef SLIC3R_DEBUG
                     , iRun
 #endif // SLIC3R_DEBUG
@@ -2208,7 +2327,9 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
             // BBS detect sharp tail
             const ExPolygons& lower_layer_sharptails = lower_layer->sharp_tails;
             const auto& lower_layer_sharptails_height = lower_layer->sharp_tails_height;
-            for (const ExPolygon& expoly : layer->lslices) {
+            const ExPolygons& layer_slices = this->effective_layer_slices(object, layer_nr);
+            const ExPolygons& lower_slices = this->effective_layer_slices(object, layer_nr - 1);
+            for (const ExPolygon& expoly : layer_slices) {
                 bool  is_sharp_tail = false;
                 float accum_height = layer->height;
                 do {
@@ -2263,7 +2384,7 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
                 } while (0);
 
                 if (is_sharp_tail) {
-                    ExPolygons overhang = diff_ex({ expoly }, lower_layer->lslices);
+                    ExPolygons overhang = diff_ex({ expoly }, lower_slices);
                     layer->sharp_tails.push_back(expoly);
                     layer->sharp_tails_height.push_back( accum_height );
 
@@ -2359,12 +2480,14 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
 
     for (size_t layer_id = layer_id_start; layer_id < num_layers; layer_id++) {
         const Layer& layer = *object.layers()[layer_id];
+        const ExPolygons&   layer_slices = this->effective_layer_slices(object, layer_id);
+        const ExPolygons&   lower_slices = (layer_id == 0) ? empty_slices : this->effective_layer_slices(object, layer_id - 1);
         Polygons            overhang_polygons = to_polygons(overhangs_per_layers[layer_id]);
-        Polygons            lower_layer_polygons = (layer_id == 0) ? Polygons() : to_polygons(object.layers()[layer_id - 1]->lslices);
+        Polygons            lower_layer_polygons = to_polygons(lower_slices);
         SlicesMarginCache   slices_margin;
 
         auto [contact_polygons, enforcer_polygons, no_interface_offset] =
-            detect_contacts(layer, layer_id, overhang_polygons, lower_layer_polygons, *m_print_config, *m_object_config, annotations, slices_margin, m_support_params.gap_xy
+            detect_contacts(layer, layer_id, layer_slices, lower_slices, overhang_polygons, lower_layer_polygons, multi_diameter, *m_print_config, *m_object_config, annotations, slices_margin, m_support_params.gap_xy
 #ifdef SLIC3R_DEBUG
                 , iRun
 #endif // SLIC3R_DEBUG
@@ -2417,6 +2540,7 @@ static inline SupportGeneratorLayer* detect_bottom_contacts(
     const SupportParameters                          &support_params,
     const PrintObject                                &object,
     const Layer                                      &layer,
+    const ExPolygons                                 &layer_slices,
     // Existing top contact layers, to which this newly created bottom contact layer will be snapped to guarantee a minimum layer height.
     const SupportGeneratorLayersPtr    &top_contacts,
     // First top contact layer index overlapping with this new bottom interface layer.
@@ -2438,7 +2562,7 @@ static inline SupportGeneratorLayer* detect_bottom_contacts(
     SVG::export_expolygons(debug_out_path("support-bottom-layers-raw-%d-%lf.svg", iRun, layer.print_z),
         { { { union_ex(top) },                                { "top",            "blue",    0.5f } },
             { { union_safety_offset_ex(supports_projected) }, { "overhangs",      "magenta", 0.5f } },
-            { layer.lslices,                                  { "layer.lslices",  "green",   0.5f } },
+            { layer_slices,                                   { "layer.lslices",  "green",   0.5f } },
             { { union_safety_offset_ex(polygons_new) },       { "polygons_new",   "red", "black", "", scaled<coord_t>(0.1f), 0.5f } } });
 #endif /* SLIC3R_DEBUG */
 
@@ -2448,6 +2572,8 @@ static inline SupportGeneratorLayer* detect_bottom_contacts(
     // Don't use a safety offset as it has been applied during insertion of polygons.
     if (top.empty())
         return nullptr;
+    if (object.print()->uses_multiple_nozzle_diameters())
+        top = intersection(top, to_polygons(layer_slices));
 
     Polygons touching = intersection(top, supports_projected);
     if (touching.empty())
@@ -2551,7 +2677,7 @@ static inline SupportGeneratorLayer* detect_bottom_contacts(
 
 // Returns polygons to print + polygons to propagate downwards.
 // Called twice: First for normal supports, possibly trimmed by "on build plate only", second for support enforcers not trimmed by "on build plate only".
-static inline std::pair<Polygons, Polygons> project_support_to_grid(const Layer &layer, const SupportGridParams &grid_params, const Polygons &overhangs, Polygons *layer_buildplate_covered
+static inline std::pair<Polygons, Polygons> project_support_to_grid(const Layer &layer, const ExPolygons &layer_slices, const SupportGridParams &grid_params, const Polygons &overhangs, Polygons *layer_buildplate_covered
 #ifdef SLIC3R_DEBUG 
     , size_t iRun, size_t layer_id, const char *debug_name
 #endif /* SLIC3R_DEBUG */
@@ -2559,7 +2685,7 @@ static inline std::pair<Polygons, Polygons> project_support_to_grid(const Layer 
 {
     // Remove the areas that touched from the projection that will continue on next, lower, top surfaces.
 //            Polygons trimming = union_(to_polygons(layer.slices), touching, true);
-    Polygons trimming = layer_buildplate_covered ? std::move(*layer_buildplate_covered) : offset(layer.lslices, float(SCALED_EPSILON));
+    Polygons trimming = layer_buildplate_covered ? std::move(*layer_buildplate_covered) : offset(layer_slices, float(SCALED_EPSILON));
     Polygons overhangs_projection = diff(overhangs, trimming);
 
 #ifdef SLIC3R_DEBUG
@@ -2705,18 +2831,19 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
         Polygons overhangs_projection_raw = union_(std::move(overhangs_projection));
         Polygons enforcers_projection_raw = union_(std::move(enforcers_projection));
 
+        const ExPolygons &layer_slices = this->effective_layer_slices(object, size_t(layer_id));
         tbb::task_group task_group;
         const Polygons &overhangs_for_bottom_contacts = buildplate_only ? enforcers_projection_raw : overhangs_projection_raw;
         if (! overhangs_for_bottom_contacts.empty())
             // Find the bottom contact layers above the top surfaces of this layer.
-            task_group.run([this, &object, &layer, &top_contacts, contact_idx, &layer_storage, &layer_support_areas, &bottom_contacts, &overhangs_for_bottom_contacts
+            task_group.run([this, &object, &layer, &layer_slices, &top_contacts, contact_idx, &layer_storage, &layer_support_areas, &bottom_contacts, &overhangs_for_bottom_contacts
     #ifdef SLIC3R_DEBUG
                 , iRun, &polygons_new
     #endif // SLIC3R_DEBUG
                 ] {
                     // Find the bottom contact layers above the top surfaces of this layer.
                     SupportGeneratorLayer *layer_new = detect_bottom_contacts(
-                        m_slicing_params, m_support_params, object, layer, top_contacts, contact_idx, layer_storage, layer_support_areas, overhangs_for_bottom_contacts
+                        m_slicing_params, m_support_params, object, layer, layer_slices, top_contacts, contact_idx, layer_storage, layer_support_areas, overhangs_for_bottom_contacts
 #ifdef SLIC3R_DEBUG
                         , iRun, polygons_new
 #endif // SLIC3R_DEBUG
@@ -2729,13 +2856,13 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
         Polygons *layer_buildplate_covered = buildplate_covered.empty() ? nullptr : &buildplate_covered[layer_id];
         // Filtering the propagated support columns to two extrusions, overlapping by maximum 20%.
 //        float column_propagation_filtering_radius = scaled<float>(0.8 * 0.5 * (m_support_params.support_material_flow.spacing() + m_support_params.support_material_flow.width()));
-        task_group.run([&grid_params, &overhangs_projection, &overhangs_projection_raw, &layer, &layer_support_area, layer_buildplate_covered /* , column_propagation_filtering_radius */
+        task_group.run([&grid_params, &overhangs_projection, &overhangs_projection_raw, &layer, &layer_slices, &layer_support_area, layer_buildplate_covered /* , column_propagation_filtering_radius */
 #ifdef SLIC3R_DEBUG 
             , iRun, layer_id
 #endif /* SLIC3R_DEBUG */
             ] {
                 // buildplate_covered[layer_id] will be consumed here.
-                std::tie(layer_support_area, overhangs_projection) = project_support_to_grid(layer, grid_params, overhangs_projection_raw, layer_buildplate_covered
+                std::tie(layer_support_area, overhangs_projection) = project_support_to_grid(layer, layer_slices, grid_params, overhangs_projection_raw, layer_buildplate_covered
 #ifdef SLIC3R_DEBUG 
                     , iRun, layer_id, "general"
 #endif /* SLIC3R_DEBUG */
@@ -2747,12 +2874,12 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
         Polygons layer_support_area_enforcers;
         if (! enforcers_projection.empty())
             // Project the enforcers polygons downwards, don't trim them with the "buildplate only" polygons.
-            task_group.run([&grid_params, &enforcers_projection, &enforcers_projection_raw, &layer, &layer_support_area_enforcers
+            task_group.run([&grid_params, &enforcers_projection, &enforcers_projection_raw, &layer, &layer_slices, &layer_support_area_enforcers
 #ifdef SLIC3R_DEBUG 
                 , iRun, layer_id
 #endif /* SLIC3R_DEBUG */
             ]{
-                std::tie(layer_support_area_enforcers, enforcers_projection) = project_support_to_grid(layer, grid_params, enforcers_projection_raw, nullptr
+                std::tie(layer_support_area_enforcers, enforcers_projection) = project_support_to_grid(layer, layer_slices, grid_params, enforcers_projection_raw, nullptr
 #ifdef SLIC3R_DEBUG 
                     , iRun, layer_id, "enforcers"
 #endif /* SLIC3R_DEBUG */
@@ -3201,7 +3328,7 @@ void PrintObjectSupportMaterial::trim_support_layers_by_object(
                         break;
 
                     bool is_overlap = is_layers_overlap(support_layer, object_layer);
-                    for (const ExPolygon& expoly : object_layer.lslices) {
+                    for (const ExPolygon& expoly : this->effective_layer_slices(object, i)) {
                         // BBS
                         bool is_sharptail = !intersection_ex({ expoly }, object_layer.sharp_tails).empty();
                         coordf_t trimming_offset = is_sharptail ? scale_(sharp_tail_xy_gap) :

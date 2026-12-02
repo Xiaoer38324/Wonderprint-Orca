@@ -44,6 +44,25 @@ namespace Slic3r {
 //#define SUPPORT_SURFACES_OFFSET_PARAMETERS ClipperLib::jtMiter, 1.5
 #define SUPPORT_SURFACES_OFFSET_PARAMETERS ClipperLib::jtSquare, 0.
 
+// BBS multi-diameter: extract polygons actually extruded at `layer_idx` (including merged bands spanning across it),
+// excluding regions suppressed as unprintable orphans so support logic never collides with phantom slices.
+static ExPolygons layer_extruded_expolygons(const Layer &layer, size_t layer_idx, bool multi_diameter)
+{
+    if (! multi_diameter)
+        return layer.lslices;
+    Polygons footprint;
+    for (const LayerRegion *layerm : layer.regions()) {
+        if (layerm->adaptive_merge_patches.empty()) {
+            polygons_append(footprint, to_polygons(layerm->slices.surfaces));
+        } else {
+            for (const AdaptiveMergePatch &patch : layerm->adaptive_merge_patches)
+                if (patch.bottom_idx <= layer_idx && layer_idx <= patch.top_idx && ! patch.area().empty())
+                    polygons_append(footprint, to_polygons(patch.area()));
+        }
+    }
+    return footprint.empty() ? ExPolygons() : union_ex(footprint);
+}
+
 // Convert some of the intermediate layers into top/bottom interface layers as well as base interface layers.
 std::pair<SupportGeneratorLayersPtr, SupportGeneratorLayersPtr> generate_interface_layers(
     const PrintObjectConfig           &config,
@@ -245,6 +264,8 @@ SupportGeneratorLayersPtr generate_raft_base(
     SupportGeneratorLayerStorage      &layer_storage)
 {
     // If there is brim to be generated, calculate the trimming regions.
+    const bool       multi_diameter     = object.print()->uses_multiple_nozzle_diameters();
+    const ExPolygons first_layer_slices = layer_extruded_expolygons(*object.layers().front(), 0, multi_diameter);
     Polygons brim;
     if (object.has_brim()) {
         // The object does not have a raft.
@@ -255,7 +276,7 @@ SupportGeneratorLayersPtr generate_raft_base(
         // BBS: the pattern of raft and brim are the same, thus the brim can be serpated by support raft.
         const auto     brim_object_gap = scaled<float>(object.config().brim_object_gap.value);
         //const auto     brim_object_gap = scaled<float>(object.config().brim_object_gap.value + object.config().brim_width.value);
-        for (const ExPolygon &ex : object.layers().front()->lslices) {
+        for (const ExPolygon &ex : first_layer_slices) {
             if (brim_outer && brim_inner)
                 polygons_append(brim, offset(ex, brim_object_gap));
             else {
@@ -370,9 +391,9 @@ SupportGeneratorLayersPtr generate_raft_base(
             // BBS: if first layer of support is intersected with object island, it must have the same function as brim unless in nobrim mode.
             // brim_object_gap is changed to 0 by default, it's no longer appropriate to use it to determine the gap of first layer support.
             //if (object.has_brim())
-            //    trimming = offset(object.layers().front()->lslices, (float)scale_(object.config().brim_object_gap.value), SUPPORT_SURFACES_OFFSET_PARAMETERS);
+            //    trimming = offset(first_layer_slices, (float)scale_(object.config().brim_object_gap.value), SUPPORT_SURFACES_OFFSET_PARAMETERS);
             //else
-                trimming = offset(object.layers().front()->lslices, (float)scale_(support_params.gap_xy_first_layer), SUPPORT_SURFACES_OFFSET_PARAMETERS);
+                trimming = offset(first_layer_slices, (float)scale_(support_params.gap_xy_first_layer), SUPPORT_SURFACES_OFFSET_PARAMETERS);
             if (inflate_factor_1st_layer > SCALED_EPSILON) {
                 // Inflate in multiple steps to avoid leaking of the support 1st layer through object walls.
                 auto  nsteps = std::max(5, int(ceil(inflate_factor_1st_layer / support_params.first_layer_flow.scaled_width())));
@@ -1503,12 +1524,15 @@ void merge_support_layers_multi_diameter(
     };
 
     // The object slices grown by the XY gap, per object layer. Every slab asks for the same layers again.
+    const bool multi_diameter = object.print()->uses_multiple_nozzle_diameters();
     const ConstLayerPtrsAdaptor object_layers = object.layers();
     std::vector<std::optional<Polygons>> object_keep_out_cache(object_layers.size());
-    auto object_keep_out = [&object_layers, &object_keep_out_cache, gap_xy_scaled](size_t object_layer_idx) -> const Polygons & {
+    auto object_keep_out = [&object_layers, &object_keep_out_cache, gap_xy_scaled, multi_diameter](size_t object_layer_idx) -> const Polygons & {
         std::optional<Polygons> &keep_out = object_keep_out_cache[object_layer_idx];
-        if (! keep_out)
-            keep_out = offset(object_layers[object_layer_idx]->lslices, float(gap_xy_scaled));
+        if (! keep_out) {
+            const ExPolygons extruded = layer_extruded_expolygons(*object_layers[object_layer_idx], object_layer_idx, multi_diameter);
+            keep_out = extruded.empty() ? Polygons() : offset(extruded, float(gap_xy_scaled));
+        }
         return *keep_out;
     };
     std::vector<std::optional<Polygons>> band_keep_out_cache(object_layers.size());
