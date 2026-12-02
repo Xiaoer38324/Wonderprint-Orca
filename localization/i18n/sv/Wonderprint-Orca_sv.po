@@ -22355,7 +22355,7 @@ msgstr "Förhandsgranska renderingstyp"
 
 msgid "Select the renderer used for the sliced G-code preview.\n"
 msgstr "Välj renderaren som används för förhandsgranskningen av den skivade "
-"G-koden."
+"G-koden.\n"
 
 msgid "Select the renderer used for the sliced G-code preview.\nlibvgcode: "
 "original libvgcode renderer.\nNew pipe: new GPU pipeline, usually faster when "
@@ -22458,11 +22458,11 @@ msgstr "Munstyckskonfigurationen stämmer inte överens med servern; Utskriften 
 "blockerades.\n\nServermunstycken:"
 
 msgid "\nCurrent configuration:"
-msgstr "Nuvarande konfiguration:"
+msgstr "\nNuvarande konfiguration:"
 
 msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
-msgstr "Klicka på \"Uppdatera från skrivarserver\" för att synkronisera "
+msgstr "\nKlicka på \"Uppdatera från skrivarserver\" för att synkronisera "
 "munstyckets data, eller korrigera munstyckets diametrar manuellt innan "
 "utskrift."
 
@@ -22536,6 +22536,62 @@ msgid "Multi nozzle diameter mode with support material is experimental: "
 "support layers are not merged into the adaptive layer bands yet."
 msgstr "Multimunstycksdiameterläge med stödmaterial är experimentellt: "
 "stödskikt har inte slagits samman i de adaptiva skiktbanden ännu."
+
+msgid "Quick Load"
+msgstr "Snabbladdning"
+
+msgid "Quick Change"
+msgstr "Snabbt byte"
+
+msgid "Select a printer preset to always use when loading a file. When a "
+"preset is selected, Quick Change is forced on and the version/parameter "
+"substitution warnings are skipped while loading. Select None to disable."
+msgstr "Välj en skrivarförinställning att alltid använda när en fil laddas. "
+"När en förinställning är vald, tvingas Quick Change på och varningarna för "
+"version/parameterbyte hoppas över under laddning. Välj Ingen för att "
+"inaktivera."
+
+msgid "If enabled, modified process settings are transferred to the newly "
+"selected preset automatically, while modified printer and filament settings "
+"are discarded. The unsaved changes dialog is not shown. This option is forced "
+"on while Quick Load is set to a printer preset."
+msgstr "Om den är aktiverad överförs ändrade processinställningar automatiskt "
+"till den nyligen valda förinställningen, medan ändrade skrivar- och "
+"filamentinställningar ignoreras. Dialogrutan för osparade ändringar visas "
+"inte. Det här alternativet tvingas på när Snabbladdning är inställd på en "
+"skrivarförinställning."
+
+msgid "Only available with Quick Load. If enabled, opening a multi-color "
+"project automatically matches the model's original painted colors to the "
+"filament configuration imported by Quick Load, creating virtual mixed "
+"filaments for colors the configuration cannot reproduce directly (so no paint "
+"is lost). Up to four filaments are used as mixing ingredients; with more than "
+"four, every four-filament combination is evaluated and the best "
+"painted-area-weighted match is applied. Projects that already contain Color "
+"Mixing rows are left untouched."
+msgstr "Endast tillgänglig med Quick Load. Om det är aktiverat matchar öppning "
+"av ett flerfärgsprojekt automatiskt modellens originalmålade färger med "
+"filamentkonfigurationen som importeras av Quick Load, vilket skapar virtuella "
+"blandade filament för färger som konfigurationen inte kan reproducera direkt "
+"(så ingen färg går förlorad). Upp till fyra filament används som "
+"blandningsingredienser; med fler än fyra, utvärderas varje kombination av "
+"fyra filament och den bästa målade ytviktade matchningen tillämpas. Projekt "
+"som redan innehåller färgblandningsrader lämnas orörda."
+
+msgid "Auto Mixing Match"
+msgstr "Auto Mixing Match"
+
+msgid "Matching filaments"
+msgstr "Matchande filament"
+
+msgid "Calculating filament combinations..."
+msgstr "Beräknar filamentkombinationer..."
+
+msgid "Evaluating filament combinations: %u/%u"
+msgstr "Utvärdera filamentkombinationer: %u/%u"
+
+msgid "Set size"
+msgstr "Ställ in storlek"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"

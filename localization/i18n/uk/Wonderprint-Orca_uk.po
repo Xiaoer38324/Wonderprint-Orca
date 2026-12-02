@@ -21772,7 +21772,7 @@ msgstr "Тип засобу попереднього перегляду"
 
 msgid "Select the renderer used for the sliced G-code preview.\n"
 msgstr "Виберіть рендерер, який використовується для попереднього перегляду "
-"нарізаного G-коду."
+"нарізаного G-коду.\n"
 
 msgid "Select the renderer used for the sliced G-code preview.\nlibvgcode: "
 "original libvgcode renderer.\nNew pipe: new GPU pipeline, usually faster when "
@@ -21874,11 +21874,11 @@ msgstr "Конфігурація сопла не відповідає серве
 "заблокований.\n\nСерверні сопла:"
 
 msgid "\nCurrent configuration:"
-msgstr "Поточна конфігурація:"
+msgstr "\nПоточна конфігурація:"
 
 msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
-msgstr "Натисніть «Оновити з принтерного сервера», щоб синхронізувати дані "
+msgstr "\nНатисніть «Оновити з принтерного сервера», щоб синхронізувати дані "
 "сопла або вручну виправити діаметри сопел перед друком."
 
 msgid "The server reports %d nozzles but the printer carries %d; the counts do "
@@ -21947,6 +21947,63 @@ msgid "Multi nozzle diameter mode with support material is experimental: "
 "support layers are not merged into the adaptive layer bands yet."
 msgstr "Режим із кількома діаметрами сопел із опорним матеріалом є "
 "експериментальним: опорні шари ще не об’єднані в смуги адаптивного шару."
+
+msgid "Quick Load"
+msgstr "Швидке завантаження"
+
+msgid "Quick Change"
+msgstr "Швидка зміна"
+
+msgid "Select a printer preset to always use when loading a file. When a "
+"preset is selected, Quick Change is forced on and the version/parameter "
+"substitution warnings are skipped while loading. Select None to disable."
+msgstr "Виберіть стиль принтера, який завжди використовуватиметься під час "
+"завантаження файлу. Коли вибрано стиль, примусово вмикається швидка зміна, а "
+"попередження про заміну версії/параметра пропускаються під час завантаження. "
+"Виберіть «Немає», щоб вимкнути."
+
+msgid "If enabled, modified process settings are transferred to the newly "
+"selected preset automatically, while modified printer and filament settings "
+"are discarded. The unsaved changes dialog is not shown. This option is forced "
+"on while Quick Load is set to a printer preset."
+msgstr "Якщо ввімкнено, змінені налаштування процесу автоматично переносяться "
+"до щойно вибраного попереднього налаштування, а змінені параметри принтера та "
+"нитки скидаються. Діалогове вікно незбережених змін не відображається. Цей "
+"параметр вмикається примусово, якщо для параметра Quick Load встановлено "
+"попередні налаштування принтера."
+
+msgid "Only available with Quick Load. If enabled, opening a multi-color "
+"project automatically matches the model's original painted colors to the "
+"filament configuration imported by Quick Load, creating virtual mixed "
+"filaments for colors the configuration cannot reproduce directly (so no paint "
+"is lost). Up to four filaments are used as mixing ingredients; with more than "
+"four, every four-filament combination is evaluated and the best "
+"painted-area-weighted match is applied. Projects that already contain Color "
+"Mixing rows are left untouched."
+msgstr "Доступно лише з Quick Load. Якщо ввімкнено, відкриття багатоколірного "
+"проекту автоматично збігає оригінальні фарбовані кольори моделі з "
+"конфігурацією нитки, імпортованою Quick Load, створюючи віртуальні змішані "
+"нитки для кольорів, які конфігурація не може відтворити безпосередньо (тому "
+"фарби не втрачаються). В якості інгредієнтів для змішування використовується "
+"до чотирьох філаментів; з більш ніж чотирма, кожна комбінація з чотирьох "
+"ниток оцінюється, і застосовується найкращий відповідник, зважений за "
+"пофарбованою площею. Проекти, які вже містять рядки змішування кольорів, "
+"залишаються недоторканими."
+
+msgid "Auto Mixing Match"
+msgstr "Автоматичне змішування"
+
+msgid "Matching filaments"
+msgstr "Відповідні нитки"
+
+msgid "Calculating filament combinations..."
+msgstr "Розрахунок комбінацій ниток..."
+
+msgid "Evaluating filament combinations: %u/%u"
+msgstr "Оцінка комбінацій філаментів: %u/%u"
+
+msgid "Set size"
+msgstr "Встановити розмір"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""

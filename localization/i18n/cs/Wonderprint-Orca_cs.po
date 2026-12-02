@@ -22238,7 +22238,7 @@ msgid "Preview renderer type"
 msgstr "Náhled typu rendereru"
 
 msgid "Select the renderer used for the sliced G-code preview.\n"
-msgstr "Vyberte vykreslovací modul použitý pro náhled rozděleného G-kódu."
+msgstr "Vyberte vykreslovací modul použitý pro náhled rozděleného G-kódu.\n"
 
 msgid "Select the renderer used for the sliced G-code preview.\nlibvgcode: "
 "original libvgcode renderer.\nNew pipe: new GPU pipeline, usually faster when "
@@ -22339,12 +22339,12 @@ msgstr "Konfigurace trysky neodpovídá serveru; tisk byl zablokován.\n\nTrysky
 "serveru:"
 
 msgid "\nCurrent configuration:"
-msgstr "Aktuální konfigurace:"
+msgstr "\nAktuální konfigurace:"
 
 msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
-msgstr "Klikněte na \"Aktualizovat ze serveru tiskárny\" pro synchronizaci dat "
-"trysky nebo ruční korekci průměru trysky před tiskem."
+msgstr "\nKlikněte na \"Aktualizovat ze serveru tiskárny\" pro synchronizaci "
+"dat trysky nebo ruční korekci průměru trysky před tiskem."
 
 msgid "The server reports %d nozzles but the printer carries %d; the counts do "
 "not match."
@@ -22411,6 +22411,61 @@ msgid "Multi nozzle diameter mode with support material is experimental: "
 "support layers are not merged into the adaptive layer bands yet."
 msgstr "Režim s více průměry trysek s nosným materiálem je experimentální: "
 "nosné vrstvy ještě nejsou sloučeny do pásů adaptivní vrstvy."
+
+msgid "Quick Load"
+msgstr "Rychlé načtení"
+
+msgid "Quick Change"
+msgstr "Rychlá změna"
+
+msgid "Select a printer preset to always use when loading a file. When a "
+"preset is selected, Quick Change is forced on and the version/parameter "
+"substitution warnings are skipped while loading. Select None to disable."
+msgstr "Vyberte předvolbu tiskárny, která se má vždy použít při načítání "
+"souboru. Když je vybrána předvolba, vynutí se rychlá změna a varování o "
+"nahrazení verze/parametru se při načítání přeskakují. Chcete-li deaktivovat, "
+"vyberte možnost Žádné."
+
+msgid "If enabled, modified process settings are transferred to the newly "
+"selected preset automatically, while modified printer and filament settings "
+"are discarded. The unsaved changes dialog is not shown. This option is forced "
+"on while Quick Load is set to a printer preset."
+msgstr "Je-li povoleno, upravená nastavení procesu se automaticky přenesou do "
+"nově vybrané předvolby, zatímco upravená nastavení tiskárny a vlákna se "
+"zruší. Dialog neuložených změn se nezobrazí. Tato možnost je vynucená, když "
+"je funkce Rychlé načtení nastavena na předvolbu tiskárny."
+
+msgid "Only available with Quick Load. If enabled, opening a multi-color "
+"project automatically matches the model's original painted colors to the "
+"filament configuration imported by Quick Load, creating virtual mixed "
+"filaments for colors the configuration cannot reproduce directly (so no paint "
+"is lost). Up to four filaments are used as mixing ingredients; with more than "
+"four, every four-filament combination is evaluated and the best "
+"painted-area-weighted match is applied. Projects that already contain Color "
+"Mixing rows are left untouched."
+msgstr "K dispozici pouze s funkcí Quick Load. Je-li povoleno, otevření "
+"vícebarevného projektu automaticky přizpůsobí původní natřené barvy modelu "
+"konfiguraci vlákna importované pomocí funkce Quick Load, čímž se vytvoří "
+"virtuální smíšená vlákna pro barvy, které konfigurace nemůže přímo "
+"reprodukovat (neztratí se tedy žádná barva). Jako míchací přísady se "
+"používají až čtyři vlákna; s více než čtyřmi se vyhodnotí každá kombinace "
+"čtyř vláken a použije se nejlepší shoda vážená natřenou plochou. Projekty, "
+"které již obsahují řádky Míchání barev, zůstanou nedotčeny."
+
+msgid "Auto Mixing Match"
+msgstr "Auto Mixing Match"
+
+msgid "Matching filaments"
+msgstr "Odpovídající vlákna"
+
+msgid "Calculating filament combinations..."
+msgstr "Výpočet kombinací vláken..."
+
+msgid "Evaluating filament combinations: %u/%u"
+msgstr "Hodnocení kombinací filamentů: %u/%u"
+
+msgid "Set size"
+msgstr "Nastavit velikost"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Pokud chcete vyzkoušet Wonderprint-Orca Beta, klikněte zde"

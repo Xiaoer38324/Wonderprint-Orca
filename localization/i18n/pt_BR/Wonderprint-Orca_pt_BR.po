@@ -22808,7 +22808,7 @@ msgstr "Tipo de renderizador de visualização"
 
 msgid "Select the renderer used for the sliced G-code preview.\n"
 msgstr "Selecione o renderizador usado para a visualização do código G "
-"fatiado."
+"fatiado.\n"
 
 msgid "Select the renderer used for the sliced G-code preview.\nlibvgcode: "
 "original libvgcode renderer.\nNew pipe: new GPU pipeline, usually faster when "
@@ -22913,12 +22913,12 @@ msgstr "A configuração do bico não corresponde à do servidor; A impressão f
 "bloqueada.\n\nBicos de servidor:"
 
 msgid "\nCurrent configuration:"
-msgstr "Configuração atual:"
+msgstr "\nConfiguração atual:"
 
 msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
-msgstr "Clique em \"Atualizar do servidor de impressora\" para sincronizar os "
-"dados do bico ou corrigir manualmente os diâmetros dos bicos antes da "
+msgstr "\nClique em \"Atualizar do servidor de impressora\" para sincronizar "
+"os dados do bico ou corrigir manualmente os diâmetros dos bicos antes da "
 "impressão."
 
 msgid "The server reports %d nozzles but the printer carries %d; the counts do "
@@ -22990,6 +22990,63 @@ msgid "Multi nozzle diameter mode with support material is experimental: "
 msgstr "O modo de diâmetro de bocal múltiplo com material de suporte é "
 "experimental: as camadas de suporte ainda não foram mescladas nas faixas de "
 "camada adaptativa."
+
+msgid "Quick Load"
+msgstr "Carregamento rápido"
+
+msgid "Quick Change"
+msgstr "Mudança rápida"
+
+msgid "Select a printer preset to always use when loading a file. When a "
+"preset is selected, Quick Change is forced on and the version/parameter "
+"substitution warnings are skipped while loading. Select None to disable."
+msgstr "Selecione uma predefinição de impressora para usar sempre ao carregar "
+"um arquivo. Quando uma predefinição é selecionada, a Mudança Rápida é forçada "
+"e os avisos de substituição de versão/parâmetro são ignorados durante o "
+"carregamento. Selecione Nenhum para desativar."
+
+msgid "If enabled, modified process settings are transferred to the newly "
+"selected preset automatically, while modified printer and filament settings "
+"are discarded. The unsaved changes dialog is not shown. This option is forced "
+"on while Quick Load is set to a printer preset."
+msgstr "Se ativado, as configurações de processo modificadas são transferidas "
+"automaticamente para a predefinição recém-selecionada, enquanto as "
+"configurações modificadas de impressora e filamento são descartadas. A caixa "
+"de diálogo de alterações não salvas não é mostrada. Esta opção é ativada "
+"enquanto o Quick Load está configurado para uma predefinição de impressora."
+
+msgid "Only available with Quick Load. If enabled, opening a multi-color "
+"project automatically matches the model's original painted colors to the "
+"filament configuration imported by Quick Load, creating virtual mixed "
+"filaments for colors the configuration cannot reproduce directly (so no paint "
+"is lost). Up to four filaments are used as mixing ingredients; with more than "
+"four, every four-filament combination is evaluated and the best "
+"painted-area-weighted match is applied. Projects that already contain Color "
+"Mixing rows are left untouched."
+msgstr "Disponível apenas com carregamento rápido. Se habilitado, a abertura "
+"de um projeto multicolorido combina automaticamente as cores pintadas "
+"originais do modelo com a configuração de filamento importada pelo Quick "
+"Load, criando filamentos mistos virtuais para cores que a configuração não "
+"pode reproduzir diretamente (portanto, nenhuma tinta é perdida). Até quatro "
+"filamentos são usados ​​como ingredientes de mistura; com mais de quatro, "
+"cada combinação de quatro filamentos é avaliada e a melhor correspondência "
+"ponderada por área pintada é aplicada. Os projetos que já contêm linhas de "
+"mistura de cores não são alterados."
+
+msgid "Auto Mixing Match"
+msgstr "Combinação de mixagem automática"
+
+msgid "Matching filaments"
+msgstr "Filamentos correspondentes"
+
+msgid "Calculating filament combinations..."
+msgstr "Calculando combinações de filamentos..."
+
+msgid "Evaluating filament combinations: %u/%u"
+msgstr "Avaliando combinações de filamento: %u/%u"
+
+msgid "Set size"
+msgstr "Definir tamanho"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Se você gostaria de testar o Wonderprint-Orca Beta, clique para"

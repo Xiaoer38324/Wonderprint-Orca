@@ -3716,9 +3716,7 @@ msgid ""
 "Nozzle may be blocked when the temperature is out of recommended range.\n"
 "Please make sure whether to use the temperature to print.\n"
 "\n"
-msgstr ""
-"温度が推奨温度範囲外です、ノズル詰りになる可能性があります。\n"
-"続行する前に、ご確認ください。\n"
+msgstr "温度が推奨温度範囲外です、ノズル詰りになる可能性があります。\n続行する前に、ご確認ください。\n\n"
 
 #, c-format, boost-format
 msgid "The recommended nozzle temperature for this filament type is [%d, %d] degrees Celsius."
@@ -9991,7 +9989,7 @@ msgstr "プリントはプライミング領域に非常に近いです。 衝�
 msgid ""
 "Failed to generate G-code for invalid custom G-code.\n"
 "\n"
-msgstr "G-codeを生成できませんでした\n"
+msgstr "G-codeを生成できませんでした\n\n"
 
 msgid "Please check the custom G-code or use the default custom G-code."
 msgstr "カスタムG-codeを確認するか、デフォルトを使用してください。"
@@ -17800,7 +17798,7 @@ msgid "Preview renderer type"
 msgstr "プレビューレンダラータイプ"
 
 msgid "Select the renderer used for the sliced G-code preview.\n"
-msgstr "スライスされた G コードのプレビューに使用されるレンダラーを選択します。"
+msgstr "スライスされた G コードのプレビューに使用されるレンダラーを選択します。\n"
 
 msgid "Select the renderer used for the sliced G-code preview.\nlibvgcode: "
 "original libvgcode renderer.\nNew pipe: new GPU pipeline, usually faster when "
@@ -17892,11 +17890,11 @@ msgid "Nozzle configuration does not match the server; printing was "
 msgstr "ノズル構成がサーバーと一致しない;印刷がブロックされていた。\n\nサーバーノズル:"
 
 msgid "\nCurrent configuration:"
-msgstr "現在の構成:"
+msgstr "\n現在の構成:"
 
 msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
-msgstr "ノズルデータを同期するには「プリンターサーバーから更新」をクリックし、印刷前にノズル直径を手動で修正してください。"
+msgstr "\nノズルデータを同期するには「プリンターサーバーから更新」をクリックし、印刷前にノズル直径を手動で修正してください。"
 
 msgid "The server reports %d nozzles but the printer carries %d; the counts do "
 "not match."
@@ -17956,6 +17954,53 @@ msgstr "サーバー応答は、nozzle_diameter 配列を含む JSON オブジ�
 msgid "Multi nozzle diameter mode with support material is experimental: "
 "support layers are not merged into the adaptive layer bands yet."
 msgstr "サポート材料を使用したマルチノズル直径モードは実験的です。サポート層はまだ適応層バンドにマージされていません。"
+
+msgid "Quick Load"
+msgstr "クイックロード"
+
+msgid "Quick Change"
+msgstr "クイックチェンジ"
+
+msgid "Select a printer preset to always use when loading a file. When a "
+"preset is selected, Quick Change is forced on and the version/parameter "
+"substitution warnings are skipped while loading. Select None to disable."
+msgstr "ファイルをロードするときに常に使用するプリンターのプリセットを選択します。プリセットを選択すると、クイックチェンジが強制的にオンになり、ロード中にバージョン/パラメータ置換の警告がスキップされます。無効にするには "
+"[なし] を選択します。"
+
+msgid "If enabled, modified process settings are transferred to the newly "
+"selected preset automatically, while modified printer and filament settings "
+"are discarded. The unsaved changes dialog is not shown. This option is forced "
+"on while Quick Load is set to a printer preset."
+msgstr "有効にすると、変更されたプロセス設定は新しく選択したプリセットに自動的に転送され、変更されたプリンターとフィラメントの設定は破棄されます。未保存の変更ダイアログは表示されません。このオプションは、クイック "
+"ロードがプリンタ プリセットに設定されている場合に強制的にオンになります。"
+
+msgid "Only available with Quick Load. If enabled, opening a multi-color "
+"project automatically matches the model's original painted colors to the "
+"filament configuration imported by Quick Load, creating virtual mixed "
+"filaments for colors the configuration cannot reproduce directly (so no paint "
+"is lost). Up to four filaments are used as mixing ingredients; with more than "
+"four, every four-filament combination is evaluated and the best "
+"painted-area-weighted match is applied. Projects that already contain Color "
+"Mixing rows are left untouched."
+msgstr "クイックロードでのみ利用可能です。有効にすると、マルチカラー プロジェクトを開くと、モデルの元の塗装色が Quick Load "
+"によってインポートされたフィラメント構成に自動的に照合され、構成で直接再現できない色の仮想混合フィラメントが作成されます "
+"(したがって、ペイントが失われることはありません)。最大 4 つのフィラメントが混合成分として使用されます。 4 つ以上の場合、4 "
+"つのフィラメントのすべての組み合わせが評価され、ペイント領域に重み付けされた最適な一致が適用されます。すでにカラーミキシング行が含まれているプロジェクトはそのまま残されます。"
+
+msgid "Auto Mixing Match"
+msgstr "オートミキシングマッチ"
+
+msgid "Matching filaments"
+msgstr "適合するフィラメント"
+
+msgid "Calculating filament combinations..."
+msgstr "フィラメントの組み合わせを計算しています..."
+
+msgid "Evaluating filament combinations: %u/%u"
+msgstr "フィラメントの組み合わせの評価: %u/%u"
+
+msgid "Set size"
+msgstr "セットサイズ"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orcaベータ版を試したい場合は、クリックして"

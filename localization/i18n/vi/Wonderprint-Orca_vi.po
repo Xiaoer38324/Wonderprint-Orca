@@ -22126,7 +22126,7 @@ msgid "Preview renderer type"
 msgstr "Xem trước loại trình kết xuất"
 
 msgid "Select the renderer used for the sliced G-code preview.\n"
-msgstr "Chọn trình kết xuất được sử dụng để xem trước mã G được cắt lát."
+msgstr "Chọn trình kết xuất được sử dụng để xem trước mã G được cắt lát.\n"
 
 msgid "Select the renderer used for the sliced G-code preview.\nlibvgcode: "
 "original libvgcode renderer.\nNew pipe: new GPU pipeline, usually faster when "
@@ -22227,12 +22227,12 @@ msgstr "Cấu hình vòi phun không khớp với máy chủ; Việc in ấn b�
 "phun máy chủ:"
 
 msgid "\nCurrent configuration:"
-msgstr "Cấu hình hiện tại:"
+msgstr "\nCấu hình hiện tại:"
 
 msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
-msgstr "Nhấn \"Cập nhật từ máy chủ máy in\" để đồng bộ dữ liệu đầu phun, hoặc "
-"chỉnh sửa đường kính đầu phun thủ công trước khi in."
+msgstr "\nNhấn \"Cập nhật từ máy chủ máy in\" để đồng bộ dữ liệu đầu phun, "
+"hoặc chỉnh sửa đường kính đầu phun thủ công trước khi in."
 
 msgid "The server reports %d nozzles but the printer carries %d; the counts do "
 "not match."
@@ -22302,6 +22302,59 @@ msgid "Multi nozzle diameter mode with support material is experimental: "
 "support layers are not merged into the adaptive layer bands yet."
 msgstr "Chế độ đường kính nhiều vòi phun với vật liệu hỗ trợ đang mang tính "
 "thử nghiệm: các lớp hỗ trợ chưa được hợp nhất thành các dải lớp thích ứng."
+
+msgid "Quick Load"
+msgstr "Tải nhanh"
+
+msgid "Quick Change"
+msgstr "Thay đổi nhanh"
+
+msgid "Select a printer preset to always use when loading a file. When a "
+"preset is selected, Quick Change is forced on and the version/parameter "
+"substitution warnings are skipped while loading. Select None to disable."
+msgstr "Chọn cài đặt sẵn của máy in để luôn sử dụng khi tải tệp. Khi một giá "
+"trị đặt sẵn được chọn, Thay đổi nhanh sẽ buộc phải bật và các cảnh báo thay "
+"thế phiên bản/tham số sẽ bị bỏ qua trong khi tải. Chọn Không có để tắt."
+
+msgid "If enabled, modified process settings are transferred to the newly "
+"selected preset automatically, while modified printer and filament settings "
+"are discarded. The unsaved changes dialog is not shown. This option is forced "
+"on while Quick Load is set to a printer preset."
+msgstr "Nếu được bật, cài đặt quy trình đã sửa đổi sẽ tự động được chuyển sang "
+"cài đặt trước mới được chọn, trong khi cài đặt máy in và dây tóc đã sửa đổi "
+"sẽ bị loại bỏ. Hộp thoại thay đổi chưa lưu không được hiển thị. Tùy chọn này "
+"buộc phải bật trong khi Tải nhanh được đặt thành cài đặt trước của máy in."
+
+msgid "Only available with Quick Load. If enabled, opening a multi-color "
+"project automatically matches the model's original painted colors to the "
+"filament configuration imported by Quick Load, creating virtual mixed "
+"filaments for colors the configuration cannot reproduce directly (so no paint "
+"is lost). Up to four filaments are used as mixing ingredients; with more than "
+"four, every four-filament combination is evaluated and the best "
+"painted-area-weighted match is applied. Projects that already contain Color "
+"Mixing rows are left untouched."
+msgstr "Chỉ khả dụng với Tải nhanh. Nếu được bật, việc mở dự án nhiều màu sẽ "
+"tự động khớp các màu sơn ban đầu của mô hình với cấu hình dây tóc được Tải "
+"nhanh nhập, tạo các sợi hỗn hợp ảo cho các màu mà cấu hình không thể tái tạo "
+"trực tiếp (do đó không bị mất sơn). Có tới bốn sợi được sử dụng làm nguyên "
+"liệu trộn; với nhiều hơn bốn sợi, mọi sự kết hợp bốn dây tóc đều được đánh "
+"giá và áp dụng kết quả phù hợp nhất theo trọng số diện tích sơn. Các dự án đã "
+"chứa các hàng Trộn màu sẽ không bị ảnh hưởng."
+
+msgid "Auto Mixing Match"
+msgstr "Tự động trộn trận đấu"
+
+msgid "Matching filaments"
+msgstr "Sợi phù hợp"
+
+msgid "Calculating filament combinations..."
+msgstr "Tính toán tổ hợp dây tóc..."
+
+msgid "Evaluating filament combinations: %u/%u"
+msgstr "Đánh giá các tổ hợp sợi tóc: %u/%u"
+
+msgid "Set size"
+msgstr "Đặt kích thước"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Nếu bạn muốn dùng thử Wonderprint-Orca Beta, bạn có thể nhấp để"

@@ -12909,18 +12909,8 @@ msgid ""
 "reasonable default value above is strongly recommended to act as a fallback "
 "and for when tool changing.\n"
 "\n"
-msgstr ""
-"隨著列印速度的提高（因此噴嘴內的體積流速增加）以及加速度的增加，已觀察到有效"
-"的壓力補償（PA）值通常會下降。這意味著單一的 PA 值並不總是對所有特徵都能達到"
-"最佳效果，通常會使用一個折衷值，以減少在較低流速和加速度下的特徵出現過多凸"
-"起，同時避免在更快的特徵中出現間隙。\n"
-"\n"
-"此功能旨在通過建模的方式，讓擠出系統在不同體積流速和加速度下的反應狀態來解決"
-"這一限制。內部會產生一個擬合模型，可根據給定的體積流速和加速度推算出所需的壓"
-"力補償值，並根據目前的列印條件將該值傳送到列印設備。\n"
-"\n"
-"啟用後，上述的壓力補償值將被覆蓋。然而，建議設置一個合理的預設值，以作為備用"
-"或擠出機更換時的回推值。\n"
+msgstr "隨著列印速度的提高（因此噴嘴內的體積流速增加）以及加速度的增加，已觀察到有效的壓力補償（PA）值通常會下降。這意味著單一的 PA "
+"值並不總是對所有特徵都能達到最佳效果，通常會使用一個折衷值，以減少在較低流速和加速度下的特徵出現過多凸起，同時避免在更快的特徵中出現間隙。\n\n此功能旨在通過建模的方式，讓擠出系統在不同體積流速和加速度下的反應狀態來解決這一限制。內部會產生一個擬合模型，可根據給定的體積流速和加速度推算出所需的壓力補償值，並根據目前的列印條件將該值傳送到列印設備。\n\n啟用後，上述的壓力補償值將被覆蓋。然而，建議設置一個合理的預設值，以作為備用或擠出機更換時的回推值。\n\n"
 
 msgid "Adaptive pressure advance measurements (beta)"
 msgstr "自適應壓力補償測量功能（Beta）"
@@ -20901,7 +20891,7 @@ msgid "Preview renderer type"
 msgstr "預覽渲染器類型"
 
 msgid "Select the renderer used for the sliced G-code preview.\n"
-msgstr "選擇用於切片 G 程式碼預覽的渲染器。"
+msgstr "選擇用於切片 G 程式碼預覽的渲染器。\n"
 
 msgid "Select the renderer used for the sliced G-code preview.\nlibvgcode: "
 "original libvgcode renderer.\nNew pipe: new GPU pipeline, usually faster when "
@@ -20992,11 +20982,11 @@ msgid "Nozzle configuration does not match the server; printing was "
 msgstr "噴嘴配置與伺服器不符;印刷被阻擋了。\n\n伺服器噴嘴："
 
 msgid "\nCurrent configuration:"
-msgstr "目前配置："
+msgstr "\n目前配置："
 
 msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
-msgstr "點選「從印表機伺服器更新」以同步噴嘴資料，或在列印前手動校正噴嘴直徑。"
+msgstr "\n點選「從印表機伺服器更新」以同步噴嘴資料，或在列印前手動校正噴嘴直徑。"
 
 msgid "The server reports %d nozzles but the printer carries %d; the counts do "
 "not match."
@@ -21056,6 +21046,48 @@ msgstr "伺服器回應必須是包含噴嘴直徑陣列的 JSON 物件。"
 msgid "Multi nozzle diameter mode with support material is experimental: "
 "support layers are not merged into the adaptive layer bands yet."
 msgstr "使用支撐材料的多噴嘴直徑模式是實驗性的：支撐層尚未合併到自適應層帶中。"
+
+msgid "Quick Load"
+msgstr "快速載入"
+
+msgid "Quick Change"
+msgstr "快速更換"
+
+msgid "Select a printer preset to always use when loading a file. When a "
+"preset is selected, Quick Change is forced on and the version/parameter "
+"substitution warnings are skipped while loading. Select None to disable."
+msgstr "選擇載入檔案時始終使用的印表機預設。選擇預設後，將強制啟用快速更改，並在載入時跳過版本/參數替換警告。選擇“無”以停用。"
+
+msgid "If enabled, modified process settings are transferred to the newly "
+"selected preset automatically, while modified printer and filament settings "
+"are discarded. The unsaved changes dialog is not shown. This option is forced "
+"on while Quick Load is set to a printer preset."
+msgstr "如果啟用，修改後的製程設定將自動傳輸到新選擇的預設，而修改後的​​印表機和耗材設定將被丟棄。未儲存的變更對話方塊不會顯示。當「快速載入」設定為印表機預設時，會強制啟用此選項。"
+
+msgid "Only available with Quick Load. If enabled, opening a multi-color "
+"project automatically matches the model's original painted colors to the "
+"filament configuration imported by Quick Load, creating virtual mixed "
+"filaments for colors the configuration cannot reproduce directly (so no paint "
+"is lost). Up to four filaments are used as mixing ingredients; with more than "
+"four, every four-filament combination is evaluated and the best "
+"painted-area-weighted match is applied. Projects that already contain Color "
+"Mixing rows are left untouched."
+msgstr "僅適用於快速加載。如果啟用，開啟多色專案會自動將模型的原始繪製顏色與快速載入匯入的燈絲配置相匹配，為配置無法直接再現的顏色建立虛擬混合燈絲（因此不會遺失任何塗料）。最多使用四根細絲作為混合成分；如果超過四個，則會評估每個四根燈絲組合，並應用最佳的塗漆面積加權匹配。已包含顏色混合行的項目保持不變。"
+
+msgid "Auto Mixing Match"
+msgstr "自動混合匹配"
+
+msgid "Matching filaments"
+msgstr "搭配燈絲"
+
+msgid "Calculating filament combinations..."
+msgstr "計算燈絲組合..."
+
+msgid "Evaluating filament combinations: %u/%u"
+msgstr "評估耗材組合：%u/%u"
+
+msgid "Set size"
+msgstr "設定尺寸"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
@@ -21507,10 +21539,3 @@ msgstr "使用支撐材料的多噴嘴直徑模式是實驗性的：支撐層尚
 #, c-format, boost-format
 #~ msgid "The selected preset: %s is not found."
 #~ msgstr "找不到所選的預設：%s"
-
-
-msgid "Smart nozzle adaptation"
-msgstr "智慧口徑適配"
-
-msgid "When changing nozzle diameters, automatically load matching extruder parameters and update filament presets for each nozzle diameter."
-msgstr "修改噴嘴尺寸時，自動載入對應機型的擠出機參數，並依噴嘴口徑自動切換匹配的耗材設定檔。"

@@ -6486,7 +6486,7 @@ msgid ""
 "The following issues occurred during the process of uploading images. Do you "
 "want to ignore them?\n"
 "\n"
-msgstr "在上传图像的过程中出现以下问题。你想忽略它们吗？\n"
+msgstr "在上传图像的过程中出现以下问题。你想忽略它们吗？\n\n"
 
 msgid "info"
 msgstr "信息"
@@ -12795,16 +12795,12 @@ msgid ""
 "reasonable default value above is strongly recommended to act as a fallback "
 "and for when tool changing.\n"
 "\n"
-msgstr ""
-"With increasing print speeds (and hence increasing volumetric flow through "
-"the nozzle) and increasing accelerations, it has been observed that the "
-"effective PA value typically decreases.这意味着单个 PA 值并不总是对所有特征都"
-"是 100% 最佳的，并且通常使用折衷值，该折衷值不会在具有较低流速和加速度的特征"
-"上造成过多的凸出，同时也不会在较快的特征上造成间隙。 此功能旨在通过根据打印时"
-"的体积流速和加速度对打印机挤出系统的响应进行建模来解决此限制。在内部，它生成"
-"一个拟合模型，可以推断出任何给定体积流速和加速度所需的压力提前，然后根据当前"
-"的打印条件将其发送到打印机。 启用后，上面的压力提前值将被覆盖。然而，强烈建议"
-"使用上述合理的默认值作为后备以及更换工具时的选择。\n"
+msgstr "With increasing print speeds (and hence increasing volumetric flow "
+"through the nozzle) and increasing accelerations, it has been observed that "
+"the effective PA value typically decreases.这意味着单个 PA 值并不总是对所有特征都是 100% "
+"最佳的，并且通常使用折衷值，该折衷值不会在具有较低流速和加速度的特征上造成过多的凸出，同时也不会在较快的特征上造成间隙。 "
+"此功能旨在通过根据打印时的体积流速和加速度对打印机挤出系统的响应进行建模来解决此限制。在内部，它生成一个拟合模型，可以推断出任何给定体积流速和加速度所需的压力提前，然后根据当前的打印条件将其发送到打印机。 "
+"启用后，上面的压力提前值将被覆盖。然而，强烈建议使用上述合理的默认值作为后备以及更换工具时的选择。\n\n"
 
 msgid "Adaptive pressure advance measurements (beta)"
 msgstr "自适应压力提前参数（试验）"
@@ -20762,7 +20758,7 @@ msgid "Preview renderer type"
 msgstr "预览渲染器类型"
 
 msgid "Select the renderer used for the sliced G-code preview.\n"
-msgstr "选择用于切片 G 代码预览的渲染器。"
+msgstr "选择用于切片 G 代码预览的渲染器。\n"
 
 msgid "Select the renderer used for the sliced G-code preview.\nlibvgcode: "
 "original libvgcode renderer.\nNew pipe: new GPU pipeline, usually faster when "
@@ -20852,29 +20848,11 @@ msgid "Nozzle configuration does not match the server; printing was "
 msgstr "喷嘴配置与服务器不匹配;印刷被阻断了。\n\n服务器喷嘴："
 
 msgid "\nCurrent configuration:"
-msgstr "当前配置："
+msgstr "\n当前配置："
 
 msgid "\n\nClick \"Update from printer server\" to synchronize the nozzle "
 "data, or correct the nozzle diameters manually before printing."
-msgstr "单击“从打印机服务器更新”以同步喷嘴数据，或在打印前手动校正喷嘴直径。"
-
-msgid "Set size"
-msgstr "设置尺寸"
-
-msgid "AMS (enable per-filament nozzle size selection)"
-msgstr "AMS（开启物理耗材独立选择喷嘴尺寸）"
-
-msgid "Physical filament to nozzle size mapping"
-msgstr "物理耗材-喷嘴尺寸映射表"
-
-msgid "Nozzle size"
-msgstr "喷嘴尺寸"
-
-msgid "AMS selected"
-msgstr "AMS 指定"
-
-msgid "Extruder 1 (default)"
-msgstr "1号挤出机（默认）"
+msgstr "\n单击“从打印机服务器更新”以同步喷嘴数据，或在打印前手动校正喷嘴直径。"
 
 msgid "The server reports %d nozzles but the printer carries %d; the counts do "
 "not match."
@@ -20934,6 +20912,48 @@ msgstr "服务器响应必须是包含喷嘴直径数组的 JSON 对象。"
 msgid "Multi nozzle diameter mode with support material is experimental: "
 "support layers are not merged into the adaptive layer bands yet."
 msgstr "使用支撑材料的多喷嘴直径模式是实验性的：支撑层尚未合并到自适应层带中。"
+
+msgid "Quick Load"
+msgstr "快速加载"
+
+msgid "Quick Change"
+msgstr "快速更换"
+
+msgid "Select a printer preset to always use when loading a file. When a "
+"preset is selected, Quick Change is forced on and the version/parameter "
+"substitution warnings are skipped while loading. Select None to disable."
+msgstr "选择加载文件时始终使用的打印机预设。选择预设后，将强制启用快速更改，并在加载时跳过版本/参数替换警告。选择“无”以禁用。"
+
+msgid "If enabled, modified process settings are transferred to the newly "
+"selected preset automatically, while modified printer and filament settings "
+"are discarded. The unsaved changes dialog is not shown. This option is forced "
+"on while Quick Load is set to a printer preset."
+msgstr "如果启用，修改后的工艺设置将自动传输到新选择的预设，而修改后的打印机和耗材设置将被丢弃。未保存的更改对话框不会显示。当“快速加载”设置为打印机预设时，会强制启用此选项。"
+
+msgid "Only available with Quick Load. If enabled, opening a multi-color "
+"project automatically matches the model's original painted colors to the "
+"filament configuration imported by Quick Load, creating virtual mixed "
+"filaments for colors the configuration cannot reproduce directly (so no paint "
+"is lost). Up to four filaments are used as mixing ingredients; with more than "
+"four, every four-filament combination is evaluated and the best "
+"painted-area-weighted match is applied. Projects that already contain Color "
+"Mixing rows are left untouched."
+msgstr "仅适用于快速加载。如果启用，打开多色项目会自动将模型的原始绘制颜色与快速加载导入的耗材配置相匹配，为配置无法直接再现的颜色创建虚拟混色耗材（因此不会丢失任何涂色）。最多使用四个耗材作为混合成分；如果超过四个，则会评估每个耗材组合，并应用最佳的涂漆面积加权匹配。已包含颜色混合的项目保持不变。"
+
+msgid "Auto Mixing Match"
+msgstr "自动混合匹配"
+
+msgid "Matching filaments"
+msgstr "配套耗材"
+
+msgid "Calculating filament combinations..."
+msgstr "计算最佳耗材组合..."
+
+msgid "Evaluating filament combinations: %u/%u"
+msgstr "评估耗材组合：%u/%u"
+
+msgid "Set size"
+msgstr "设定尺寸"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想尝试Wonderprint-Orca Beta，您可以点击"
@@ -21376,9 +21396,3 @@ msgstr "使用支撑材料的多喷嘴直径模式是实验性的：支撑层尚
 #, c-format, boost-format
 #~ msgid "The selected preset: %s is not found."
 #~ msgstr "未找到所选预设：%s。"
-
-msgid "Smart nozzle adaptation"
-msgstr "智能口径适配"
-
-msgid "When changing nozzle diameters, automatically load matching extruder parameters and update filament presets for each nozzle diameter."
-msgstr "修改喷嘴尺寸时，自动加载对应机型的挤出机参数，并按喷嘴口径自动切换匹配的耗材配置。"
