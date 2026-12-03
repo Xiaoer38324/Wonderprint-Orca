@@ -122,12 +122,16 @@ public:
 			return e_length;
 		}
 		bool force_travel = false;
+        bool is_bed_contact = false;
 
-        // Multi-nozzle diameter blocked wipe tower (Type 2)
-        bool  has_separate_blocks = false; // Blocked-tower mode marker
-        float unload_print_z      = -1.f;  // Unload Z in old nozzle's block (<0 means same as print_z)
-        float exit_print_z        = -1.f;  // Actual exit Z at end of this TCR (after merged block/wall finish)
-        Vec2f wipe_start_pos      = Vec2f::Zero(); // Wipe start position in new nozzle's block (tower-local)
+        // Retraction state in which the wipe tower left the nozzle at the end of this TCR.
+        //   > 0 : the tower already retracted the filament by this amount (arc-length mm).
+        //   = 0 : the tower ended with an extrusion / wipe move, the nozzle is unretracted.
+        //   < 0 : unknown (unload-only / final purge); the outer G-code keeps its state.
+        // The outer GCode has to mirror this value into Extruder::m_retracted, otherwise it
+        // either retracts a second time or skips the retraction after the tower.
+        float end_retracted = -1.f;
+        float end_restart_extra = 0.f;
 	};
 
     struct box_coordinates

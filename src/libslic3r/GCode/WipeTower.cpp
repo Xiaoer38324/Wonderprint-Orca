@@ -977,7 +977,9 @@ public:
 		m_gcode += "G1";
 		if (e != 0.f)
 			m_gcode += set_format_E(e);
-		if (f != 0.f && f != m_current_feedrate)
+		// Always emit F with an extruder-only move; appended toolchange/raw G-code may have
+		// changed the modal feedrate behind the writer's back.
+		if (f > 0.f)
 			m_gcode += set_format_F(f);
 		m_gcode += "\n";
 		return *this;

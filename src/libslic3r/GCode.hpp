@@ -142,6 +142,7 @@ public:
     bool has_pending_local_z_tool_change() const;
     std::string local_z_tool_change(GCode &gcodegen, int extruder_id, double tower_z);
     bool is_empty_wipe_tower_gcode(GCode &gcodegen, int extruder_id, bool finish_layer);
+    bool current_layer_empty() const;
     std::string finalize(GCode &gcodegen);
     std::vector<float> used_filament_length() const;
 

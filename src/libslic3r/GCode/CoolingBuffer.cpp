@@ -899,6 +899,17 @@ std::string CoolingBuffer::apply_layer_cooldown(
             // Find the start of a comment, or roll to the end of line.
             const char *end = line_start;
             for (; end < line_end && *end != ';'; ++ end);
+            // Extruder-only moves (retract / unretract) must keep their explicit F word. If the
+            // modal feedrate is later changed by a travel, a bare "G1 E-1" would otherwise run
+            // at that travel speed. Do not strip F from such lines even when it looks redundant.
+            bool has_e = false, has_xyz = false;
+            for (const char *p = line_start + 2; p < end; ++p) {
+                if (*p == 'E' || *p == 'e')
+                    has_e = true;
+                else if (*p == 'X' || *p == 'Y' || *p == 'Z')
+                    has_xyz = true;
+            }
+            const bool e_only = has_e && !has_xyz;
             // Find the 'F' word.
             const char *fpos            = strstr(line_start + 2, " F") + 2;
             int         new_feedrate    = current_feedrate;
@@ -913,7 +924,10 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 if ((line->type & (CoolingLine::TYPE_ADJUSTABLE | CoolingLine::TYPE_EXTERNAL_PERIMETER | CoolingLine::TYPE_WIPE)) || line->length == 0.)
                     // Feedrate does not change and this line does not move the print head. Skip the complete G-code line including the G-code comment.
                     end = line_end;
-                else
+                else if (e_only) {
+                    // Keep the feedrate on retract/unretract moves.
+                    new_gcode.append(line_start, end - line_start);
+                } else
                     // Remove the feedrate from the G0/G1 line. The G-code line may become empty!
                     remove = true;
             } else if (line->slowdown) {

@@ -3316,8 +3316,29 @@ const WipeTowerData &Print::wipe_tower_data(size_t filaments_cnt) const
     }
     if (max_height < EPSILON) return m_wipe_tower_data;
 
-    double layer_height                  = 0.08f; // hard code layer height
+    double layer_height = 0.08f; // hard code layer height
     layer_height        = m_objects.front()->config().layer_height.value;
+    if (this->uses_multiple_nozzle_diameters()) {
+        std::vector<unsigned int> filaments;
+        for (const PrintRegion *region : m_print_regions)
+            region->collect_object_printing_extruders(*this, filaments);
+        sort_remove_duplicates(filaments);
+        double min_nozzle = 0.;
+        for (unsigned int fid : filaments) {
+            const double d = nozzle_diameter_for_filament(m_config, fid + 1);
+            if (d > EPSILON)
+                min_nozzle = (min_nozzle <= EPSILON) ? d : std::min(min_nozzle, d);
+        }
+        if (min_nozzle > EPSILON) {
+            const double ref_nozzle = layer_grid_nozzle_diameter(m_full_print_config);
+            const double eff_ref    = ref_nozzle > EPSILON ? ref_nozzle : min_nozzle;
+            const double base_lh    = (!m_objects.empty() && m_objects.front()->slicing_parameters().valid)
+                ? m_objects.front()->slicing_parameters().layer_height
+                : layer_height;
+            if (base_lh > EPSILON)
+                layer_height = double(adaptive_layer_band_size(min_nozzle, eff_ref, base_lh)) * base_lh;
+        }
+    }
 
     auto   timelapse_type  = config().option<ConfigOptionEnum<TimelapseType>>("timelapse_type");
     bool   need_wipe_tower = (timelapse_type ? (timelapse_type->value == TimelapseType::tlSmooth) : false) | (m_config.wipe_tower_wall_type.value == WipeTowerWallType::wtwRib);
@@ -3392,6 +3413,16 @@ bool Print::enable_timelapse_print() const
     return m_config.timelapse_type.value == TimelapseType::tlSmooth;
 }
 
+static void seed_emitted_tower_foundation(WipeTowerData &data, bool sparse_layers_skipped)
+{
+    if (data.tool_changes.empty() || data.tool_changes.front().empty())
+        return;
+    const auto &front = data.tool_changes.front();
+    if (sparse_layers_skipped && front.size() == 1 && front.front().initial_tool == front.front().new_tool)
+        return;
+    data.tool_ordering.seed_first_tower_layer((unsigned int) front.front().new_tool);
+}
+
 void Print::_make_wipe_tower()
 {
     m_wipe_tower_data.clear();
@@ -3408,39 +3439,38 @@ void Print::_make_wipe_tower()
         // Don't generate any wipe tower.
         return;
 
-    // Check whether there are any layers in m_tool_ordering, which are marked with has_wipe_tower,
-    // they print neither object, nor support. These layers are above the raft and below the object, and they
-    // shall be added to the support layers to be printed.
-    // see https://github.com/prusa3d/PrusaSlicer/issues/607
-    {
-        size_t idx_begin = size_t(-1);
-        size_t idx_end   = m_wipe_tower_data.tool_ordering.layer_tools().size();
-        // Find the first wipe tower layer, which does not have a counterpart in an object or a support layer.
-        for (size_t i = 0; i < idx_end; ++ i) {
-            const LayerTools &lt = m_wipe_tower_data.tool_ordering.layer_tools()[i];
-            if (lt.has_wipe_tower && ! lt.has_object && ! lt.has_support) {
-                idx_begin = i;
-                break;
-            }
+    const LayerTools *first_tower_lt = nullptr;
+    for (const LayerTools &lt : m_wipe_tower_data.tool_ordering.layer_tools()) {
+        if (lt.has_wipe_tower) {
+            first_tower_lt = &lt;
+            break;
         }
-        if (idx_begin != size_t(-1)) {
-            // Find the position in m_objects.first()->support_layers to insert these new support layers.
-            double wipe_tower_new_layer_print_z_first = m_wipe_tower_data.tool_ordering.layer_tools()[idx_begin].print_z;
-            auto it_layer = m_objects.front()->support_layers().begin();
-            auto it_end   = m_objects.front()->support_layers().end();
-            for (; it_layer != it_end && (*it_layer)->print_z - EPSILON < wipe_tower_new_layer_print_z_first; ++ it_layer);
-            // Find the stopper of the sequence of wipe tower layers, which do not have a counterpart in an object or a support layer.
-            for (size_t i = idx_begin; i < idx_end; ++ i) {
-                LayerTools &lt = const_cast<LayerTools&>(m_wipe_tower_data.tool_ordering.layer_tools()[i]);
-                if (! (lt.has_wipe_tower && ! lt.has_object && ! lt.has_support))
-                    break;
+    }
+    const bool foundation_required =
+        first_tower_lt != nullptr && (first_tower_lt->has_object || first_tower_lt->has_support);
+
+    // Check whether there are any layers in m_tool_ordering, which are marked with has_wipe_tower,
+    // they print neither object, nor support. Each such layer needs a virtual support layer
+    // counterpart in m_objects.front() so that GCode::collect_layers_to_print picks it up.
+    {
+        auto &support_layers = m_objects.front()->support_layers();
+        auto  it_layer       = support_layers.begin();
+        const size_t idx_end = m_wipe_tower_data.tool_ordering.layer_tools().size();
+        for (size_t i = 0; i < idx_end; ++i) {
+            LayerTools &lt = const_cast<LayerTools&>(m_wipe_tower_data.tool_ordering.layer_tools()[i]);
+            if (!(lt.has_wipe_tower && !lt.has_object && !lt.has_support))
+                continue;
+            while (it_layer != support_layers.end() && (*it_layer)->print_z + EPSILON < lt.print_z)
+                ++it_layer;
+            if (it_layer != support_layers.end() && std::abs((*it_layer)->print_z - lt.print_z) < EPSILON) {
                 lt.has_support = true;
-                // Insert the new support layer.
-                double height    = lt.print_z - (i == 0 ? 0. : m_wipe_tower_data.tool_ordering.layer_tools()[i-1].print_z);
-                //FIXME the support layer ID is set to -1, as Vojtech hopes it is not being used anyway.
-                it_layer = m_objects.front()->insert_support_layer(it_layer, -1, 0, height, lt.print_z, lt.print_z - 0.5 * height);
-                ++ it_layer;
+                ++it_layer;
+                continue;
             }
+            lt.has_support = true;
+            double height  = lt.print_z - (i == 0 ? 0. : m_wipe_tower_data.tool_ordering.layer_tools()[i - 1].print_z);
+            it_layer = m_objects.front()->insert_support_layer(it_layer, -1, 0, height, lt.print_z, lt.print_z - 0.5 * height);
+            ++it_layer;
         }
     }
     this->throw_if_canceled();
@@ -3631,16 +3661,27 @@ void Print::_make_wipe_tower()
             wipe_tower.set_tower_nozzle_diameter(tower_nozzle_diameter);
         }
 
-        // Multi-diameter blocked tower (Type 2): enable independent per-diameter blocks when G > 1.
-        if (multi_nozzle_diameter_mode_enabled(m_full_print_config) &&
-            m_wipe_tower_data.tool_ordering.tower_diameter_groups().size() > 1) {
-            std::map<unsigned int, int> fid_to_group;
-            for (unsigned int fid : m_wipe_tower_data.tool_ordering.all_extruders()) {
-                const int g = m_wipe_tower_data.tool_ordering.filament_to_diameter_group(fid);
-                if (g >= 0)
-                    fid_to_group[fid] = g;
-            }
-            wipe_tower.set_diameter_groups(m_wipe_tower_data.tool_ordering.tower_diameter_groups(), fid_to_group);
+        // BambuStudio-style block tower (Type 2): model-Z anchored, downward-merged slabs & uniform outer wall.
+        {
+            wipe_tower.set_use_bambu_blocks(true);
+            wipe_tower.set_multi_diameter_print(this->uses_multiple_nozzle_diameters());
+            wipe_tower.set_foundation_required(foundation_required);
+            wipe_tower.set_tower_grid_reference_nozzle(float(layer_grid_nozzle_diameter(m_full_print_config)));
+            const double grid_lh = (!m_objects.empty() && m_objects.front()->slicing_parameters().valid)
+                ? m_objects.front()->slicing_parameters().layer_height
+                : m_objects.front()->config().layer_height.value;
+            wipe_tower.set_tower_grid_layer_height(float(grid_lh));
+            const float fl_flow = (m_default_region_config.first_layer_flow_ratio.value > 0.f)
+                ? float(m_default_region_config.first_layer_flow_ratio.value)
+                : 1.f;
+            wipe_tower.set_first_layer_flow_ratio(fl_flow);
+            std::vector<int> categories;
+            categories.reserve(number_of_extruders);
+            for (size_t i = 0; i < number_of_extruders; ++i)
+                categories.push_back(m_config.filament_adhesiveness_category.values.empty()
+                    ? 0
+                    : m_config.filament_adhesiveness_category.get_at(i));
+            wipe_tower.set_filament_categories(categories);
         }
 
         m_wipe_tower_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
@@ -3741,16 +3782,8 @@ void Print::_make_wipe_tower()
                 // tool_ordering.front(): empty grid layers swallowed by the first band are dropped.
                 const bool first_layer = first_tower_layer;
                 first_tower_layer = false;
-                if (wipe_tower.use_diameter_blocks()) {
-                    wipe_tower.begin_layer_plan(float(layer_tools.print_z),
-                                                tower_print_z(layer_tools),
-                                                tower_layer_h(layer_tools),
-                                                layer_tools.wipe_tower_block_plans,
-                                                layer_tools.wipe_tower_wall_plan);
-                } else {
-                    wipe_tower.plan_toolchange(tower_print_z(layer_tools), tower_layer_h(layer_tools), current_extruder_id,
-                                               current_extruder_id, false);
-                }
+                wipe_tower.plan_toolchange(tower_print_z(layer_tools), tower_layer_h(layer_tools), current_extruder_id,
+                                           current_extruder_id, 0.f);
 
                 // Orca: plan Local-Z pass toolchanges before the nominal layer
                 // toolchanges; GCode emits them in this exact order.
@@ -3807,6 +3840,19 @@ void Print::_make_wipe_tower()
         m_wipe_tower_data.tool_changes.reserve(m_wipe_tower_data.tool_ordering.layer_tools().size());
         m_wipe_tower_data.local_z_tool_changes.reserve(m_wipe_tower_data.tool_ordering.layer_tools().size());
         wipe_tower.generate(m_wipe_tower_data.tool_changes, m_wipe_tower_data.local_z_tool_changes);
+        if (wipe_tower.use_bambu_blocks()) {
+            const bool sparse_layers_skipped = m_config.wipe_tower_no_sparse_layers.value && !this->uses_multiple_nozzle_diameters();
+            seed_emitted_tower_foundation(m_wipe_tower_data, sparse_layers_skipped);
+            const bool all_empty =
+                std::all_of(m_wipe_tower_data.tool_changes.begin(), m_wipe_tower_data.tool_changes.end(),
+                            [](const std::vector<WipeTower::ToolChangeResult> &layer) { return layer.empty(); }) &&
+                std::all_of(m_wipe_tower_data.local_z_tool_changes.begin(), m_wipe_tower_data.local_z_tool_changes.end(),
+                            [](const std::vector<WipeTower::ToolChangeResult> &layer) { return layer.empty(); });
+            if (all_empty) {
+                m_wipe_tower_data.tool_changes.clear();
+                m_wipe_tower_data.local_z_tool_changes.clear();
+            }
+        }
         m_wipe_tower_data.depth             = wipe_tower.get_depth();
         m_wipe_tower_data.z_and_depth_pairs = wipe_tower.get_z_and_depth_pairs();
         m_wipe_tower_data.brim_width        = wipe_tower.get_brim_width();
@@ -3814,28 +3860,32 @@ void Print::_make_wipe_tower()
         m_wipe_tower_data.bbx               = wipe_tower.get_bbx();
         m_wipe_tower_data.rib_offset        = wipe_tower.get_rib_offset();
 
-        // Unload the current filament over the purge tower.
-        if (wipe_tower.use_diameter_blocks()) {
-            m_wipe_tower_data.final_purge = Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int) (-1)));
-        } else {
-            const float last_tower_z = tower_print_z(m_wipe_tower_data.tool_ordering.back());
-            const float last_tower_h = tower_layer_h(m_wipe_tower_data.tool_ordering.back());
+        // Unload the current filament over the purge tower (SEMM / MMU only).
+        {
+            const LayerTools *last_wt_lt = nullptr;
+            for (auto it = m_wipe_tower_data.tool_ordering.layer_tools().rbegin();
+                 it != m_wipe_tower_data.tool_ordering.layer_tools().rend(); ++it) {
+                if (it->has_wipe_tower) {
+                    last_wt_lt = &(*it);
+                    break;
+                }
+            }
+            const float fallback_h   = (!m_objects.empty() && m_objects.front()->slicing_parameters().valid)
+                ? float(m_objects.front()->slicing_parameters().layer_height)
+                : float(m_objects.front()->config().layer_height.value);
+            const float last_tower_z = (wipe_tower.get_wipe_tower_height() > EPSILON)
+                ? wipe_tower.get_wipe_tower_height()
+                : (last_wt_lt ? tower_print_z(*last_wt_lt) : tower_print_z(m_wipe_tower_data.tool_ordering.back()));
+            const float last_tower_h = (last_wt_lt && last_wt_lt->wipe_tower_layer_height > EPSILON)
+                ? float(last_wt_lt->wipe_tower_layer_height)
+                : std::max(0.05f, fallback_h);
             if (m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions > 0) {
-                // The wipe tower goes up to the last layer of the print.
                 if (wipe_tower.layer_finished()) {
-                    // The wipe tower is printed to the top of the print and it has no space left for the final extruder purge.
-                    // Lift Z to the next layer.
-                    wipe_tower.set_layer(float(last_tower_z + last_tower_h), float(last_tower_h), 0, false,
-                                         true);
-                } else {
-                    // There is yet enough space at this layer of the wipe tower for the final purge.
+                    wipe_tower.set_layer(float(last_tower_z + last_tower_h), float(last_tower_h), 0, false, true);
                 }
             } else {
-               // The wipe tower ends before the last print layer: above the last tool change there are only layers of a
-        // single filament, so no wipe tower is printed there. Perform the final purge on top of the tower instead
-        // of at the last print layer - the tower does not exist there, so the purge would be printed in mid air.
-        assert(m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions == 0);
-        wipe_tower.set_layer(float(last_tower_z + last_tower_h), float(last_tower_h), 0, false, true);
+                assert(m_wipe_tower_data.tool_ordering.back().wipe_tower_partitions == 0);
+                wipe_tower.set_layer(float(last_tower_z + last_tower_h), float(last_tower_h), 0, false, true);
             }
             m_wipe_tower_data.final_purge = Slic3r::make_unique<WipeTower::ToolChangeResult>(wipe_tower.tool_change((unsigned int) (-1)));
         }
