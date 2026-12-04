@@ -172,6 +172,13 @@ public:
     const ColorRange& get_color_range(EViewType type) const;
     void set_color_range_palette(EViewType type, const Palette& palette);
 
+    // ORCA: Command Rate view support
+    float get_command_rate_window() const { return m_command_rate_window; }
+    void set_command_rate_window(float window);
+    float get_command_rate_max() const { return m_command_rate_max; }
+    void set_command_rate_max(float max_rate);
+    bool is_command_rate_clipped() const { return m_command_rate_clipped; }
+
     float get_travels_radius() const { return m_travels_radius; }
     void set_travels_radius(float radius);
     float get_wipes_radius() const { return m_wipes_radius; }
@@ -200,6 +207,14 @@ public:
     float get_tool_marker_alpha() const { return m_tool_marker.get_alpha(); }
     void set_tool_marker_alpha(float alpha) { m_tool_marker.set_alpha(alpha); }
 #endif // VGCODE_ENABLE_COG_AND_TOOL_MARKERS
+
+    // ORCA: Command Rate view support
+    // Recompute the per-vertex cmd_rate values for the current window.
+    void update_command_rates();
+    // Recompute the [min, max] range actually used to distribute the colors.
+    void update_command_rate_range();
+    // Discrete color lookup used by the Command Rate view.
+    Color get_command_rate_color(float cmd_rate) const;
 
 private:
     //
@@ -299,6 +314,11 @@ private:
     ColorRange m_pressure_advance_range;
     ColorRange m_volumetric_rate_range;
     ColorRange m_actual_volumetric_rate_range;
+    // ORCA: Command Rate view support
+    ColorRange m_command_rate_range;
+    float m_command_rate_window{ 0.5f };
+    float m_command_rate_max{ 250.0f };
+    bool m_command_rate_clipped{ false };
     std::array<ColorRange, COLOR_RANGE_TYPES_COUNT> m_layer_time_range{
         ColorRange(EColorRangeType::Linear), ColorRange(EColorRangeType::Logarithmic)
     };

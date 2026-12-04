@@ -2,12 +2,14 @@ get_filename_component(_TEST_NAME ${CMAKE_CURRENT_LIST_DIR} NAME)
 
 add_executable(${_TEST_NAME}_tests
     ${_TEST_NAME}_tests.cpp
+    test_main.cpp
     test_3mf.cpp
     test_aabbindirect.cpp
     test_appconfig.cpp
     test_bambu_networking.cpp
     test_clipper_offset.cpp
     test_clipper_utils.cpp
+    test_command_rate.cpp
     test_config.cpp
     test_elephant_foot_compensation.cpp
     test_filament_remap_plan.cpp

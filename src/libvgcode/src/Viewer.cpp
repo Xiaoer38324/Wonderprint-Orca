@@ -167,6 +167,31 @@ void Viewer::set_color_range_palette(EViewType type, const Palette& palette)
     m_impl->set_color_range_palette(type, palette);
 }
 
+float Viewer::get_command_rate_window() const
+{
+    return m_impl->get_command_rate_window();
+}
+
+void Viewer::set_command_rate_window(float window)
+{
+    m_impl->set_command_rate_window(window);
+}
+
+float Viewer::get_command_rate_max() const
+{
+    return m_impl->get_command_rate_max();
+}
+
+void Viewer::set_command_rate_max(float max_rate)
+{
+    m_impl->set_command_rate_max(max_rate);
+}
+
+bool Viewer::is_command_rate_clipped() const
+{
+    return m_impl->is_command_rate_clipped();
+}
+
 float Viewer::get_travels_radius() const
 {
     return m_impl->get_travels_radius();

@@ -33,6 +33,7 @@ struct ViewMapping
 {
     SnapmakerPathViewType pipeline{ SnapmakerPathViewType::FeatureType };
     bool gradient{ false };
+    bool supported{ true };
     libvgcode::EViewType rangeType{ libvgcode::EViewType::Height };
 };
 
@@ -106,6 +107,12 @@ ViewMapping MapViewType(libvgcode::EViewType type)
         break;
     case libvgcode::EViewType::Tool:
         ret.pipeline = SnapmakerPathViewType::Tool;
+        break;
+    // ORCA: Command Rate is rendered by libvgcode only (it needs discrete color
+    // bands and per-vertex rates computed from the sliding window). Force the
+    // libvgcode renderer for this view instead of showing wrong colors.
+    case libvgcode::EViewType::CommandRate:
+        ret.supported = false;
         break;
     default:
         ret.pipeline = SnapmakerPathViewType::FeatureType;
@@ -231,6 +238,8 @@ bool SnapmakerPathView::SyncFromViewer(libvgcode::Viewer& viewer)
     }
 
     const ViewMapping mapping = MapViewType(viewer.get_view_type());
+    if (!mapping.supported)
+        return false;
     _settings.viewType = mapping.pipeline;
     _stack.SetViewType(mapping.pipeline);
 

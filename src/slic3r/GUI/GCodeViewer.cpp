@@ -36,6 +36,7 @@
 #include <GL/glew.h>
 #include <boost/log/trivial.hpp>
 #include <boost/algorithm/string/split.hpp>
+#include <boost/lexical_cast.hpp>
 #include <boost/nowide/cstdio.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <wx/progdlg.h>
@@ -71,6 +72,30 @@ static bool snapmaker_pipeline_requested()
     }
 
     return true;
+}
+
+// ORCA: Command Rate view support.
+// Minimum values enforced by the preferences UI, also used when sanitizing the
+// values read from the configuration file.
+static constexpr float COMMAND_RATE_WINDOW_MIN = 0.05f;
+static constexpr float COMMAND_RATE_MAX_MIN    = 1.0f;
+
+static float get_float_app_config(const std::string& key, float default_value)
+{
+    AppConfig* config = get_app_config();
+    if (config == nullptr)
+        return default_value;
+
+    const std::string value = config->get(key);
+    if (value.empty())
+        return default_value;
+
+    try {
+        return boost::lexical_cast<float>(value);
+    }
+    catch (const boost::bad_lexical_cast&) {
+        return default_value;
+    }
 }
 
 //BBS translation of EViewType
@@ -119,6 +144,9 @@ else if (view_type == libvgcode::EViewType::LayerTimeLogarithmic)
 // ORCA: Add Pressure Advance visualization support
     else if (view_type == libvgcode::EViewType::PressureAdvance)
         return _u8L("Pressure Advance");
+// ORCA: Add Command Rate visualization support
+    else if (view_type == libvgcode::EViewType::CommandRate)
+        return _u8L("Command Rate");
     return "";
 }
 
@@ -640,6 +668,11 @@ void GCodeViewer::SequentialView::Marker::render_position_window(const libvgcode
                     sprintf(buf + strlen(buf), " %s%.1f", _u8L("Actual Speed: ").c_str(), vertex.actual_feedrate);
                     break;
                 }
+// ORCA: Add Command Rate visualization support
+                case libvgcode::EViewType::CommandRate: {
+                    sprintf(buf + strlen(buf), " %s%.1f cmds/s", _u8L("Command Rate: ").c_str(), vertex.cmd_rate);
+                    break;
+                }
 // ORCA: Add Pressure Advance visualization support
                 case libvgcode::EViewType::PressureAdvance: {
                     sprintf(buf + strlen(buf), " %s%.4f", _u8L("PA: ").c_str(), vertex.pressure_advance);
@@ -1080,6 +1113,8 @@ void GCodeViewer::update_by_mode(ConfigOptionMode mode)
     view_type_items.push_back(libvgcode::EViewType::ColorPrint);
     view_type_items.push_back(libvgcode::EViewType::Speed);
     view_type_items.push_back(libvgcode::EViewType::ActualSpeed);
+// ORCA: Add Command Rate visualization support
+    view_type_items.push_back(libvgcode::EViewType::CommandRate);
     view_type_items.push_back(libvgcode::EViewType::Height);
     view_type_items.push_back(libvgcode::EViewType::Width);
     view_type_items.push_back(libvgcode::EViewType::VolumetricFlowRate);
@@ -1110,6 +1145,35 @@ void GCodeViewer::update_by_mode(ConfigOptionMode mode)
     //}
     //BBS: seam is not real move and extrusion, put at last line
     options_items.push_back(EMoveType::Seam);
+}
+
+// ORCA: Command Rate view support.
+// Read the effective settings from the application configuration and push them
+// to the libvgcode viewer. When the window changes the viewer recomputes the
+// per-vertex command rates; when the maximum changes only the color mapping and
+// the legend range are refreshed.
+void GCodeViewer::apply_command_rate_settings()
+{
+    const float window   = std::max(get_float_app_config("gcode_cmd_rate_window", 0.5f), COMMAND_RATE_WINDOW_MIN);
+    const float max_rate = std::max(get_float_app_config("gcode_cmd_rate_max", 250.0f), COMMAND_RATE_MAX_MIN);
+    m_viewer.set_command_rate_window(window);
+    m_viewer.set_command_rate_max(max_rate);
+}
+
+// ORCA: Command Rate view support.
+// Called when the user changes one of the Command Rate preferences. The rates
+// are recomputed in memory from the already processed moves, no re-slicing is
+// needed, and the viewer vertex color buffer is marked for refresh.
+void GCodeViewer::on_command_rate_settings_changed()
+{
+    apply_command_rate_settings();
+
+    if (m_gcode_result != nullptr && !m_gcode_result->moves.empty()) {
+        // Keep the source data in sync with the values used for rendering.
+        const_cast<GCodeProcessorResult*>(m_gcode_result)->compute_command_rates(m_viewer.get_command_rate_window());
+    }
+
+    invalidate_legend();
 }
 
 std::vector<int> GCodeViewer::get_plater_extruder()
@@ -1280,6 +1344,10 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     // send data to the viewer
     m_viewer.reset_default_extrusion_roles_colors();
     m_viewer.load(std::move(data));
+
+    // ORCA: apply the current Command Rate preferences to the freshly loaded data.
+    // libvgcode recomputes the per-vertex rates with the configured window.
+    apply_command_rate_settings();
 
     // Snapmaker GPU path pipeline: build the de-geometrized layer tables from
     // the same gcode result. This is CPU-only work (no GL allocation), the
@@ -3279,6 +3347,33 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         }
     };
 
+    // ORCA: Command Rate view support.
+    // Distribute the palette over the effective [min, max] range. When the actual
+    // rates exceed the configured maximum, the highest band collects all the
+    // clamped values.
+    auto append_command_rate_range = [append_item](const libvgcode::ColorRange& range, float min_rate, float max_rate, bool clipped) {
+        const libvgcode::Palette& palette = range.get_palette();
+        const int palette_size = static_cast<int>(palette.size());
+        if (palette_size == 0)
+            return;
+
+        const bool one_decimal = (max_rate < 10.0f);
+        for (int i = palette_size - 1; i >= 0; --i) {
+            char buf[64];
+            if (i == palette_size - 1) {
+                if (clipped)
+                    ::sprintf(buf, one_decimal ? ">= %.1f cmds/s" : ">= %.0f cmds/s", max_rate);
+                else
+                    ::sprintf(buf, one_decimal ? "%.1f cmds/s" : "%.0f cmds/s", max_rate);
+            }
+            else {
+                const float value = min_rate + (max_rate - min_rate) * static_cast<float>(i) / static_cast<float>(palette_size);
+                ::sprintf(buf, one_decimal ? "%.1f" : "%.0f", value);
+            }
+            append_item(EItemType::Rect, libvgcode::convert(palette[static_cast<size_t>(i)]), { { buf , 0} });
+        }
+    };
+
     auto append_headers = [&imgui, window_padding, this](const std::vector<std::pair<std::string, float>>& title_offsets) {
         for (size_t i = 0; i < title_offsets.size(); i++) {
             if (title_offsets[i].first == _u8L("Display")) { // ORCA Hide Display header
@@ -3641,6 +3736,15 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         imgui.title(_u8L("Actual Speed (mm/s)"));
         break;
     }
+// ORCA: Add Command Rate visualization support
+    case libvgcode::EViewType::CommandRate:
+    {
+        // Title dynamically shows the active sliding window size.
+        char buf[128];
+        ::sprintf(buf, "%s / %.2fs", _u8L("Command Rate").c_str(), m_viewer.get_command_rate_window());
+        imgui.title(buf);
+        break;
+    }
     case libvgcode::EViewType::FanSpeed:       { imgui.title(_u8L("Fan Speed (%)")); break; }
     case libvgcode::EViewType::Temperature:    { imgui.title(_u8L("Temperature (°C)")); break; }
 // ORCA: Add Pressure Advance visualization support
@@ -3821,6 +3925,25 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
     }
     case libvgcode::EViewType::FanSpeed:                 { append_range(m_viewer.get_color_range(libvgcode::EViewType::FanSpeed), 0); break; }
     case libvgcode::EViewType::Temperature:              { append_range(m_viewer.get_color_range(libvgcode::EViewType::Temperature), 0); break; }
+// ORCA: Add Command Rate visualization support
+    case libvgcode::EViewType::CommandRate: {
+        const libvgcode::ColorRange& command_rate_range = m_viewer.get_color_range(libvgcode::EViewType::CommandRate);
+        const std::array<float, 2>& command_rate_bounds = command_rate_range.get_range();
+        append_command_rate_range(command_rate_range, command_rate_bounds[0], command_rate_bounds[1], m_viewer.is_command_rate_clipped());
+        ImGui::Spacing();
+        ImGui::Dummy({ window_padding, window_padding });
+        ImGui::SameLine();
+        offsets = calculate_offsets({ { _u8L("Options"), { _u8L("Travel")}}, { _u8L("Display"), {""}} }, icon_size);
+        append_headers({ {_u8L("Options"), offsets[0] }, { _u8L("Display"), offsets[1]} });
+        const bool travel_visible = m_viewer.is_option_visible(libvgcode::EOptionType::Travels);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 3.0f));
+        append_item(EItemType::None, libvgcode::convert(m_viewer.get_option_color(libvgcode::EOptionType::Travels)), { {_u8L("Travel"), offsets[0] }}, true, predictable_icon_pos/*ORCA checkbox_pos*/, travel_visible, [this, travel_visible]() {
+            m_viewer.toggle_option_visibility(libvgcode::EOptionType::Travels);
+            update_moves_slider();
+            });
+        ImGui::PopStyleVar(1);
+        break;
+    }
 // ORCA: Add Pressure Advance visualization support
     case libvgcode::EViewType::PressureAdvance:          { append_range(m_viewer.get_color_range(libvgcode::EViewType::PressureAdvance), 3); break; }
     case libvgcode::EViewType::LayerTimeLinear:          { append_range(m_viewer.get_color_range(libvgcode::EViewType::LayerTimeLinear), true); break; }

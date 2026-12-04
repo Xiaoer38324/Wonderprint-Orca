@@ -341,6 +341,12 @@ public:
 
     libvgcode::EViewType get_view_type() const { return m_viewer.get_view_type(); }
 
+    // ORCA: Command Rate view support.
+    // Recompute the command rates in memory and refresh the viewer colors when
+    // the related preferences change (no re-slicing required).
+    void on_command_rate_settings_changed();
+    void apply_command_rate_settings();
+
     void set_layers_z_range(const std::array<unsigned int, 2>& layers_z_range);
 
     bool is_legend_shown() const { return m_legend_visible && m_legend_enabled; }

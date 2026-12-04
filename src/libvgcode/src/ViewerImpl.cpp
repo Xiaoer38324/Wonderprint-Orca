@@ -730,6 +730,9 @@ ViewerImpl::ViewerImpl()
 {
     reset_default_extrusion_roles_colors();
     reset_default_options_colors();
+    // ORCA: the Command Rate color range is fixed to [0, max] and does not depend
+    // on the values found in the loaded gcode.
+    m_command_rate_range.m_range = { 0.0f, m_command_rate_max };
 }
 
 void ViewerImpl::init(const std::string& opengl_context_version)
@@ -1124,6 +1127,8 @@ void ViewerImpl::load(GCodeInputData&& gcode_data)
     update_view_full_range();
     m_view_range.set_visible(m_view_range.get_enabled());
     update_enabled_entities();
+    // ORCA: compute the command rate values for the loaded vertices
+    update_command_rates();
     update_colors();
 }
 
@@ -1509,6 +1514,10 @@ Color ViewerImpl::get_vertex_color(const PathVertex& v) const
     {
         return v.is_travel() ? get_option_color(move_type_to_option(v.type)) : m_temperature_range.get_color_at(v.temperature);
     }
+    case EViewType::CommandRate:
+    {
+        return get_command_rate_color(v.cmd_rate);
+    }
 // ORCA: Add Pressure Advance visualization support
     case EViewType::PressureAdvance:
     {
@@ -1615,6 +1624,8 @@ const ColorRange& ViewerImpl::get_color_range(EViewType type) const
     case EViewType::ActualVolumetricFlowRate: { return m_actual_volumetric_rate_range; }
     case EViewType::LayerTimeLinear:          { return m_layer_time_range[0]; }
     case EViewType::LayerTimeLogarithmic:     { return m_layer_time_range[1]; }
+    // ORCA: Command Rate view support
+    case EViewType::CommandRate:              { return m_command_rate_range; }
     default:                                  { return ColorRange::DUMMY_COLOR_RANGE; }
     }
 }
@@ -1635,9 +1646,148 @@ void ViewerImpl::set_color_range_palette(EViewType type, const Palette& palette)
     case EViewType::ActualVolumetricFlowRate: { m_actual_volumetric_rate_range.set_palette(palette); break; }
     case EViewType::LayerTimeLinear:          { m_layer_time_range[0].set_palette(palette);   break; }
     case EViewType::LayerTimeLogarithmic:     { m_layer_time_range[1].set_palette(palette);   break; }
+    // ORCA: Command Rate view support
+    case EViewType::CommandRate:              { m_command_rate_range.set_palette(palette);    break; }
     default:                                  { break; }
     }
     m_settings.update_colors = true;
+}
+
+void ViewerImpl::set_command_rate_window(float window)
+{
+    const float clamped = std::max(window, 0.05f);
+    if (m_command_rate_window == clamped)
+        return;
+    m_command_rate_window = clamped;
+    // Recomputing the per-vertex rates is enough, the colors are refreshed from them.
+    update_command_rates();
+    m_settings.update_colors = true;
+}
+
+void ViewerImpl::set_command_rate_max(float max_rate)
+{
+    const float clamped = std::max(max_rate, 1.0f);
+    if (m_command_rate_max == clamped)
+        return;
+    m_command_rate_max = clamped;
+    // The configured value is a clipping threshold: when the actual rates do not
+    // exceed it, the colors are distributed over the actual [min, max] range.
+    update_command_rate_range();
+    m_settings.update_colors = true;
+}
+
+void ViewerImpl::update_command_rates()
+{
+    // ORCA: Command Rate view support.
+    // Same windowing rule used by GCodeProcessorResult::compute_command_rates(), applied
+    // to the libvgcode vertices (their times are the ones computed by the GCodeProcessor).
+    // The window is advanced by whole windows and closed when the accumulated motion time
+    // reaches the window size or at the end of the vertices list. Actual accumulated time
+    // is used as denominator.
+    for PathVertex& vertex : m_vertices)
+        vertex.cmd_rate = 0.0f;
+
+    if (m_vertices.empty())
+        return;
+
+    const float window = std::max(m_command_rate_window, 0.05f);
+    constexpr size_t time_mode = static_cast<size_t>(ETimeMode::Normal);
+
+    auto is_motion_command = [time_mode](const PathVertex& vertex) {
+        switch (vertex.type) {
+        case EMoveType::Extrude:
+        case EMoveType::Travel:
+        case EMoveType::Retract:
+        case EMoveType::Unretract: { return vertex.times[time_mode] > 0.0f; }
+        default:                   { return false; }
+        }
+    };
+
+    auto settle_window = [this](size_t window_begin, size_t window_end, float acc_time, unsigned int cmd_count) {
+        if (cmd_count == 0 || acc_time <= 0.0f || window_begin >= m_vertices.size())
+            return;
+        const float rate = static_cast<float>(cmd_count) / acc_time;
+        for (size_t i = window_begin; i <= window_end && i < m_vertices.size(); ++i)
+            m_vertices[i].cmd_rate = rate;
+    };
+
+    size_t       window_begin      = 0;
+    float        acc_time          = 0.0f;
+    unsigned int cmd_count         = 0;
+    unsigned int last_counted_line = 0;
+    bool         has_last_counted  = false;
+
+    for (size_t i = 0; i < m_vertices.size(); ++i) {
+        const PathVertex& vertex = m_vertices[i];
+        if (!is_motion_command(vertex))
+            continue;
+
+        // All the vertices generated by discretizing a single G2/G3 arc share the
+        // same gcode_id and must be counted as a single command.
+        if (!has_last_counted || vertex.gcode_id != last_counted_line) {
+            ++cmd_count;
+            last_counted_line = vertex.gcode_id;
+            has_last_counted  = true;
+        }
+
+        acc_time += vertex.times[time_mode];
+
+        if (acc_time >= window) {
+            settle_window(window_begin, i, acc_time, cmd_count);
+            window_begin     = i + 1;
+            acc_time         = 0.0f;
+            cmd_count        = 0;
+            has_last_counted = false;
+        }
+    }
+
+    if (cmd_count > 0 && acc_time > 0.0f)
+        settle_window(window_begin, m_vertices.size() - 1, acc_time, cmd_count);
+
+    // The color distribution follows the actual rates unless they exceed the
+    // configured maximum, in which case the excess is clamped to the highest band.
+    update_command_rate_range();
+}
+
+void ViewerImpl::update_command_rate_range()
+{
+    float actual_min = FLT_MAX;
+    float actual_max = -FLT_MAX;
+    for (const PathVertex& vertex : m_vertices) {
+        if (vertex.cmd_rate <= 0.0f)
+            continue;
+        actual_min = std::min(actual_min, vertex.cmd_rate);
+        actual_max = std::max(actual_max, vertex.cmd_rate);
+    }
+
+    if (actual_max < actual_min) {
+        // No rate available yet: keep a neutral range.
+        m_command_rate_clipped = false;
+        m_command_rate_range.m_range = { 0.0f, m_command_rate_max };
+        return;
+    }
+
+    m_command_rate_clipped = actual_max > m_command_rate_max;
+    const float display_max = m_command_rate_clipped ? m_command_rate_max : actual_max;
+    // Use the real minimum and maximum so that the whole palette is used even
+    // when the rates are well below the configured maximum.
+    m_command_rate_range.m_range = { actual_min, display_max };
+}
+
+Color ViewerImpl::get_command_rate_color(float cmd_rate) const
+{
+    const Palette& palette = m_command_rate_range.get_palette();
+    if (palette.empty())
+        return DUMMY_COLOR;
+
+    const std::array<float, 2>& range = m_command_rate_range.get_range();
+    const float range_min = range[0];
+    const float range_max = range[1];
+    const float ratio = (range_max > range_min) ?
+        std::clamp((cmd_rate - range_min) / (range_max - range_min), 0.0f, 1.0f) : 0.0f;
+    // Discrete bands: all the values above the displayed maximum use the highest band.
+    const int bin_idx = std::min(static_cast<int>(palette.size()) - 1, static_cast<int>(ratio * static_cast<float>(palette.size())));
+    return palette[static_cast<size_t>(bin_idx)];
 }
 
 void ViewerImpl::set_travels_radius(float radius)
@@ -1672,6 +1822,8 @@ size_t ViewerImpl::get_used_cpu_memory() const
     ret += m_pressure_advance_range.size_in_bytes_cpu();
     ret += m_volumetric_rate_range.size_in_bytes_cpu();
     ret += m_actual_volumetric_rate_range.size_in_bytes_cpu();
+    // ORCA: Command Rate view support
+    ret += m_command_rate_range.size_in_bytes_cpu();
     for (size_t i = 0; i < COLOR_RANGE_TYPES_COUNT; ++i) {
         ret += m_layer_time_range[i].size_in_bytes_cpu();
     }

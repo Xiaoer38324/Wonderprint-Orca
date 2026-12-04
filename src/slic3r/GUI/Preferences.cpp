@@ -20,6 +20,8 @@
 #include "slic3r/Utils/NetworkAgent.hpp"
 #include "DownloadProgressDialog.hpp"
 
+#include <algorithm>
+
 #ifdef __WINDOWS__
 #ifdef _MSW_DARK_MODE
 #include "dark_mode.hpp"
@@ -554,6 +556,66 @@ wxBoxSizer *PreferencesDialog::create_item_input(wxString title, wxString title2
         auto value = input->GetTextCtrl()->GetValue();
         app_config->set(param, std::string(value.mb_str()));
         onchange(value);
+        e.Skip();
+    });
+
+    return sizer_input;
+}
+
+wxBoxSizer *PreferencesDialog::create_item_float_input(wxString title, wxString title2, wxString tooltip, std::string param,
+    double min_value, double max_value, int decimals, std::function<void(double)> onchange)
+{
+    wxBoxSizer *sizer_input = new wxBoxSizer(wxHORIZONTAL);
+
+    auto input_title = new wxStaticText(m_parent, wxID_ANY, title, wxDefaultPosition, DESIGN_TITLE_SIZE, wxST_NO_AUTORESIZE);
+    input_title->SetForegroundColour(DESIGN_GRAY900_COLOR);
+    input_title->SetFont(::Label::Body_14);
+    input_title->SetToolTip(tooltip);
+    input_title->Wrap(DESIGN_TITLE_SIZE.x);
+
+    auto input = new ::TextInput(m_parent, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition, DESIGN_INPUT_SIZE, wxTE_PROCESS_ENTER);
+    StateColor input_bg(std::pair<wxColour, int>(wxColour("#F0F0F1"), StateColor::Disabled), std::pair<wxColour, int>(*wxWHITE, StateColor::Enabled));
+    input->SetBackgroundColor(input_bg);
+    input->GetTextCtrl()->SetValue(app_config->get(param));
+    wxTextValidator validator(wxFILTER_NUMERIC);
+    input->SetToolTip(tooltip);
+    input->GetTextCtrl()->SetValidator(validator);
+
+    auto second_title = new wxStaticText(m_parent, wxID_ANY, title2, wxDefaultPosition, wxDefaultSize, 0);
+    second_title->SetForegroundColour(DESIGN_GRAY900_COLOR);
+    second_title->SetFont(::Label::Body_14);
+    second_title->SetToolTip(tooltip);
+    second_title->Wrap(-1);
+
+    sizer_input->AddSpacer(FromDIP(DESIGN_LEFT_MARGIN));
+    sizer_input->Add(input_title , 0, wxALIGN_CENTER_VERTICAL);
+    sizer_input->Add(input       , 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(5));
+    sizer_input->Add(second_title, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(2));
+
+    // Commit the value on Enter or when the field loses focus, clamping it to the
+    // allowed range and persisting it immediately.
+    auto commit = [this, param, input, min_value, max_value, decimals, onchange]() {
+        double value = 0.0;
+        if (!input->GetTextCtrl()->GetValue().ToCDouble(&value))
+            return;
+
+        value = std::clamp(value, min_value, max_value);
+        const wxString strval = wxString::FromCDouble(value, decimals);
+        input->GetTextCtrl()->SetValue(strval);
+        app_config->set(param, std::string(strval.mb_str()));
+        app_config->save();
+
+        if (onchange)
+            onchange(value);
+    };
+
+    input->GetTextCtrl()->Bind(wxEVT_TEXT_ENTER, [commit](wxCommandEvent &e) {
+        commit();
+        e.Skip();
+    });
+
+    input->GetTextCtrl()->Bind(wxEVT_KILL_FOCUS, [commit](wxFocusEvent &e) {
+        commit();
         e.Skip();
     });
 
@@ -1440,6 +1502,39 @@ void PreferencesDialog::create_items()
             }
         });
     g_sizer->Add(item_preview_render_type);
+
+    // ORCA: Command Rate view support.
+    // Both values are applied to the currently loaded preview in memory, no
+    // re-slicing is needed.
+    auto refresh_command_rate_view = []() {
+        if (wxGetApp().plater() == nullptr)
+            return;
+        GLCanvas3D* canvas = wxGetApp().plater()->get_preview_canvas3D();
+        if (canvas == nullptr)
+            return;
+        canvas->get_gcode_viewer().on_command_rate_settings_changed();
+        canvas->set_as_dirty();
+        canvas->request_extra_frame();
+    };
+
+    g_sizer->Add(create_item_title(_L("Command Rate")), 1, wxEXPAND);
+
+    auto item_cmd_rate_window = create_item_float_input(
+        _L("Command rate window"), _L("s"),
+        _L("Time window, in seconds, used to compute the command execution rate shown in the Command Rate color scheme.\n"
+           "Smaller values highlight short bursts of commands. Minimum value: 0.05 s."),
+        "gcode_cmd_rate_window", 0.05, 3600.0, 2,
+        [refresh_command_rate_view](double /*value*/) { refresh_command_rate_view(); });
+    g_sizer->Add(item_cmd_rate_window);
+
+    auto item_cmd_rate_max = create_item_float_input(
+        _L("Maximum command rate"), _L("cmds/s"),
+        _L("Commands above this value use the highest color band of the Command Rate color scheme.\n"
+           "When the actual rates are below it, the color bands are distributed between the actual minimum and maximum rates.\n"
+           "Minimum value: 1.0 cmds/s."),
+        "gcode_cmd_rate_max", 1.0, 100000.0, 1,
+        [refresh_command_rate_view](double /*value*/) { refresh_command_rate_view(); });
+    g_sizer->Add(item_cmd_rate_max);
 
     auto item_multi_machine    = create_item_checkbox(_L("Multi device management"), _L("With this option enabled, you can send a task to multiple devices at the same time and manage multiple devices."), "enable_multi_machine", _L("(Requires restart)"));
     g_sizer->Add(item_multi_machine);

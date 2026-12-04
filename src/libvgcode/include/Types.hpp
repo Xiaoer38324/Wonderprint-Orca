@@ -95,6 +95,8 @@ enum class EViewType : uint8_t
 // ORCA: Add Pressure Advance visualization support
     PressureAdvance,
     Tool,
+// ORCA: Add Command Rate visualization support
+    CommandRate,
     COUNT
 };
 

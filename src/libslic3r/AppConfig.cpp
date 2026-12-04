@@ -523,6 +523,12 @@ void AppConfig::set_defaults()
         set_bool("installed_networking", false);
     }
 
+    // ORCA: Command Rate preview view
+    if (get("gcode_cmd_rate_window").empty())
+        set("gcode_cmd_rate_window", "0.5");
+    if (get("gcode_cmd_rate_max").empty())
+        set("gcode_cmd_rate_max", "250.0");
+
     // Remove legacy window positions/sizes
     erase("app", "main_frame_maximized");
     erase("app", "main_frame_pos");

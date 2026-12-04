@@ -91,6 +91,11 @@ struct PathVertex
     // Pressure advance value
     //
     float pressure_advance{ 0.0f };
+    //
+    // ORCA: Add Command Rate visualization support
+    // Command execution rate (commands/second) of the time window this vertex belongs to
+    //
+    float cmd_rate{ 0.0f };
 
     //
     // Return true if the segment is an extrusion move
