@@ -1,0 +1,1022 @@
+#include <catch2/catch_all.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "libslic3r/GCode/WipeTower2.hpp"
+#include "libslic3r/PrintConfig.hpp"
+
+using namespace Slic3r;
+
+namespace {
+
+enum class WtSection { Other, Wipe, EmptyGrid, Brim };
+
+struct ExtrudedSegment
+{
+    Vec2f     a{0.f, 0.f};
+    Vec2f     b{0.f, 0.f};
+    float     width{0.f};
+    float     height{0.f};
+    float     z_bot{0.f};
+    float     z_top{0.f};
+    int       tool{0};
+    WtSection section{WtSection::Other};
+
+    float length() const { return (b - a).norm(); }
+    bool  is_horizontal(float tol = 1e-3f) const { return std::abs(a.y() - b.y()) <= tol && std::abs(a.x() - b.x()) > tol; }
+    bool  is_vertical(float tol = 1e-3f) const { return std::abs(a.x() - b.x()) <= tol && std::abs(a.y() - b.y()) > tol; }
+};
+
+static double point_to_segment_distance(const Vec2d &p, const Vec2d &a, const Vec2d &b)
+{
+    const Vec2d ab = b - a;
+    const double len2 = ab.squaredNorm();
+    if (len2 <= 1e-12)
+        return (p - a).norm();
+    const double t = std::clamp((p - a).dot(ab) / len2, 0.0, 1.0);
+    return (p - (a + t * ab)).norm();
+}
+
+static double segment_to_segment_distance(const Vec2f &a1, const Vec2f &b1, const Vec2f &a2, const Vec2f &b2)
+{
+    const Vec2d p1 = a1.cast<double>(), q1 = b1.cast<double>();
+    const Vec2d p2 = a2.cast<double>(), q2 = b2.cast<double>();
+    auto orient = [](const Vec2d &p, const Vec2d &q, const Vec2d &r) {
+        return (q.x() - p.x()) * (r.y() - p.y()) - (q.y() - p.y()) * (r.x() - p.x());
+    };
+    const double o1 = orient(p1, q1, p2);
+    const double o2 = orient(p1, q1, q2);
+    const double o3 = orient(p2, q2, p1);
+    const double o4 = orient(p2, q2, q1);
+    if ((o1 * o2 < 0.0) && (o3 * o4 < 0.0))
+        return 0.0;
+    return std::min({
+        point_to_segment_distance(p1, p2, q2),
+        point_to_segment_distance(q1, p2, q2),
+        point_to_segment_distance(p2, p1, q1),
+        point_to_segment_distance(q2, p1, q1)
+    });
+}
+
+static bool z_intervals_overlap(const ExtrudedSegment &s1, const ExtrudedSegment &s2, float tol = 1e-3f)
+{
+    return std::min(s1.z_top, s2.z_top) - std::max(s1.z_bot, s2.z_bot) > tol;
+}
+
+static std::vector<ExtrudedSegment> extract_tcr_segments(const WipeTower::ToolChangeResult &tcr)
+{
+    std::vector<ExtrudedSegment> out;
+    std::istringstream iss(tcr.gcode);
+    std::string        line;
+
+    Vec2f     cur_pos    = tcr.start_pos;
+    float     cur_z      = tcr.print_z;
+    float     cur_h      = tcr.layer_height;
+    float     cur_w      = 0.f;
+    int       cur_tool   = tcr.initial_tool;
+    bool      suppressed = false;
+    bool      in_wipe    = false;
+    WtSection section    = WtSection::Other;
+
+    while (std::getline(iss, line)) {
+        if (line.empty())
+            continue;
+        if (line.rfind(";HEIGHT:", 0) == 0) {
+            cur_h = std::stof(line.substr(8));
+            continue;
+        }
+        if (line.rfind(";WIDTH:", 0) == 0) {
+            cur_w = std::stof(line.substr(7));
+            continue;
+        }
+        if (line.find("; CP TOOLCHANGE WIPE") != std::string::npos) {
+            section    = WtSection::Wipe;
+            cur_tool   = tcr.new_tool;
+            suppressed = false;
+            continue;
+        }
+        if (line.find("; CP TOOLCHANGE UNLOAD") != std::string::npos) {
+            section    = WtSection::Other;
+            cur_tool   = tcr.initial_tool;
+            suppressed = false;
+            continue;
+        }
+        if (line.find("; Retract(unload)") != std::string::npos ||
+            line.find("; Cooling") != std::string::npos ||
+            line.find("; CP TOOLCHANGE LOAD") != std::string::npos) {
+            suppressed = true;
+            continue;
+        }
+        if (line.find("; CP TOOLCHANGE END") != std::string::npos) {
+            section    = WtSection::Other;
+            suppressed = false;
+            continue;
+        }
+        if (line.find("; Ramming end") != std::string::npos ||
+            line.find("[change_filament_gcode]") != std::string::npos) {
+            suppressed = false;
+            if (line.find("[change_filament_gcode]") != std::string::npos)
+                cur_tool = tcr.new_tool;
+            continue;
+        }
+        if (line.find(";WIPE_START") != std::string::npos) {
+            in_wipe = true;
+            continue;
+        }
+        if (line.find(";WIPE_END") != std::string::npos) {
+            in_wipe = false;
+            continue;
+        }
+        if (line.find("; CP EMPTY GRID START") != std::string::npos) {
+            section    = WtSection::EmptyGrid;
+            suppressed = false;
+            continue;
+        }
+        if (line.find("; CP EMPTY GRID END") != std::string::npos) {
+            section = WtSection::Other;
+            continue;
+        }
+        if (line.find("; WIPE_TOWER_BRIM_START") != std::string::npos) {
+            section = WtSection::Brim;
+            continue;
+        }
+        if (line.find("; WIPE_TOWER_BRIM_END") != std::string::npos) {
+            section = WtSection::Other;
+            continue;
+        }
+        if (line.rfind("G1", 0) != 0)
+            continue;
+
+        Vec2f next_pos = cur_pos;
+        float next_z   = cur_z;
+        float e_val    = 0.f;
+        bool  has_xy   = false;
+
+        std::istringstream tok_stream(line);
+        std::string        tok;
+        while (tok_stream >> tok) {
+            if (tok.size() < 2)
+                continue;
+            const char key = tok[0];
+            if (key == ';')
+                break;
+            if (key == 'X') {
+                next_pos.x() = std::stof(tok.substr(1));
+                has_xy       = true;
+            } else if (key == 'Y') {
+                next_pos.y() = std::stof(tok.substr(1));
+                has_xy       = true;
+            } else if (key == 'Z') {
+                next_z = std::stof(tok.substr(1));
+            } else if (key == 'E') {
+                e_val = std::stof(tok.substr(1));
+            }
+        }
+
+        cur_z = next_z;
+        if (!suppressed && !in_wipe && has_xy && e_val > 1e-5f && (next_pos - cur_pos).norm() > 1e-4f) {
+            ExtrudedSegment seg;
+            seg.a       = cur_pos;
+            seg.b       = next_pos;
+            seg.width   = cur_w;
+            seg.height  = cur_h;
+            seg.z_top   = cur_z;
+            seg.z_bot   = cur_z - cur_h;
+            seg.tool    = cur_tool;
+            seg.section = section;
+            out.push_back(seg);
+        }
+        cur_pos = next_pos;
+    }
+    return out;
+}
+
+static PrintConfig make_test_print_config(const std::vector<double> &nozzle_diameters, bool semm = false)
+{
+    PrintConfig config;
+    const size_t n = nozzle_diameters.size();
+
+    config.single_extruder_multi_material.value = semm;
+    config.enable_filament_ramming.value        = semm;
+    config.wipe_tower_no_sparse_layers.value    = false;
+    config.wipe_tower_wall_type.value           = WipeTowerWallType::wtwRectangle;
+    config.wipe_tower_fillet_wall.value         = false;
+    config.wipe_tower_cone_angle.value          = 0.f;
+    config.wipe_tower_rotation_angle.value      = 0.f;
+    config.prime_tower_width.value              = 40.0;
+    config.prime_tower_brim_width.value         = 0.0;
+    config.wipe_tower_bridging.value            = 10.0;
+    config.wipe_tower_extra_flow.value          = 100.0;
+    config.wipe_tower_extra_spacing.value       = 100.0;
+    config.wipe_tower_ramming_width_ratio.value = 100.0;
+    config.wipe_tower_max_purge_speed.value     = 90.0;
+    config.prime_tower_flat_ironing.value       = false;
+    config.travel_speed.value                   = 300.0;
+    config.initial_layer_speed.value            = 30.0;
+    config.gcode_flavor.value                   = gcfKlipper;
+    config.printable_area.values                = {{0., 0.}, {250., 0.}, {250., 250.}, {0., 250.}};
+
+    config.nozzle_diameter.values                            = nozzle_diameters;
+    config.filament_diameter.values                          = std::vector<double>(n, 1.75);
+    config.filament_type.values                              = std::vector<std::string>(n, "PLA");
+    config.filament_soluble.values                           = std::vector<unsigned char>(n, 0);
+    config.nozzle_temperature.values                         = std::vector<int>(n, 210);
+    config.nozzle_temperature_initial_layer.values           = std::vector<int>(n, 210);
+    config.nozzle_temperature_range_high.values              = std::vector<int>(n, 220);
+    config.filament_minimal_purge_on_wipe_tower.values       = std::vector<double>(n, 15.0);
+    config.filament_max_volumetric_speed.values              = std::vector<double>(n, 15.0);
+    config.retraction_length.values                          = std::vector<double>(n, 0.8);
+    config.retraction_speed.values                           = std::vector<double>(n, 30.0);
+    config.deretraction_speed.values                         = std::vector<double>(n, 30.0);
+    config.wipe.values                                       = std::vector<unsigned char>(n, 1);
+    config.wipe_distance.values                              = std::vector<double>(n, 2.0);
+    config.retract_before_wipe.values                        = std::vector<double>(n, 0.0);
+    config.filament_tower_interface_print_temp.values        = std::vector<int>(n, -1);
+    config.filament_tower_interface_pre_extrusion_dist.values   = std::vector<double>(n, 0.0);
+    config.filament_tower_interface_pre_extrusion_length.values = std::vector<double>(n, 0.0);
+    config.filament_tower_ironing_area.values                = std::vector<double>(n, 0.0);
+    config.filament_tower_interface_purge_volume.values      = std::vector<double>(n, 0.0);
+    config.enable_pressure_advance.values                    = std::vector<unsigned char>(n, 0);
+    config.pressure_advance.values                           = std::vector<double>(n, 0.0);
+    config.filament_multitool_ramming.values                 = std::vector<unsigned char>(n, 0);
+    config.filament_multitool_ramming_volume.values          = std::vector<double>(n, 0.0);
+    config.filament_multitool_ramming_flow.values            = std::vector<double>(n, 0.0);
+    config.filament_ramming_parameters.values                = std::vector<std::string>(n, "120 100 6.6 6.6");
+    config.filament_adhesiveness_category.values             = std::vector<int>(n, 0);
+    return config;
+}
+
+static PrintRegionConfig make_test_region_config()
+{
+    PrintRegionConfig rc;
+    rc.sparse_infill_speed.value = 100.0;
+    rc.inner_wall_speed.value    = 100.0;
+    rc.wipe_speed.value          = 80.0;
+    rc.first_layer_flow_ratio.value = 1.0;
+    return rc;
+}
+
+static std::vector<std::vector<float>> make_wiping_matrix(size_t n, float purge_vol)
+{
+    std::vector<std::vector<float>> m(n, std::vector<float>(n, purge_vol));
+    for (size_t i = 0; i < n; ++i)
+        m[i][i] = 0.f;
+    return m;
+}
+
+static void assert_parallel_clearance(const std::vector<ExtrudedSegment> &segs, float tower_width, float tower_depth)
+{
+    for (size_t i = 0; i < segs.size(); ++i) {
+        const auto &a = segs[i];
+        REQUIRE(a.width > 0.f);
+        REQUIRE(a.a.x() >= -1e-2f);
+        REQUIRE(a.b.x() >= -1e-2f);
+        REQUIRE(a.a.x() <= tower_width + 1e-2f);
+        REQUIRE(a.b.x() <= tower_width + 1e-2f);
+        REQUIRE(a.a.y() >= -1e-2f);
+        REQUIRE(a.b.y() >= -1e-2f);
+        REQUIRE(a.a.y() <= tower_depth + 1e-2f);
+        REQUIRE(a.b.y() <= tower_depth + 1e-2f);
+
+        for (size_t j = i + 1; j < segs.size(); ++j) {
+            const auto &b = segs[j];
+            if (!z_intervals_overlap(a, b))
+                continue;
+            // Ignore adjacent turns/corners within the same contiguous section, and ignore
+            // internal solid-fill/wipe bonded passes inside the SAME block/section where
+            // bonded pitch = w - h*(1 - pi/4) is intentional.
+            if (a.section == b.section && a.section == WtSection::Wipe)
+                continue;
+
+            const double dist = segment_to_segment_distance(a.a, a.b, b.a, b.b);
+
+            // Outer wall vs any interior line: must satisfy >= 0.5 * (w_a + w_b).
+            auto outer_y_bounds = [&](float z_top) {
+                float y_min = 0.f, y_max = tower_depth;
+                bool  found = false;
+                for (const auto &s : segs) {
+                    if (s.section == WtSection::Other && std::abs(s.z_top - z_top) < 1e-2f &&
+                        ((std::abs(s.a.x()) < 1e-2f && std::abs(s.b.x()) < 1e-2f) ||
+                         (std::abs(s.a.x() - tower_width) < 1e-2f && std::abs(s.b.x() - tower_width) < 1e-2f))) {
+                        const float lo = std::min(s.a.y(), s.b.y());
+                        const float hi = std::max(s.a.y(), s.b.y());
+                        if (!found) {
+                            y_min = lo;
+                            y_max = hi;
+                            found = true;
+                        } else {
+                            y_min = std::min(y_min, lo);
+                            y_max = std::max(y_max, hi);
+                        }
+                    }
+                }
+                return std::pair<float, float>(y_min, y_max);
+            };
+            auto is_outer_wall = [&](const ExtrudedSegment &s) {
+                const auto [y_min, y_max] = outer_y_bounds(s.z_top);
+                return s.section == WtSection::Other &&
+                       ((std::abs(s.a.x()) < 1e-2f && std::abs(s.b.x()) < 1e-2f) ||
+                        (std::abs(s.a.x() - tower_width) < 1e-2f && std::abs(s.b.x() - tower_width) < 1e-2f) ||
+                        (std::abs(s.a.y() - y_min) < 1e-2f && std::abs(s.b.y() - y_min) < 1e-2f) ||
+                        (std::abs(s.a.y() - y_max) < 1e-2f && std::abs(s.b.y() - y_max) < 1e-2f));
+            };
+
+            if (is_outer_wall(a) != is_outer_wall(b)) {
+                const float req = 0.5f * (a.width + b.width) - 0.02f;
+                INFO("Outer wall clearance failed: (" << a.a.x() << "," << a.a.y() << ")->(" << a.b.x() << "," << a.b.y()
+                     << ") w=" << a.width << " vs (" << b.a.x() << "," << b.a.y() << ")->(" << b.b.x() << "," << b.b.y()
+                     << ") w=" << b.width << " dist=" << dist << " req=" << req);
+                REQUIRE(dist >= req);
+            }
+
+            // Wipe vs EmptyGrid / Fill frame: must satisfy >= 0.5 * (w_a + w_b).
+            if ((a.section == WtSection::Wipe && b.section != WtSection::Wipe) ||
+                (b.section == WtSection::Wipe && a.section != WtSection::Wipe)) {
+                const float req = 0.5f * (a.width + b.width) - 0.02f;
+                INFO("Wipe vs Fill clearance failed: a=(" << a.a.x() << "," << a.a.y() << ")->(" << a.b.x() << "," << a.b.y()
+                     << ") sec=" << int(a.section) << " w=" << a.width << " z=(" << a.z_bot << "," << a.z_top
+                     << ") vs b=(" << b.a.x() << "," << b.a.y() << ")->(" << b.b.x() << "," << b.b.y()
+                     << ") sec=" << int(b.section) << " w=" << b.width << " z=(" << b.z_bot << "," << b.z_top
+                     << ") dist=" << dist << " req=" << req);
+                REQUIRE(dist >= req);
+            }
+
+            // EmptyGrid vertical rib vs horizontal fill frame (Other) must not cross/penetrate.
+            if (a.section == WtSection::EmptyGrid && b.section == WtSection::Other &&
+                a.is_vertical() && b.is_horizontal()) {
+                const float min_cap = 0.5f * std::min(a.width, b.width) - 0.02f;
+                INFO("Vertical rib penetrated horizontal frame: dist=" << dist << " req=" << min_cap);
+                REQUIRE(dist >= min_cap);
+            }
+            if (b.section == WtSection::EmptyGrid && a.section == WtSection::Other &&
+                b.is_vertical() && a.is_horizontal()) {
+                const float min_cap = 0.5f * std::min(a.width, b.width) - 0.02f;
+                INFO("Vertical rib penetrated horizontal frame: dist=" << dist << " req=" << min_cap);
+                REQUIRE(dist >= min_cap);
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("WipeTower2 0.6mm empirical Wipe vs EmptyGrid and rib clearance", "[WipeTower2]")
+{
+    PrintConfig       config = make_test_print_config({0.6, 0.6}, false);
+    PrintRegionConfig rc     = make_test_region_config();
+    WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.6f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(false);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.6f);
+    wt.set_tower_grid_layer_height(0.4f);
+
+    wt.plan_toolchange(0.4f, 0.4f, 0, 1, 15.f);
+    wt.plan_toolchange(0.8f, 0.4f, 1, 0, 10.f);
+    wt.plan_toolchange(1.2f, 0.4f, 0, 0, 0.f);
+    wt.plan_toolchange(1.6f, 0.4f, 0, 1, 60.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 4);
+
+    for (size_t lid = 0; lid < res.size(); ++lid) {
+        std::vector<ExtrudedSegment> layer_segs;
+        for (const auto &tcr : res[lid]) {
+            auto s = extract_tcr_segments(tcr);
+            layer_segs.insert(layer_segs.end(), s.begin(), s.end());
+        }
+        REQUIRE(!layer_segs.empty());
+        assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+
+        // Check specifically on layer 1 (height=0.4, sparse grid + wipe) that Wipe and EmptyGrid/fill box
+        // keep >= 0.75 + 0.5*0.75 = 1.125 mm center-to-center (width = 0.75 mm), and ribs meet min length.
+        if (lid == 1) {
+            float max_wipe_y = -1e9f;
+            float min_fill_y = 1e9f;
+            for (const auto &s : layer_segs) {
+                if (s.section == WtSection::Wipe)
+                    max_wipe_y = std::max({max_wipe_y, s.a.y(), s.b.y()});
+                if (s.section == WtSection::EmptyGrid) {
+                    min_fill_y = std::min({min_fill_y, s.a.y(), s.b.y()});
+                    if (s.is_vertical())
+                        REQUIRE(s.length() >= std::max(1.0f, 1.5f * s.width) - 1e-2f);
+                }
+            }
+            REQUIRE(max_wipe_y > 0.f);
+            REQUIRE(min_fill_y < 1e8f);
+            REQUIRE(min_fill_y - max_wipe_y >= 0.75f + 0.5f * 0.75f - 0.02f);
+        }
+    }
+}
+
+TEST_CASE("WipeTower2 mixed 0.4mm and 0.6mm blocks with merged slabs have zero XY/Z overlap", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.4, 0.6}, false);
+    config.filament_adhesiveness_category.values = {0, 1}; // separate blocks per diameter/category
+    PrintRegionConfig rc = make_test_region_config();
+    WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 20.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(true);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.2f);
+    wt.set_filament_categories({0, 1});
+
+    // 0.2mm grid; tool 0 (0.4mm) prints at 0.2mm, tool 1 (0.6mm) can merge to 0.4mm slabs.
+    wt.plan_toolchange(0.2f, 0.2f, 0, 1, 20.f);
+    wt.plan_toolchange(0.4f, 0.2f, 1, 0, 20.f);
+    wt.plan_toolchange(0.6f, 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(0.8f, 0.2f, 0, 1, 20.f);
+    wt.plan_toolchange(1.0f, 0.2f, 1, 0, 20.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+
+    std::vector<ExtrudedSegment> all_segs;
+    for (const auto &layer : res) {
+        for (const auto &tcr : layer) {
+            auto s = extract_tcr_segments(tcr);
+            all_segs.insert(all_segs.end(), s.begin(), s.end());
+        }
+    }
+    REQUIRE(!all_segs.empty());
+    assert_parallel_clearance(all_segs, wt.width(), wt.get_depth());
+
+    // Cross-block check: any two segments from different tools (or blocks) with overlapping Z
+    // (when neither is outer wall and not same section) must have >= 0.5*(w1+w2) = 0.625 mm.
+    auto is_outer = [&](const ExtrudedSegment &s) {
+        return s.section == WtSection::Other &&
+               (std::abs(s.a.x()) < 1e-2f && std::abs(s.b.x()) < 1e-2f ||
+                std::abs(s.a.x() - wt.width()) < 1e-2f && std::abs(s.b.x() - wt.width()) < 1e-2f ||
+                std::abs(s.a.y()) < 1e-2f && std::abs(s.b.y()) < 1e-2f ||
+                std::abs(s.a.y() - wt.get_depth()) < 1e-2f && std::abs(s.b.y() - wt.get_depth()) < 1e-2f);
+    };
+    for (size_t i = 0; i < all_segs.size(); ++i) {
+        for (size_t j = i + 1; j < all_segs.size(); ++j) {
+            const auto &a = all_segs[i];
+            const auto &b = all_segs[j];
+            if (is_outer(a) || is_outer(b))
+                continue;
+            if (!z_intervals_overlap(a, b))
+                continue;
+            if (std::abs(a.width - b.width) < 0.05f)
+                continue;
+            const double dist = segment_to_segment_distance(a.a, a.b, b.a, b.b);
+            const float  req  = 0.5f * (a.width + b.width) - 0.02f;
+            INFO("Cross-diameter 3D overlap at Z=(" << a.z_bot << "," << a.z_top << ") vs (" << b.z_bot << "," << b.z_top
+                 << ") w1=" << a.width << " w2=" << b.width << " dist=" << dist << " req=" << req);
+            REQUIRE(dist >= req);
+        }
+    }
+}
+
+TEST_CASE("WipeTower2 Contact and solid block fill never overshoot block envelope", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.6, 0.4}, false);
+    config.filament_adhesiveness_category.values = {0, 1};
+    PrintRegionConfig rc = make_test_region_config();
+    WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 20.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(true);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.2f);
+    wt.set_filament_categories({0, 1});
+
+    // Trigger Contact / Solid layers by introducing tool 1 mid-way, then dropping it.
+    wt.plan_toolchange(0.2f, 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(0.4f, 0.2f, 0, 1, 20.f);
+    wt.plan_toolchange(0.6f, 0.2f, 1, 0, 20.f);
+    wt.plan_toolchange(0.8f, 0.2f, 0, 0, 0.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+
+    std::vector<ExtrudedSegment> all_segs;
+    for (const auto &layer : res) {
+        for (const auto &tcr : layer) {
+            auto s = extract_tcr_segments(tcr);
+            all_segs.insert(all_segs.end(), s.begin(), s.end());
+        }
+    }
+    REQUIRE(!all_segs.empty());
+    assert_parallel_clearance(all_segs, wt.width(), wt.get_depth());
+}
+
+TEST_CASE("WipeTower2 single-block reserved layer skips fill and avoids Z double extrusion", "[WipeTower2]")
+{
+    // Tool 0 (0.6mm) prints merged 0.4mm slab across 0.2mm grid layers; tool 1 (0.4mm) appears on layer 2.
+    PrintConfig       config = make_test_print_config({0.6, 0.4}, false);
+    PrintRegionConfig rc     = make_test_region_config();
+    WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 20.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(true);
+    wt.set_foundation_required(false);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.2f);
+    wt.set_filament_categories({0, 0}); // Single shared category block
+
+    wt.plan_toolchange(0.2f, 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(0.4f, 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(0.6f, 0.2f, 0, 1, 20.f);
+    wt.plan_toolchange(0.8f, 0.2f, 1, 0, 20.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+
+    std::vector<ExtrudedSegment> interior_segs;
+    for (const auto &layer : res) {
+        for (const auto &tcr : layer) {
+            for (const auto &s : extract_tcr_segments(tcr)) {
+                const bool is_outer = (std::abs(s.a.x()) < 1e-2f && std::abs(s.b.x()) < 1e-2f) ||
+                                      (std::abs(s.a.x() - wt.width()) < 1e-2f && std::abs(s.b.x() - wt.width()) < 1e-2f) ||
+                                      (std::abs(s.a.y()) < 1e-2f && std::abs(s.b.y()) < 1e-2f) ||
+                                      (std::abs(s.a.y() - wt.get_depth()) < 1e-2f && std::abs(s.b.y() - wt.get_depth()) < 1e-2f);
+                if (!is_outer && s.section == WtSection::EmptyGrid)
+                    interior_segs.push_back(s);
+            }
+        }
+    }
+
+    // No two EmptyGrid segments at the same XY may overlap in Z.
+    for (size_t i = 0; i < interior_segs.size(); ++i) {
+        for (size_t j = i + 1; j < interior_segs.size(); ++j) {
+            if (!z_intervals_overlap(interior_segs[i], interior_segs[j]))
+                continue;
+            if ((interior_segs[i].a - interior_segs[j].a).norm() < 0.05f &&
+                (interior_segs[i].b - interior_segs[j].b).norm() < 0.05f) {
+                FAIL("Duplicate Z-overlapping EmptyGrid extrusion detected at Z=("
+                     << interior_segs[i].z_bot << "," << interior_segs[i].z_top << ") and ("
+                     << interior_segs[j].z_bot << "," << interior_segs[j].z_top << ")");
+            }
+        }
+    }
+}
+
+TEST_CASE("WipeTower2 first-layer extra_flow=120% and tall narrow extra_spacing stay inside outer wall", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.6, 0.6}, false);
+    config.wipe_tower_extra_flow.value = 120.0;
+    config.prime_tower_width.value     = 30.0;
+    PrintRegionConfig rc               = make_test_region_config();
+    WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.6f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(false);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.6f);
+    wt.set_tower_grid_layer_height(0.4f);
+
+    // Tall enough to trigger min_wipe_tower_depth -> m_extra_spacing > 1.0
+    for (int i = 1; i <= 40; ++i) {
+        const float z = 0.4f * float(i);
+        if (i == 1 || i == 40)
+            wt.plan_toolchange(z, 0.4f, (i % 2) ? 0 : 1, (i % 2) ? 1 : 0, 15.f);
+        else
+            wt.plan_toolchange(z, 0.4f, 0, 0, 0.f);
+    }
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 40);
+
+    for (size_t lid : {size_t(0), size_t(1), size_t(39)}) {
+        std::vector<ExtrudedSegment> layer_segs;
+        for (const auto &tcr : res[lid]) {
+            auto s = extract_tcr_segments(tcr);
+            layer_segs.insert(layer_segs.end(), s.begin(), s.end());
+        }
+        REQUIRE(!layer_segs.empty());
+        assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+    }
+}
+
+TEST_CASE("WipeTower2 legacy non-bambu mode mixed 0.4mm and 0.6mm maintains shell and grid clearance", "[WipeTower2]")
+{
+    PrintConfig       config = make_test_print_config({0.4, 0.6}, true);
+    PrintRegionConfig rc     = make_test_region_config();
+    WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(false);
+
+    wt.plan_toolchange(0.2f, 0.2f, 0, 1, 15.f);
+    wt.plan_toolchange(0.4f, 0.2f, 1, 0, 10.f);
+    wt.plan_toolchange(0.6f, 0.2f, 0, 1, 60.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 3);
+
+    // Verify layer 1 sparse grid vertical ribs stop strictly inside fill_box horizontal walls
+    // and inner shell loops do not overlap fill_box.
+    std::vector<ExtrudedSegment> layer1_segs;
+    for (const auto &tcr : res[1]) {
+        auto s = extract_tcr_segments(tcr);
+        layer1_segs.insert(layer1_segs.end(), s.begin(), s.end());
+    }
+    REQUIRE(!layer1_segs.empty());
+
+    std::vector<ExtrudedSegment> grid_verts;
+    std::vector<ExtrudedSegment> other_horiz;
+    for (const auto &s : layer1_segs) {
+        if (s.section == WtSection::EmptyGrid && s.is_vertical())
+            grid_verts.push_back(s);
+        else if (s.section == WtSection::Other && s.is_horizontal())
+            other_horiz.push_back(s);
+    }
+    REQUIRE(!grid_verts.empty());
+    for (const auto &gv : grid_verts) {
+        REQUIRE(gv.length() >= std::max(1.0f, 1.5f * gv.width) - 1e-2f);
+        for (const auto &oh : other_horiz) {
+            const double dist = segment_to_segment_distance(gv.a, gv.b, oh.a, oh.b);
+            REQUIRE(dist >= 0.5 * std::min(gv.width, oh.width) - 0.02);
+        }
+    }
+}
+
+TEST_CASE("WipeTower2 narrow block skips short sparse vertical ribs and keeps 0.5*w anchor", "[WipeTower2]")
+{
+    // Part A: narrow remaining fill band where path_box is drawable (>= fill_width) yet rib_len < max(1.0, 1.5*fill_width)
+    // must emit the closed fill_box frame without any short isolated CP EMPTY GRID vertical ribs.
+    {
+        PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+        config.prime_tower_width.value                     = 40.0;
+        config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0};
+        PrintRegionConfig rc                               = make_test_region_config();
+        WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 0.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.2f);
+
+        // Layer 0 & 3 purge 37.0 mm^3 (11 passes -> 5.50 mm depth >= 5.0 mm min_depth so m_extra_spacing == 1.0);
+        // Layer 1 purges 25.0 mm^3 (8 passes -> 4.00 mm depth) and stays Normal because Layer 2 separates it from Layer 3,
+        // leaving avail_h = 1.50 mm, path_box_h = 1.00 mm, and rib_len = 0.50 mm < max(1.0, 1.5*0.50) = 1.0 mm.
+        wt.plan_toolchange(0.2f, 0.2f, 0, 1, 37.f);
+        wt.plan_toolchange(0.4f, 0.2f, 1, 0, 25.f);
+        wt.plan_toolchange(0.6f, 0.2f, 0, 0, 0.f);
+        wt.plan_toolchange(0.8f, 0.2f, 0, 1, 37.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 4);
+
+        std::vector<ExtrudedSegment> layer1_segs;
+        for (const auto &tcr : res[1]) {
+            auto s = extract_tcr_segments(tcr);
+            layer1_segs.insert(layer1_segs.end(), s.begin(), s.end());
+        }
+        assert_parallel_clearance(layer1_segs, wt.width(), wt.get_depth());
+
+        int empty_grid_verts = 0;
+        int interior_horiz   = 0;
+        for (const auto &s : layer1_segs) {
+            if (s.section == WtSection::EmptyGrid && s.is_vertical())
+                ++empty_grid_verts;
+            if (s.section == WtSection::Other && s.is_horizontal() &&
+                std::abs(s.a.y()) > 0.25f && std::abs(s.a.y() - wt.get_depth()) > 0.25f)
+                ++interior_horiz;
+        }
+        REQUIRE(interior_horiz >= 2);
+        REQUIRE(empty_grid_verts == 0);
+    }
+
+    // Part B: taller sparse fill band emits vertical ribs anchored at exact 0.5*fill_width from fill_box walls.
+    {
+        PrintConfig config = make_test_print_config({0.6, 0.6}, false);
+        config.prime_tower_width.value                     = 40.0;
+        config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0};
+        PrintRegionConfig rc                               = make_test_region_config();
+        WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 0.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.6f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.6f);
+        wt.set_tower_grid_layer_height(0.4f);
+
+        wt.plan_toolchange(0.4f, 0.4f, 0, 1, 5.f);
+        wt.plan_toolchange(0.8f, 0.4f, 1, 0, 5.f);
+        wt.plan_toolchange(1.2f, 0.4f, 0, 0, 0.f);
+        wt.plan_toolchange(1.6f, 0.4f, 0, 1, 40.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 4);
+
+        std::vector<ExtrudedSegment> layer1_segs;
+        for (const auto &tcr : res[1]) {
+            auto s = extract_tcr_segments(tcr);
+            layer1_segs.insert(layer1_segs.end(), s.begin(), s.end());
+        }
+        assert_parallel_clearance(layer1_segs, wt.width(), wt.get_depth());
+
+        float rib_min_y = 1e9f, rib_max_y = -1e9f;
+        float fill_wall_bot = 1e9f, fill_wall_top = -1e9f;
+        int   rib_count = 0;
+        for (const auto &s : layer1_segs) {
+            if (s.section == WtSection::EmptyGrid && s.is_vertical()) {
+                ++rib_count;
+                REQUIRE(s.length() >= std::max(1.0f, 1.5f * 0.75f) - 1e-2f);
+                rib_min_y = std::min({rib_min_y, s.a.y(), s.b.y()});
+                rib_max_y = std::max({rib_max_y, s.a.y(), s.b.y()});
+            } else if (s.section == WtSection::Other && s.is_horizontal() &&
+                       (std::abs(s.a.x() - 0.75f) < 1e-2f || std::abs(s.b.x() - 0.75f) < 1e-2f)) {
+                if (s.is_horizontal() && s.length() > 10.f) {
+                    fill_wall_bot = std::min(fill_wall_bot, s.a.y());
+                    fill_wall_top = std::max(fill_wall_top, s.a.y());
+                }
+            }
+        }
+        REQUIRE(rib_count > 0);
+        REQUIRE(fill_wall_top > fill_wall_bot + 1.5f);
+        REQUIRE(rib_min_y - fill_wall_bot == Catch::Approx(0.5f * 0.75f).margin(0.02f));
+        REQUIRE(fill_wall_top - rib_max_y == Catch::Approx(0.5f * 0.75f).margin(0.02f));
+    }
+}
+
+TEST_CASE("WipeTower2 wtwRib vertical ribs stay constant across height, merged slabs, brim, and fillet", "[WipeTower2]")
+{
+    auto collect_outer_bounds = [](const std::vector<WipeTower::ToolChangeResult> &layer_tcrs,
+                                   bool &has_brim,
+                                   BoundingBoxf &brim_bbx,
+                                   BoundingBoxf &wall_bbx) {
+        has_brim = false;
+        brim_bbx = BoundingBoxf();
+        wall_bbx = BoundingBoxf();
+        for (const auto &tcr : layer_tcrs) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::Brim) {
+                    has_brim = true;
+                    brim_bbx.merge(seg.a.cast<double>());
+                    brim_bbx.merge(seg.b.cast<double>());
+                } else if (seg.section == WtSection::Other) {
+                    wall_bbx.merge(seg.a.cast<double>());
+                    wall_bbx.merge(seg.b.cast<double>());
+                }
+            }
+        }
+    };
+
+    for (bool fillet_enabled : {false, true}) {
+        DYNAMIC_SECTION("bambu merged slabs wtwRib fillet=" << fillet_enabled)
+        {
+            PrintConfig config                        = make_test_print_config({0.4, 0.6}, false);
+            config.wipe_tower_wall_type.value         = WipeTowerWallType::wtwRib;
+            config.wipe_tower_fillet_wall.value       = fillet_enabled;
+            config.wipe_tower_rib_width.value         = 3.0;
+            config.wipe_tower_extra_rib_length.value  = 4.0;
+            config.prime_tower_brim_width.value       = 2.0;
+            config.prime_tower_width.value            = 30.0;
+            PrintRegionConfig rc                      = make_test_region_config();
+
+            WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+            wt.set_extruder(0, config);
+            wt.set_extruder(1, config);
+            wt.set_tower_nozzle_diameter(0.4f);
+            wt.set_use_bambu_blocks(true);
+            wt.set_multi_diameter_print(true);
+            wt.set_foundation_required(true);
+            wt.set_tower_grid_reference_nozzle(0.4f);
+            wt.set_tower_grid_layer_height(0.2f);
+
+            // Vary purge volumes so layer 0 is deeper than upper layers and merged slabs are exercised.
+            wt.plan_toolchange(0.2f, 0.2f, 0, 1, 60.f);
+            wt.plan_toolchange(0.4f, 0.2f, 1, 0, 10.f);
+            wt.plan_toolchange(0.6f, 0.2f, 0, 0, 0.f);
+            wt.plan_toolchange(0.8f, 0.2f, 0, 1, 10.f);
+            wt.plan_toolchange(1.0f, 0.2f, 1, 0, 0.f);
+            wt.plan_toolchange(1.2f, 0.2f, 0, 1, 10.f);
+            wt.plan_toolchange(1.4f, 0.2f, 1, 0, 10.f);
+            wt.plan_toolchange(1.6f, 0.2f, 0, 1, 10.f);
+
+            std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+            wt.generate(res, lz_res);
+            REQUIRE(res.size() == 8);
+
+            std::vector<BoundingBoxf> layer_wall_bbxs;
+            std::vector<size_t>       wall_layer_ids;
+            int                       brim_layer_count = 0;
+            size_t                    first_brim_lid   = size_t(-1);
+            BoundingBoxf              first_layer_brim_bbx;
+            for (size_t lid = 0; lid < res.size(); ++lid) {
+                bool         has_brim = false;
+                BoundingBoxf brim_bbx, wall_bbx;
+                collect_outer_bounds(res[lid], has_brim, brim_bbx, wall_bbx);
+                if (has_brim) {
+                    ++brim_layer_count;
+                    if (first_brim_lid == size_t(-1)) {
+                        first_brim_lid       = lid;
+                        first_layer_brim_bbx = brim_bbx;
+                    }
+                }
+                if (wall_bbx.defined && wall_bbx.min.x() < -0.5) {
+                    layer_wall_bbxs.push_back(wall_bbx);
+                    wall_layer_ids.push_back(lid);
+                }
+            }
+
+            REQUIRE(layer_wall_bbxs.size() >= 3);
+            REQUIRE(brim_layer_count == 1);
+            REQUIRE(first_brim_lid == wall_layer_ids.front());
+            const BoundingBoxf &bottom_bbx = layer_wall_bbxs.front();
+            const BoundingBoxf &mid_bbx    = layer_wall_bbxs[layer_wall_bbxs.size() / 2];
+            const BoundingBoxf &top_bbx    = layer_wall_bbxs.back();
+
+            // Corner ribs extend beyond [0, width] x [0, depth] with zero taper bottom->mid->top.
+            REQUIRE(bottom_bbx.min.x() < -0.5);
+            REQUIRE(bottom_bbx.max.x() > wt.width() + 0.5);
+            REQUIRE(bottom_bbx.min.y() < -0.5);
+            REQUIRE(bottom_bbx.max.y() > wt.get_depth() + 0.5);
+
+            for (const BoundingBoxf *cmp : {&mid_bbx, &top_bbx}) {
+                REQUIRE(cmp->min.x() == Catch::Approx(bottom_bbx.min.x()).margin(0.05));
+                REQUIRE(cmp->max.x() == Catch::Approx(bottom_bbx.max.x()).margin(0.05));
+                REQUIRE(cmp->min.y() == Catch::Approx(bottom_bbx.min.y()).margin(0.05));
+                REQUIRE(cmp->max.y() == Catch::Approx(bottom_bbx.max.y()).margin(0.05));
+            }
+
+            // First-layer brim and m_first_layer_bbx enclose the non-tapering upper ribs.
+            const BoundingBoxf tower_bbx = wt.get_bbx();
+            REQUIRE(first_layer_brim_bbx.min.x() < bottom_bbx.min.x() - 0.5);
+            REQUIRE(first_layer_brim_bbx.max.x() > bottom_bbx.max.x() + 0.5);
+            REQUIRE(first_layer_brim_bbx.min.y() < bottom_bbx.min.y() - 0.5);
+            REQUIRE(first_layer_brim_bbx.max.y() > bottom_bbx.max.y() + 0.5);
+            REQUIRE(top_bbx.min.x() >= tower_bbx.min.x() - 0.05);
+            REQUIRE(top_bbx.max.x() <= tower_bbx.max.x() + 0.05);
+            REQUIRE(top_bbx.min.y() >= tower_bbx.min.y() - 0.05);
+            REQUIRE(top_bbx.max.y() <= tower_bbx.max.y() + 0.05);
+        }
+    }
+}
+
+TEST_CASE("WipeTower2 wtwRib short tower honors extra rib length without height taper clamp", "[WipeTower2]")
+{
+    // Tall extra rib length on a 1.2 mm tall tower would previously be clamped by max_printable_rib_length.
+    {
+        PrintConfig config                        = make_test_print_config({0.4, 0.4}, false);
+        config.wipe_tower_wall_type.value         = WipeTowerWallType::wtwRib;
+        config.wipe_tower_fillet_wall.value       = false;
+        config.wipe_tower_rib_width.value         = 50.0; // oversized to test min(depth, width)/2 clamp
+        config.wipe_tower_extra_rib_length.value  = 8.0;
+        config.prime_tower_brim_width.value       = 0.0;
+        config.prime_tower_width.value            = 30.0;
+        PrintRegionConfig rc                      = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 20.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.4f);
+
+        wt.plan_toolchange(0.4f, 0.4f, 0, 1, 20.f);
+        wt.plan_toolchange(0.8f, 0.4f, 1, 0, 20.f);
+        wt.plan_toolchange(1.2f, 0.4f, 0, 1, 20.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 3);
+
+        const float diagonal = std::sqrt(wt.get_depth() * wt.get_depth() + wt.width() * wt.width());
+        REQUIRE(wt.get_rib_length() == Catch::Approx(diagonal + 8.0f).margin(0.05f));
+        REQUIRE(wt.get_rib_width() <= std::min(wt.get_depth(), wt.width()) / 2.f + 1e-4f);
+    }
+
+    // Negative extra rib length still enforces m_rib_length >= diagonal.
+    {
+        PrintConfig config                        = make_test_print_config({0.4, 0.4}, false);
+        config.wipe_tower_wall_type.value         = WipeTowerWallType::wtwRib;
+        config.wipe_tower_rib_width.value         = 3.0;
+        config.wipe_tower_extra_rib_length.value  = -10.0;
+        PrintRegionConfig rc                      = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 20.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.4f);
+
+        wt.plan_toolchange(0.4f, 0.4f, 0, 1, 20.f);
+        wt.plan_toolchange(0.8f, 0.4f, 1, 0, 20.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        const float diagonal = std::sqrt(wt.get_depth() * wt.get_depth() + wt.width() * wt.width());
+        REQUIRE(wt.get_rib_length() >= diagonal - 1e-4f);
+    }
+}
+
+TEST_CASE("WipeTower2 legacy mode keeps wtwRib vertical and preserves wtwCone taper", "[WipeTower2]")
+{
+    auto wall_bounds_for_layer = [](const std::vector<WipeTower::ToolChangeResult> &layer_tcrs) {
+        BoundingBoxf bbx;
+        for (const auto &tcr : layer_tcrs) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::Other) {
+                    bbx.merge(seg.a.cast<double>());
+                    bbx.merge(seg.b.cast<double>());
+                }
+            }
+        }
+        return bbx;
+    };
+
+    SECTION("legacy wtwRib does not shrink m_y_shift or wt_box depth on sparser upper layers")
+    {
+        PrintConfig config                        = make_test_print_config({0.4, 0.4}, false);
+        config.wipe_tower_wall_type.value         = WipeTowerWallType::wtwRib;
+        config.wipe_tower_fillet_wall.value       = false;
+        config.wipe_tower_rib_width.value         = 3.0;
+        config.wipe_tower_extra_rib_length.value  = 4.0;
+        PrintRegionConfig rc                      = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 10.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(false);
+
+        wt.plan_toolchange(0.2f, 0.2f, 0, 1, 80.f);
+        wt.plan_toolchange(0.4f, 0.2f, 1, 0, 10.f);
+        wt.plan_toolchange(0.6f, 0.2f, 0, 1, 10.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 3);
+
+        const BoundingBoxf bot = wall_bounds_for_layer(res.front());
+        const BoundingBoxf top = wall_bounds_for_layer(res.back());
+        REQUIRE(bot.min.x() < -0.5);
+        REQUIRE(top.min.x() == Catch::Approx(bot.min.x()).margin(0.05));
+        REQUIRE(top.max.x() == Catch::Approx(bot.max.x()).margin(0.05));
+        REQUIRE(top.min.y() == Catch::Approx(bot.min.y()).margin(0.05));
+        REQUIRE(top.max.y() == Catch::Approx(bot.max.y()).margin(0.05));
+    }
+
+    SECTION("wtwCone still widens base relative to top")
+    {
+        PrintConfig config                  = make_test_print_config({0.4, 0.4}, false);
+        config.wipe_tower_wall_type.value   = WipeTowerWallType::wtwCone;
+        config.wipe_tower_cone_angle.value  = 45.0;
+        config.prime_tower_width.value      = 20.0;
+        PrintRegionConfig rc                = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.4f);
+
+        for (int i = 1; i <= 25; ++i) {
+            const float z = 0.4f * float(i);
+            wt.plan_toolchange(z, 0.4f, (i % 2) ? 0 : 1, (i % 2) ? 1 : 0, 15.f);
+        }
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 25);
+
+        const BoundingBoxf bot = wall_bounds_for_layer(res.front());
+        const BoundingBoxf top = wall_bounds_for_layer(res.back());
+        REQUIRE(bot.size().y() > top.size().y() + 1.0);
+    }
+}

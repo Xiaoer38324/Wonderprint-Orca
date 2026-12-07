@@ -208,6 +208,10 @@ public:
 		float               filament_minimal_purge_on_wipe_tower = 0.f;
         float               retract_length;
         float               retract_speed;
+        float               wipe_dist = 0.f;
+        bool                wipe_enabled = false;
+        float               retract_before_wipe = 0.f;
+        float               deretract_speed = 0.f;
         float               tower_interface_pre_extrusion_dist = 0.f;
         float               tower_interface_pre_extrusion_length = 0.f;
         float               tower_ironing_area = 4.f;
@@ -254,6 +258,7 @@ private:
 	size_t m_max_color_changes 	= 0; 	// Maximum number of color changes per layer.
     int    m_old_temperature    = -1;   // To keep track of what was the last temp that we set (so we don't issue the command when not neccessary)
     float  m_travel_speed       = 0.f;
+    float  m_wipe_speed         = 90.f;
 	float  m_infill_speed       = 0.f;
     float  m_wipe_tower_max_purge_speed   = 90.f;
 	float  m_perimeter_speed    = 0.f;
@@ -422,6 +427,30 @@ private:
     bool subpass_is_last() const { return m_subpass_index + 1 >= m_subpass_count; }
     // Shared tower line width used for planning and generation (the widest participating nozzle).
     float plan_width() const { return std::max(m_plan_perimeter_width, m_perimeter_width); }
+    float outer_wall_half_width() const { return 0.5f * plan_width(); }
+    float block_line_width(int block_key) const
+    {
+        const float diam = decode_block_nozzle(block_key);
+        return diam > WT_EPSILON ? Width_To_Nozzle_Ratio * diam : m_perimeter_width;
+    }
+    float bambu_wipe_eff_width(size_t tool, bool first_layer) const
+    {
+        return tool_line_width(tool) * (first_layer ? std::max(1.f, m_extra_flow) : 1.f);
+    }
+    static constexpr float WT_BAMBU_WIPE_START_INSET = 4.f;
+    static int bambu_wipe_line_count(float wipe_len, float usable_width)
+    {
+        if (wipe_len <= 1e-3f)
+            return 0;
+        const float first_line = std::max(1.f, usable_width - WT_BAMBU_WIPE_START_INSET);
+        if (wipe_len <= first_line + 1e-3f)
+            return 1;
+        return 1 + int(std::ceil((wipe_len - first_line) / std::max(1.f, usable_width)));
+    }
+    static float strip_envelope_depth(int line_count, float dy, float eff_line_width)
+    {
+        return line_count <= 0 ? 0.f : float(line_count - 1) * dy + eff_line_width;
+    }
     // Minimum X inset from the outer-wall centerline (X = 0 / X = m_wipe_tower_width) so an inner
     // extrusion of width `tool_width` never invades a wider outer wall (up to `plan_width()`).
     float inner_box_x_inset(float tool_width) const {
@@ -637,10 +666,15 @@ private:
     WipeTower::ToolChangeResult finish_block_bambu(const WipeTowerBlock &block, int filament_id, bool extrude_fill);
     WipeTower::ToolChangeResult finish_block_solid_bambu(const WipeTowerBlock &block, int filament_id, bool extrude_fill,
                                                          WipeTowerLayerType layer_type);
-    WipeTower::ToolChangeResult merge_tcr_bambu(WipeTower::ToolChangeResult &first, WipeTower::ToolChangeResult &second) const;
+    WipeTower::ToolChangeResult merge_tcr_bambu(WipeTower::ToolChangeResult &first, WipeTower::ToolChangeResult &second, bool direct_to_outer_wall = false) const;
     Vec2f get_next_pos_bambu(size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box, float wipe_length, bool solid_toolchange) const;
     void  toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &cleaning_box, float wipe_length,
                                 bool solid_toolchange, bool interface_layer, float extra_extrusion_mm);
+    void  emit_fill_box_grid_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &path_box,
+                                    float fill_width, float slab_height, float feedrate, bool first_layer,
+                                    bool extrude_fill_wall, bool extrude_fill, bool solid_infill,
+                                    float retract_length, float retract_speed, float travel_speed,
+                                    std::vector<Vec2f> &finish_rect_wipe_path) const;
     float calc_tower_feedrate_bambu(size_t tool, float flow, bool first_layer, bool is_wall = false) const;
     std::pair<float, float> block_front_back_offsets() const;
     // Set while generating a Local-Z pass toolchange so tool_change() uses its

@@ -2,6 +2,7 @@
 #define WipeTower_
 
 #include <cmath>
+#include <limits>
 #include <string>
 #include <sstream>
 #include <utility>
@@ -36,6 +37,73 @@ public:
     static Polygon                      rib_section(float width, float depth, float rib_length, float rib_width, bool fillet_wall);
     static Vec2f                        move_box_inside_box(const BoundingBox &box1, const BoundingBox &box2, int offset = 0);
     static Polygon                      rounding_polygon(Polygon &polygon, double rounding = 2., double angle_tol = 30. / 180. * PI);
+    static void                         relocate_polygon_seam(Polygon &polygon, const Vec2f &ref_pos, float min_straight_len = 5.f);
+
+    template<typename SegmentT>
+    static int select_closed_loop_start_idx(const std::vector<SegmentT> &segments, const Vec2f &anchor, float min_straight_len = 5.f)
+    {
+        if (segments.empty())
+            return 0;
+        const int  n                = int(segments.size());
+        const bool is_closed        = (n >= 2) && ((segments.front().start - segments.back().end).norm() < 0.05f);
+        auto       closest_fallback = [&]() {
+            int   best_idx  = 0;
+            float best_dist = std::numeric_limits<float>::max();
+            for (int i = 0; i < n; ++i) {
+                const float d = (segments[i].start - anchor).squaredNorm();
+                if (d < best_dist) {
+                    best_dist = d;
+                    best_idx  = i;
+                }
+            }
+            return best_idx;
+        };
+        if (!is_closed)
+            return closest_fallback();
+
+        float max_straight_len = 0.f;
+        for (const SegmentT &seg : segments) {
+            if (!seg.is_arc)
+                max_straight_len = std::max(max_straight_len, (seg.end - seg.start).norm());
+        }
+        if (max_straight_len <= 1e-4f)
+            return closest_fallback();
+
+        const float desired     = std::max(min_straight_len, 5.f);
+        const float threshold   = (max_straight_len >= desired)
+                                      ? desired
+                                      : std::max(std::min(min_straight_len, max_straight_len), 0.85f * max_straight_len);
+        const float split_floor = std::min(threshold, std::max(min_straight_len, 3.f));
+
+        auto closes_on_qualifying = [&](int start_idx) {
+            const int prev = (start_idx + n - 1) % n;
+            return !segments[prev].is_arc && ((segments[prev].end - segments[prev].start).norm() >= threshold - 1e-3f);
+        };
+
+        // Keep start_idx == 0 when the caller already rotated/split the contour onto a qualifying straight edge.
+        if (!segments.back().is_arc && !segments.front().is_arc &&
+            (segments.back().end - segments.back().start).norm() >= split_floor - 1e-3f &&
+            (segments.front().end - segments.front().start).norm() >= split_floor - 1e-3f)
+            return 0;
+        if (closes_on_qualifying(0) && max_straight_len < 2.f * std::max(min_straight_len, 3.f))
+            return 0;
+
+        int   best_idx  = -1;
+        float best_dist = std::numeric_limits<float>::max();
+        bool  best_both = false;
+        for (int i = 0; i < n; ++i) {
+            if (!closes_on_qualifying(i))
+                continue;
+            const bool  both_straight = !segments[i].is_arc;
+            const float d             = (segments[i].start - anchor).squaredNorm();
+            if (best_idx < 0 || (both_straight && !best_both) || (both_straight == best_both && d < best_dist)) {
+                best_idx  = i;
+                best_dist = d;
+                best_both = both_straight;
+            }
+        }
+        return best_idx >= 0 ? best_idx : closest_fallback();
+    }
     struct Extrusion
     {
 		Extrusion(const Vec2f &pos, float width, unsigned int tool) : pos(pos), width(width), tool(tool) {}

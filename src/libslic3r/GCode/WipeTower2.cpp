@@ -879,27 +879,28 @@ public:
                                  (pos() == fill_box.ru ? fill_box.lu : fill_box.ld)));
             finish_rect_wipe_path.emplace_back(pos());
             finish_rect_wipe_path.emplace_back(target);
-        } else if (height > 1e-3f) {
-            Vec2f p0 = fill_box.ld;
-            Vec2f p1 = fill_box.rd;
+        } else {
+            const float y_mid = 0.5f * (fill_box.ld.y() + fill_box.lu.y());
+            Vec2f p0(fill_box.ld.x(), y_mid);
+            Vec2f p1(fill_box.rd.x(), y_mid);
             if (std::abs(x() - p0.x()) > std::abs(x() - p1.x()))
                 std::swap(p0, p1);
             travel(p0.x(), y());
             travel(x(), p0.y());
             extrude(p1, f);
-            const Vec2f target = (pos() == fill_box.ld ? fill_box.rd : fill_box.ld);
+            const Vec2f target = (pos() == p0 ? p1 : p0);
             finish_rect_wipe_path.emplace_back(pos());
             finish_rect_wipe_path.emplace_back(target);
         }
         return *this;
     }
 
-    WipeTowerWriter2& polygon(const Polygon& wall_polygon, const float f = 0.f)
+    WipeTowerWriter2& polygon(const Polygon& wall_polygon, const float f = 0.f, float min_straight_len = 5.f)
     {
         if (wall_polygon.points.size() < 3)
             return *this;
         Polylines pls{to_polyline(wall_polygon)};
-        generate_path(pls, f, 0.f, 0.f, false, false);
+        generate_path(pls, f, 0.f, 0.f, false, false, min_straight_len);
         return *this;
     }
 
@@ -1102,6 +1103,30 @@ public:
         return add_wipe_point(Vec2f(x, y));
     }
 
+    WipeTowerWriter2& add_wipe_path(const Polygon& polygon, double wipe_dist)
+    {
+        if (polygon.points.size() < 2)
+            return *this;
+        int      closest_idx = polygon.closest_point_index(scaled(m_current_pos));
+        Polyline wipe_path   = polygon.split_at_index(closest_idx);
+        wipe_path.reverse();
+        double remaining = std::max(wipe_dist, 2.0);
+        Vec2f  prev_pt   = m_current_pos;
+        add_wipe_point(prev_pt);
+        for (int i = 0; i < int(wipe_path.size()); ++i) {
+            const Vec2f pt  = unscaled<float>(wipe_path[i]);
+            const float seg = (pt - prev_pt).norm();
+            if (seg <= float(EPSILON))
+                continue;
+            add_wipe_point(pt);
+            remaining -= seg;
+            prev_pt = pt;
+            if (remaining <= EPSILON)
+                break;
+        }
+        return *this;
+    }
+
     void spiral_flat_ironing(const Vec2f &center, float area, float step_length, float feedrate)
     {
         float edge_length = std::sqrt(area);
@@ -1209,21 +1234,8 @@ public:
         return extrude_arc_explicit(arc, f, false, limit_flow);
     }
 
-    void              generate_path(Polylines& pls, float feedrate, float retract_length, float retract_speed, bool used_fillet, bool snap_initial_pos = false)
+    void              generate_path(Polylines& pls, float feedrate, float retract_length, float retract_speed, bool used_fillet, bool snap_initial_pos = false, float min_straight_len = 5.f, float seam_overlap = 0.f)
     {
-        auto get_closet_idx = [this](std::vector<Segment>& corners) -> int {
-            Vec2f anchor{this->m_current_pos.x(), this->m_current_pos.y()};
-            int   closestIndex = -1;
-            float minDistance  = std::numeric_limits<float>::max();
-            for (int i = 0; i < corners.size(); ++i) {
-                float distance = (corners[i].start - anchor).squaredNorm();
-                if (distance < minDistance) {
-                    minDistance  = distance;
-                    closestIndex = i;
-                }
-            }
-            return closestIndex;
-        };
         std::vector<Segment> segments;
         if (m_enable_arc_fitting) {
             for (auto& pl : pls)
@@ -1261,14 +1273,22 @@ public:
         if (segments.empty())
             return;
 
-        int index_of_closest = get_closet_idx(segments);
+        int index_of_closest = WipeTower::select_closed_loop_start_idx(segments, m_current_pos, min_straight_len);
         int i                = index_of_closest;
         if (snap_initial_pos && m_extrusions.empty()) {
             // Snap the TCR entry position directly to the first actual perimeter vertex so we never
             // lower Z and deretract at the hollow tower origin (0, 0) before dragging to the wall.
             set_initial_position(segments[i].start, m_wipe_tower_width, m_wipe_tower_depth, m_internal_angle);
         } else {
+            // Do not drag the nozzle to the wall start with the melt chamber still pressurized: that
+            // wipes the bead off at the seam and leaves a notch for the first extrusion to fill up
+            // again. Retract before the positioning move and restore it on arrival.
+            const bool retract_before_travel = !m_extrusions.empty() && retract_length > 0.f;
+            if (retract_before_travel)
+                retract(retract_length, retract_speed);
             travel(segments[i].start); // travel to the closest points
+            if (retract_before_travel)
+                retract(-retract_length, retract_speed);
         }
         segments[i].is_arc ? extrude_arc(segments[i].arcsegment, feedrate) : extrude(segments[i].end, feedrate);
         do {
@@ -1285,6 +1305,17 @@ public:
             }
             segments[i].is_arc ? extrude_arc(segments[i].arcsegment, feedrate) : extrude(segments[i].end, feedrate);
         } while (1);
+
+        if (seam_overlap > EPSILON) {
+            // The closed loop ends exactly on its first vertex, so the start and the end only meet at
+            // a single point. Extend the path along the first segment by a fraction of a bead so the
+            // two ends fuse instead of leaving a butt joint that the following retract / wipe turns
+            // into a visible notch.
+            const Segment &first = segments[index_of_closest];
+            Vec2f          dir   = first.end - first.start;
+            if (dir.norm() > float(EPSILON))
+                extrude(first.start + dir.normalized() * seam_overlap, feedrate);
+        }
     }
 
 private:
@@ -1411,6 +1442,12 @@ WipeTower2::WipeTower2(const PrintConfig& config, const PrintRegionConfig& defau
     m_enable_tower_interface_cooldown_during_tower(config.enable_tower_interface_cooldown_during_tower.value)
 {
     m_z_offset = float(config.z_offset.value);
+    {
+        double cfg_wipe_speed = std::max(10.0, default_region_config.wipe_speed.get_abs_value(double(config.travel_speed.value)));
+        if (m_wipe_tower_max_purge_speed > WT_EPSILON)
+            cfg_wipe_speed = std::min(cfg_wipe_speed, double(m_wipe_tower_max_purge_speed));
+        m_wipe_speed = float(cfg_wipe_speed);
+    }
     // Read absolute value of first layer speed, if given as percentage,
     // it is taken over following default. Speeds from config are not
     // easily accessible here.
@@ -1559,8 +1596,12 @@ void WipeTower2::set_extruder(size_t idx, const PrintConfig& config)
     m_used_filament_length.resize(std::max(m_used_filament_length.size(), idx + 1)); // makes sure that the vector is big enough so we don't have to check later
     m_tool_appeared.resize(std::max(m_tool_appeared.size(), idx + 1), 0);
 
-    m_filpar[idx].retract_length = config.retraction_length.get_at(idx);
-    m_filpar[idx].retract_speed  = config.retraction_speed.get_at(idx);
+    m_filpar[idx].retract_length      = config.retraction_length.get_at(idx);
+    m_filpar[idx].retract_speed       = config.retraction_speed.get_at(idx);
+    m_filpar[idx].wipe_dist           = config.wipe_distance.get_at(idx);
+    m_filpar[idx].wipe_enabled        = config.wipe.get_at(idx);
+    m_filpar[idx].retract_before_wipe = std::clamp(float(config.retract_before_wipe.get_at(idx) * 0.01), 0.f, 1.f);
+    m_filpar[idx].deretract_speed     = config.deretraction_speed.get_at(idx);
 }
 
 void WipeTower2::set_tower_nozzle_diameter(float diameter)
@@ -1729,16 +1770,11 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
     // Multi nozzle diameter: ramming uses the old nozzle's width, the purge wipe the new one, and the
     // layer is built as k vertical sub-passes when it is thicker than the new nozzle's maximum bead.
     const size_t new_tool    = tool != (unsigned int)(-1) ? tool : old_tool;
-    // A toolchanger does not run a filament load (no E10) the first time a nozzle appears, so its first
-    // wipe line is under-extruded by the oozing during preheat. Add a small extra extrusion scaled by nozzle area.
-    const bool  first_appearance = tool != (unsigned int)(-1) && new_tool < m_tool_appeared.size() &&
-                                   m_tool_appeared[new_tool] == 0;
+    // First-appearance priming is now handled by GCodeWriter::set_idle_extruders_retracted_for_toolchange
+    // + gcodegen.unretract() (G1 E<retract_length_toolchange>), so do not add extra wipe priming here.
     if (new_tool < m_tool_appeared.size())
         m_tool_appeared[new_tool] = 1;
-    const float d_ratio = tool_nozzle_diameter(new_tool) / 0.4f;
-    const float first_wipe_extra = (first_appearance && !m_semm)
-        ? std::clamp(0.75f * d_ratio * d_ratio, 0.15f, 1.0f)
-        : 0.f;
+    const float first_wipe_extra = 0.f;
     const float  saved_width = m_perimeter_width;
     const float  saved_height = m_layer_height;
     const float  saved_flow   = m_extrusion_flow;
@@ -1834,7 +1870,7 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
         // last row into the sparse fill.
         const bool do_ramming = (m_semm && m_enable_filament_ramming) || m_filpar[old_tool].multitool_ramming;
         if (do_ramming)
-            writer.fast_travel(Vec2f(writer.x(), writer.y() - m_perimeter_width));
+            writer.fast_travel(Vec2f(writer.x(), writer.y() - tool_line_width(old_tool)));
         else
             writer.fast_travel(Vec2f(cleaning_box.ld.x(),
                                      cleaning_box.ld.y() + m_depth_traversed + 0.5f * m_perimeter_width * m_extra_flow));
@@ -1893,8 +1929,8 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
                 writer.set_extruder_temp(base_temp, false);
         }
         // Release the melt pressure and retract while still wiping inside the purge strip,
-        // before the planner queue is flushed below (G4 S0). The retraction length is
-        // reported through the TCR so the outer G-code generator does not retract again.
+        // before the planner queue is flushed below (G4 S0 on Marlin / single extruder MMU only). The
+        // retraction length is reported through the TCR so the outer G-code generator does not retract again.
         end_retracted = retract_at_toolchange_end(writer, cleaning_box, new_tool);
         writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Tower_End) + "\n");
         ++ m_num_tool_changes;
@@ -1905,10 +1941,14 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
 
 	if (m_set_extruder_trimpot)
 		writer.set_extruder_trimpot(550);    // Reset the extruder current to a normal value.
+    // Klipper / RRF multi-head machines must not stall in place right before the Z lift; only
+    // Marlin and single extruder MMU need the planner queue drained with G4 S0.
+    const bool need_planner_flush = m_semm || m_gcode_flavor == gcfMarlinLegacy || m_gcode_flavor == gcfMarlinFirmware;
 	writer.speed_override_restore();
-    writer.feedrate(m_travel_speed * 60.f)
-          .flush_planner_queue()
-          .reset_extruder()
+    writer.feedrate(m_travel_speed * 60.f);
+    if (need_planner_flush)
+        writer.flush_planner_queue();
+    writer.reset_extruder()
           .append("; CP TOOLCHANGE END\n"
                   ";------------------\n"
                   "\n\n");
@@ -1973,7 +2013,7 @@ void WipeTower2::toolchange_Unload(
     const float line_width = ramming_line_width();       // desired ramming line thickness
 	const float y_step = line_width * m_filpar[m_current_tool].ramming_step_multiplicator * m_extra_spacing_ramming; // spacing between lines in mm
 
-    const Vec2f ramming_start_pos = Vec2f(xl, cleaning_box.ld.y() + m_depth_traversed + y_step/2.f);
+    const Vec2f ramming_start_pos = Vec2f(xl, cleaning_box.ld.y() + m_depth_traversed + (m_use_bambu_blocks ? 0.5f * line_width : y_step / 2.f));
 
     writer.append("; CP TOOLCHANGE UNLOAD\n")
         .change_analyzer_line_width(line_width);
@@ -2114,8 +2154,11 @@ void WipeTower2::toolchange_Unload(
         if (m_is_mk4mmu3)
             writer.disable_linear_advance();
 
+        float cool_y = writer.y() + y_step;
+        if (m_use_bambu_blocks)
+            cool_y = std::min(cool_y, cleaning_box.lu.y() - 0.5f * line_width);
         writer.suppress_preview()
-              .travel(writer.x(), writer.y() + y_step);
+              .travel(writer.x(), cool_y);
         old_x = writer.x();
         turning_point = xr-old_x > old_x-xl ? xr : xl;
         float stamping_dist_e = m_filpar[m_current_tool].filament_stamping_distance + m_cooling_tube_length / 2.f;
@@ -2214,6 +2257,14 @@ void WipeTower2::toolchange_Change(
                              + never_skip_tag() + "\n"
     );
 
+    // Marlin and single extruder MMU need the queue drained before the deretraction, but the dwell
+    // must happen *before* it: a G4 S0 placed after the deretraction leaves the nozzle standing still
+    // under pressure at the tower origin, so a multi-head machine's large nozzle drools a blob there.
+    // Klipper / RRF multi-head paths therefore emit no G4 S0 at this point at all.
+    const bool need_planner_flush = m_semm || m_gcode_flavor == gcfMarlinLegacy || m_gcode_flavor == gcfMarlinFirmware;
+    if (need_planner_flush)
+        writer.flush_planner_queue();
+
     writer.append("[deretraction_from_wipe_tower_generator]");
 
     // The toolchange Tn command will be inserted later, only in case that the user does
@@ -2221,9 +2272,7 @@ void WipeTower2::toolchange_Change(
 	writer.set_tool(new_tool); // This outputs nothing, the writer just needs to know the tool has changed.
     // writer.append("[filament_start_gcode]\n");
 
-
-	writer.flush_planner_queue();
-	m_current_tool = new_tool;
+    m_current_tool = new_tool;
 }
 
 void WipeTower2::toolchange_Load(
@@ -2372,11 +2421,11 @@ void WipeTower2::toolchange_Wipe(
     writer.change_analyzer_line_width(m_perimeter_width);
 }
 
-// Retract at the end of a toolchange, before the caller flushes the planner queue with G4 S0.
+// Retract at the end of a toolchange, before the caller may flush the planner queue with G4 S0.
 // The nozzle has just been wiping at full pressure: stopping it dead (G4 S0) and retracting
 // afterwards leaves a blob on the purge strip and lets the pressure push filament out while the
-// head is stationary. Wipe a short distance back over the last purge row while retracting most
-// of the length, then finish the retraction in place.
+// head is stationary. Do the whole retraction while moving back over the last purge row, then drag
+// the nozzle tip sideways without extruding to cut the string before the head lifts.
 float WipeTower2::retract_at_toolchange_end(WipeTowerWriter2 &writer,
                                             const WipeTower::box_coordinates &cleaning_box,
                                             size_t tool)
@@ -2391,23 +2440,27 @@ float WipeTower2::retract_at_toolchange_end(WipeTowerWriter2 &writer,
         ? m_filpar[tool].retract_speed * 60.f
         : 1800.f;
 
-    const float xl       = cleaning_box.ld.x();
-    const float xr       = cleaning_box.rd.x();
-    const float x_mid    = 0.5f * (xl + xr);
-    const float max_back = std::max(0.f, 0.5f * (xr - xl) - m_perimeter_width);
-    const float back     = std::min(3.f, max_back);
-    // Retract most of the length while moving back over material that has just been purged;
-    // the remainder is a short stationary retraction. Both are well inside the purge strip.
-    const float e_wipe = 0.6f * retract_length;
-    const float e_hold = retract_length - e_wipe;
-    if (back > 0.1f && e_wipe > WT_EPSILON) {
-        const float dir = (writer.x() >= x_mid) ? -1.f : 1.f;
-        writer.extrude_explicit(writer.x() + dir * back, writer.y(), -e_wipe, retract_feed, false, false);
-    } else if (e_wipe > WT_EPSILON) {
-        writer.retract(e_wipe, retract_feed);
-    }
-    if (e_hold > WT_EPSILON)
-        writer.retract(e_hold, retract_feed);
+    const float xl    = cleaning_box.ld.x();
+    const float xr    = cleaning_box.rd.x();
+    const float x_mid = 0.5f * (xl + xr);
+    // Wipe back towards the inside of the purge strip, never leaving its safe x range.
+    const float dir        = (writer.x() >= x_mid) ? -1.f : 1.f;
+    const float avail_back = std::max(0.f, dir < 0.f ? (writer.x() - (xl + m_perimeter_width))
+                                                     : ((xr - m_perimeter_width) - writer.x()));
+
+    // First segment: the complete retraction happens while the nozzle is still moving.
+    const float retract_wipe = std::min(2.5f, avail_back);
+    if (retract_wipe > 0.1f)
+        writer.extrude_explicit(writer.x() + dir * retract_wipe, writer.y(), -retract_length, retract_feed, false, false);
+    else
+        writer.retract(retract_length, retract_feed);
+
+    // Second segment: keep moving without extrusion or retraction so the string is cut
+    // mechanically instead of being pulled up vertically into a spike.
+    const float dry_wipe = std::min(2.5f, std::max(0.f, avail_back - retract_wipe));
+    if (dry_wipe > 0.1f)
+        writer.travel(writer.x() + dir * dry_wipe, writer.y(), std::max(10.f, m_wipe_speed) * 60.f);
+
     return retract_length;
 }
 
@@ -2532,18 +2585,25 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_single()
     float                      feedrate      = first_layer ? m_first_layer_speed * 60.f : std::min(m_wipe_tower_max_purge_speed * 60.f, m_infill_speed * 60.f);
     if (m_enable_tower_interface_features && m_prev_layer_had_interface)
         feedrate = std::min(feedrate, 20.f * 60.f);
+
+    // Real retract / travel parameters of the current extruder for the sparse grid hops.
+    const bool  has_filpar     = m_current_tool < m_filpar.size();
+    const float retract_length = (has_filpar && m_filpar[m_current_tool].retract_length > WT_EPSILON) ? m_filpar[m_current_tool].retract_length : 0.4f;
+    const float retract_speed  = (has_filpar && m_filpar[m_current_tool].retract_speed > WT_EPSILON) ? m_filpar[m_current_tool].retract_speed * 60.f : 1800.f;
+    const float travel_speed   = (m_travel_speed > WT_EPSILON) ? m_travel_speed * 60.f : 30000.f;
     float current_depth = m_layer_info->depth - m_layer_info->toolchanges_depth();
     // The shell is built up to the planned (widest nozzle) width, so the fill must start inside that band
     // even when a finer tool is drawing the layer.
     const float shell_inset = plan_width();
-    WipeTower::box_coordinates fill_box(Vec2f(shell_inset, m_layer_info->depth-(current_depth-shell_inset)),
-                             m_wipe_tower_width - 2 * shell_inset, current_depth-shell_inset);
+    const bool  toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
+    const float wipe_to_fill_pad     = toolchanges_on_layer ? (0.5f * m_perimeter_width) : 0.f;
+    WipeTower::box_coordinates fill_box(Vec2f(shell_inset, m_layer_info->depth - (current_depth - shell_inset) + wipe_to_fill_pad),
+                             m_wipe_tower_width - 2 * shell_inset,
+                             std::max(0.f, current_depth - shell_inset - wipe_to_fill_pad));
 
 
     writer.set_initial_position((m_left_to_right ? fill_box.ru : fill_box.lu), // so there is never a diagonal travel
                                  m_wipe_tower_width, m_wipe_tower_depth, m_internal_rotation);
-
-    bool toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
 
     // inner perimeter of the sparse section, if there is space for it:
     if (fill_box.ru.y() - fill_box.rd.y() > m_perimeter_width - WT_EPSILON)
@@ -2554,55 +2614,69 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_single()
     if (writer.y() > fill_box.ld.y()+EPSILON) writer.travel(writer.x(),fill_box.ld.y());
 
     // Extrude infill to support the material to be printed above.
-    const float dy = (fill_box.lu.y() - fill_box.ld.y() - m_perimeter_width);
+    // Is there a soluble filament wiped/rammed at the next layer?
+    // If so, the infill should not be sparse.
+    bool solid_infill = m_layer_info+1 == m_plan.end()
+                      ? false
+                      : std::any_of((m_layer_info+1)->tool_changes.begin(),
+                                    (m_layer_info+1)->tool_changes.end(),
+                                        [this](const WipeTowerInfo::ToolChange& tch) {
+                                   return m_filpar[tch.new_tool].is_soluble
+                                       || m_filpar[tch.old_tool].is_soluble;
+                                        });
+    solid_infill |= first_layer && m_adhesion;
+
+    const float y_anchor = std::max(0.5f * m_perimeter_width, extrusion_spacing_for(m_layer_height, m_perimeter_width));
+    const float inner_y0 = fill_box.ld.y() + y_anchor;
+    const float inner_y1 = fill_box.lu.y() - y_anchor;
+    const float rib_y0   = fill_box.ld.y() + 0.5f * m_perimeter_width;
+    const float rib_y1   = fill_box.lu.y() - 0.5f * m_perimeter_width;
+    const float rib_len  = rib_y1 - rib_y0;
+    const float dy       = (fill_box.lu.y() - fill_box.ld.y() - m_perimeter_width);
     float left = fill_box.lu.x() + 2*m_perimeter_width;
     float right = fill_box.ru.x() - 2 * m_perimeter_width;
-    if (dy > m_perimeter_width)
+    const bool do_solid  = solid_infill && dy > m_perimeter_width && inner_y1 > inner_y0 + WT_EPSILON && right >= left - WT_EPSILON;
+    const bool do_sparse = !solid_infill && rib_len >= std::max(1.0f, 1.5f * m_perimeter_width) && right - left >= m_perimeter_width;
+    if (do_solid || do_sparse)
     {
-        writer.fast_travel(fill_box.ld + Vec2f(m_perimeter_width * 2, 0.f))
+        writer.fast_travel(Vec2f(fill_box.ld.x() + m_perimeter_width * 2, do_solid ? inner_y0 : rib_y0))
             .append(";--------------------\n"
                     "; CP EMPTY GRID START\n")
             .comment_with_value(" layer #", m_num_layer_changes + 1);
 
-        // Is there a soluble filament wiped/rammed at the next layer?
-        // If so, the infill should not be sparse.
-        bool solid_infill = m_layer_info+1 == m_plan.end()
-                          ? false
-                          : std::any_of((m_layer_info+1)->tool_changes.begin(),
-                                        (m_layer_info+1)->tool_changes.end(),
-                                            [this](const WipeTowerInfo::ToolChange& tch) {
-                                       return m_filpar[tch.new_tool].is_soluble
-                                           || m_filpar[tch.old_tool].is_soluble;
-                                            });
-        solid_infill |= first_layer && m_adhesion;
-
-        if (solid_infill) {
+        if (do_solid) {
             float sparse_factor = 1.5f; // 1=solid, 2=every other line, etc.
             if (first_layer) { // the infill should touch perimeters
                 left  -= m_perimeter_width;
                 right += m_perimeter_width;
                 sparse_factor = 1.f;
+                writer.travel(left, inner_y0);
             }
-            float y = fill_box.ld.y() + m_perimeter_width;
-            int n = dy / (m_perimeter_width * sparse_factor);
-            float spacing = (dy-m_perimeter_width)/(n-1);
-            int i=0;
-            for (i=0; i<n; ++i) {
-                writer.extrude(writer.x(), y, feedrate)
-                      .extrude(i%2 ? left : right, y);
+            const float span_y = std::max(0.f, inner_y1 - inner_y0);
+            const int   n      = std::max(1, int(span_y / (m_perimeter_width * sparse_factor)) + 1);
+            const float spacing = n > 1 ? span_y / float(n - 1) : 0.f;
+            float y = inner_y0;
+            for (int i=0; i<n; ++i) {
+                writer.extrude(writer.x(), (i == n - 1 && n > 1) ? inner_y1 : y, feedrate)
+                      .extrude(i%2 ? left : right, (i == n - 1 && n > 1) ? inner_y1 : y);
                 y = y + spacing;
             }
-            writer.extrude(writer.x(), fill_box.lu.y());
         } else {
             // Extrude an inverse U at the left of the region and the sparse infill.
-            writer.extrude(fill_box.lu + Vec2f(m_perimeter_width * 2, 0.f), feedrate);
+            writer.extrude(left, rib_y1, feedrate);
 
-            const int n = 1+int((right-left)/m_bridging);
-            const float dx = (right-left)/n;
+            const int   max_n = std::max(1, int((right - left) / m_perimeter_width));
+            const int   n     = std::clamp(1 + int((right - left) / std::max(m_bridging, m_perimeter_width)), 1, max_n);
+            const float dx    = (right - left) / float(n);
             for (int i=1;i<=n;++i) {
                 float x=left+dx*i;
-                writer.travel(x,writer.y());
-                writer.extrude(x,i%2 ? fill_box.rd.y() : fill_box.ru.y());
+                if (std::abs(x - writer.x()) > 1.5f)
+                    writer.fast_travel(Vec2f(x, writer.y()), retract_length, retract_speed, travel_speed);
+                else
+                    writer.travel(x, writer.y(), travel_speed);
+                // travel()/load() overwrite the modal feedrate with the travel / retract speed,
+                // so the vertical grid line has to pass feedrate again explicitly.
+                writer.extrude(x, i%2 ? rib_y0 : rib_y1, feedrate);
             }
         }
 
@@ -2621,29 +2695,32 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_single()
         bool infill_cone = first_layer && m_wipe_tower_width > 2 * spacing && m_wipe_tower_depth > 2 * spacing;
         poly = generate_support_cone_wall(writer, wt_box, feedrate, infill_cone, spacing);
     } else {
-        WipeTower::box_coordinates wt_box(Vec2f(0.f, 0.f), m_wipe_tower_width, m_layer_info->depth + plan_width());
+        const float wt_depth = (m_wall_type == (int)wtwRib) ? m_wipe_tower_depth : (m_layer_info->depth + plan_width());
+        WipeTower::box_coordinates wt_box(Vec2f(0.f, 0.f), m_wipe_tower_width, wt_depth);
         poly = generate_support_rib_wall(writer, wt_box, feedrate, first_layer, m_wall_type == (int)wtwRib, true, false);
     }
 
+    const float wipe_dist = m_current_tool < m_filpar.size() ? m_filpar[m_current_tool].wipe_dist : 0.f;
+    Polygon     wipe_poly = poly;
+
     // Multi nozzle diameter: keep the shell the same thickness for every tool. The planned width is the
-    // widest nozzle's line width; a finer tool adds inner loops until its narrower beads add up to it.
+    // widest nozzle's line width; a finer tool adds inner loops until its narrower beads fit inside it.
     if (plan_width() > m_perimeter_width + WT_EPSILON) {
         Polygon shell_poly = poly;
-        const int shell_loops = std::max(1, int(std::ceil(plan_width() / m_perimeter_width - WT_EPSILON)));
+        const int shell_loops = std::max(1, int(std::floor(plan_width() / m_perimeter_width + WT_EPSILON)));
         for (int shell_idx = 1; shell_idx < shell_loops; ++shell_idx) {
             Polygons shrunk = offset(shell_poly, -scale_(m_perimeter_width));
             if (shrunk.empty())
                 break;
             shell_poly = shrunk.front();
-            int cp = shell_poly.closest_point_index(Point::new_scale(writer.x(), writer.y()));
-            writer.travel(unscale(shell_poly.points[cp]).cast<float>());
-            for (int j = cp + 1; true; ++j) {
-                if (j == int(shell_poly.points.size()))
-                    j = 0;
+            if (shell_poly.points.size() < 3)
+                continue;
+            WipeTower::relocate_polygon_seam(shell_poly, writer.pos(), wipe_dist);
+            writer.travel(unscale(shell_poly.points.front()).cast<float>());
+            for (size_t j = 1; j < shell_poly.points.size(); ++j)
                 writer.extrude(unscale(shell_poly.points[j]).cast<float>());
-                if (j == cp)
-                    break;
-            }
+            writer.extrude(unscale(shell_poly.points.front()).cast<float>());
+            wipe_poly = shell_poly;
         }
     }
 
@@ -2658,16 +2735,18 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_single()
         size_t loops_num = (brim_width + spacing / 2.f) / spacing;
         
         for (size_t i = 0; i < loops_num; ++ i) {
-            poly = offset(poly, scale_(spacing)).front();
-            int cp = poly.closest_point_index(Point::new_scale(writer.x(), writer.y()));
-            writer.travel(unscale(poly.points[cp]).cast<float>());
-            for (int i=cp+1; true; ++i ) {
-                if (i==int(poly.points.size()))
-                    i = 0;
-                writer.extrude(unscale(poly.points[i]).cast<float>());
-                if (i == cp)
-                    break;
-            }
+            Polygons expanded = offset(poly, scale_(spacing));
+            if (expanded.empty())
+                break;
+            poly = std::move(expanded.front());
+            if (poly.points.size() < 3)
+                continue;
+            WipeTower::relocate_polygon_seam(poly, writer.pos(), wipe_dist);
+            writer.travel(unscale(poly.points.front()).cast<float>());
+            for (size_t j = 1; j < poly.points.size(); ++j)
+                writer.extrude(unscale(poly.points[j]).cast<float>());
+            writer.extrude(unscale(poly.points.front()).cast<float>());
+            wipe_poly = poly;
         }
         writer.append("; WIPE_TOWER_BRIM_END\n");
         // Save actual brim width to be later passed to the Print object, which will use it
@@ -2681,9 +2760,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_single()
     }
 
     // Now prepare future wipe.
-    int i = poly.closest_point_index(Point::new_scale(writer.x(), writer.y()));
-    writer.add_wipe_point(writer.pos());
-    writer.add_wipe_point(unscale(poly.points[i==0 ? int(poly.points.size())-1 : i-1]).cast<float>());
+    writer.add_wipe_path(wipe_poly, std::max<double>(wipe_dist, 2.0));
 
     // Ask our writer about how much material was consumed.
     // Skip this in case the layer is sparse and config option to not print sparse layers is enabled.
@@ -2885,12 +2962,21 @@ WipeTower2::WipeTowerInfo::ToolChange WipeTower2::make_toolchange_bambu(unsigned
     const float h_old          = slab_height_for(int(old_tool), layer_id, layer_height_par);
     const float h_new          = slab_height_for(int(new_tool), layer_id, layer_height_par);
 
+    const bool  is_first     = (layer_id >= 0 && size_t(layer_id) < m_plan.size())
+        ? (std::abs(double(m_plan[layer_id].z - h_new) - tower_bed_z()) < double(WT_EPSILON))
+        : ((layer_id == 0) || (size_t(layer_id) == m_first_layer_idx));
+    const float wipe_eff_w   = bambu_wipe_eff_width(new_tool, is_first);
+
     const bool  do_ramming    = tool_has_ramming(old_tool);
-    const float ramming_width = old_tool_width * m_filpar[old_tool].ramming_line_width_multiplicator;
-    const float ram_draw_w    = old_tool_width * std::max(m_wipe_tower_ramming_width_ratio,
-                                                          m_filpar[old_tool].ramming_line_width_multiplicator);
+    // Ramming extrusion width has to match toolchange_Unload(), which rams with ramming_line_width() =
+    // m_perimeter_width * m_wipe_tower_ramming_width_ratio (m_perimeter_width is the old tool's width
+    // there). The per-filament ramming_line_width_multiplicator is never used by the unload G-code, so
+    // planning with it mismatched the real bead: ramming_depth, ram_y_step and the ramming start point
+    // all drifted and the unload began with a short non-extruding Y move.
+    const float ramming_width = old_tool_width * m_wipe_tower_ramming_width_ratio;
+    const float ram_draw_w    = ramming_width;
     const float ram_inset_x   = std::max(old_tool_width, inner_box_x_inset(ram_draw_w));
-    const float wipe_inset_x  = inner_box_x_inset(new_tool_width);
+    const float wipe_inset_x  = inner_box_x_inset(wipe_eff_w);
 
     const float ramming_usable_width = std::max(1.f, m_wipe_tower_width - 2.f * ram_inset_x);
     const float wipe_usable_width    = std::max(1.f, m_wipe_tower_width - 2.f * wipe_inset_x);
@@ -2902,20 +2988,24 @@ WipeTower2::WipeTowerInfo::ToolChange WipeTower2::make_toolchange_bambu(unsigned
            : 0.f);
     const float ram_length    = volume_to_length(ramming_vol, ramming_width, h_old);
     const float ram_y_step    = ramming_width * m_filpar[old_tool].ramming_step_multiplicator * m_extra_spacing_ramming;
-    const float ramming_depth = (do_ramming && ram_length > WT_EPSILON)
-        ? float(std::ceil(ram_length / ramming_usable_width)) * ram_y_step
-        : 0.f;
+    const int   ram_lines     = (do_ramming && ram_length > WT_EPSILON)
+        ? std::max(1, int(std::ceil(ram_length / ramming_usable_width)))
+        : 0;
+    const float ramming_depth = strip_envelope_depth(ram_lines, ram_y_step, ramming_width);
 
-    const bool  is_first     = (layer_id >= 0 && size_t(layer_id) < m_plan.size())
-        ? (std::abs(double(m_plan[layer_id].z - h_new) - tower_bed_z()) < double(WT_EPSILON))
-        : ((layer_id == 0) || (size_t(layer_id) == m_first_layer_idx));
     const float wipe_dy      = wipe_y_spacing_bambu(new_tool, h_new, is_first, false);
     const float eff_wipe_vol = (old_tool != new_tool || wipe_volume > WT_EPSILON)
         ? std::max(wipe_volume, m_filpar[new_tool].filament_minimal_purge_on_wipe_tower)
         : 0.f;
-    const float wipe_len     = volume_to_length(eff_wipe_vol, new_tool_width, h_new);
-    const int   wipe_lines   = wipe_len > WT_EPSILON ? std::max(1, int(std::ceil(wipe_len / wipe_usable_width))) : 0;
-    const float wiping_depth = float(wipe_lines) * wipe_dy;
+    float plan_wipe_vol = eff_wipe_vol;
+    if (m_enable_tower_interface_features && old_tool != new_tool && new_tool < m_filpar.size()) {
+        const float extra_purge_length = m_filpar[new_tool].tower_interface_purge_length;
+        if (extra_purge_length > 0.f)
+            plan_wipe_vol += extra_purge_length * m_filpar[new_tool].filament_area;
+    }
+    const float wipe_len     = volume_to_length(plan_wipe_vol, new_tool_width, h_new);
+    const int   wipe_lines   = bambu_wipe_line_count(wipe_len, wipe_usable_width);
+    const float wiping_depth = strip_envelope_depth(wipe_lines, wipe_dy, wipe_eff_w);
 
     return WipeTowerInfo::ToolChange(old_tool, new_tool, ramming_depth + wiping_depth, ramming_depth, 0.f, eff_wipe_vol, wiping_depth);
 }
@@ -3063,7 +3153,7 @@ static void for_each_layer_tc(const Vec &local_z_tcs, const Vec &tcs, Fn &&fn)
         fn(tc);
 }
 
-WipeTower::ToolChangeResult WipeTower2::merge_tcr_bambu(WipeTower::ToolChangeResult &first, WipeTower::ToolChangeResult &second) const
+WipeTower::ToolChangeResult WipeTower2::merge_tcr_bambu(WipeTower::ToolChangeResult &first, WipeTower::ToolChangeResult &second, bool direct_to_outer_wall) const
 {
     assert(first.new_tool == second.initial_tool);
     WipeTower::ToolChangeResult out = first;
@@ -3081,27 +3171,128 @@ WipeTower::ToolChangeResult WipeTower2::merge_tcr_bambu(WipeTower::ToolChangeRes
         const int ret_f = int(std::lround(
             (t_idx < m_filpar.size() && m_filpar[t_idx].retract_speed > WT_EPSILON)
             ? m_filpar[t_idx].retract_speed * 60.f : 1800.f));
-        const int trv_f = int(std::lround(m_travel_speed > WT_EPSILON ? m_travel_speed * 60.f : 30000.f));
+        const int deret_f = int(std::lround(
+            (t_idx < m_filpar.size() && m_filpar[t_idx].deretract_speed > WT_EPSILON)
+            ? m_filpar[t_idx].deretract_speed * 60.f : float(ret_f)));
+        const int trv_f  = int(std::lround(m_travel_speed > WT_EPSILON ? m_travel_speed * 60.f : 30000.f));
+        const int wipe_f = int(std::lround(std::max(10.f, m_wipe_speed) * 60.f));
+
         // The first TCR may already have retracted at its end (toolchange bulk retraction).
         // Do not retract a second time in that case; only travel and restore the extrusion.
         const float already_retracted = std::max(0.f, first.end_retracted);
-        const float deretract_l = (already_retracted > WT_EPSILON) ? already_retracted : ret_l;
-        if (already_retracted <= WT_EPSILON)
-            out.gcode += "G1 E-" + Slic3r::float_to_string_decimal_point(ret_l, 4)
-                       + " F" + std::to_string(ret_f) + "\n";
-        // Hop over the tower wall before the flat inter-block travel. Without it the nozzle
-        // dragged the oozing bead sideways across the freshly printed wall.
-        const float z_layer = second.print_z + m_z_offset;
-        const float z_hop   = std::max(0.4f, m_layer_height);
-        out.gcode += "G1 Z" + Slic3r::float_to_string_decimal_point(z_layer + z_hop, 3)
-                   + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
-        out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(second.start_pos.x(), 3)
-                   + " Y" + Slic3r::float_to_string_decimal_point(second.start_pos.y(), 3)
-                   + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
-        out.gcode += "G1 Z" + Slic3r::float_to_string_decimal_point(z_layer, 3)
-                   + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
-        out.gcode += "G1 E" + Slic3r::float_to_string_decimal_point(deretract_l, 4)
-                   + " F" + std::to_string(ret_f) + "\n";
+        const float deretract_l       = (already_retracted > WT_EPSILON) ? already_retracted : ret_l;
+        const bool  flat_to_outer_wall = direct_to_outer_wall && !second_is_tc &&
+            std::abs(first.print_z - second.print_z) <= WT_EPSILON &&
+            already_retracted <= WT_EPSILON;
+        if (flat_to_outer_wall) {
+            out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(second.start_pos.x(), 3)
+                       + " Y" + Slic3r::float_to_string_decimal_point(second.start_pos.y(), 3)
+                       + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
+        } else {
+            // Where the nozzle actually stands when the cross-block travel starts: the optional wipe
+            // path below moves it away from first.end_pos.
+            Vec2f lift_from = first.end_pos;
+            if (already_retracted <= WT_EPSILON) {
+                const bool  wipe_enabled = (t_idx < m_filpar.size()) && m_filpar[t_idx].wipe_enabled;
+                const float wipe_dist    = (t_idx < m_filpar.size()) ? m_filpar[t_idx].wipe_dist : 0.f;
+                const float rbw          = (t_idx < m_filpar.size()) ? m_filpar[t_idx].retract_before_wipe : 1.f;
+
+                std::vector<Vec2f> wpath = first.wipe_path;
+                if (wpath.size() >= 2) {
+                    const float d_front = (wpath.front() - first.end_pos).norm();
+                    const float d_back  = (wpath.back() - first.end_pos).norm();
+                    if (d_back < d_front && d_back <= 0.1f)
+                        std::reverse(wpath.begin(), wpath.end());
+                }
+
+                std::vector<Vec2f> clipped;
+                float              path_len = 0.f;
+                if (wipe_enabled && wipe_dist > WT_EPSILON && wpath.size() >= 2 && (wpath.front() - first.end_pos).norm() <= 0.1f) {
+                    clipped.push_back(wpath.front());
+                    float rem  = wipe_dist;
+                    Vec2f prev = wpath.front();
+                    for (size_t k = 1; k < wpath.size() && rem > 1e-4f; ++k) {
+                        const float seg = (wpath[k] - prev).norm();
+                        if (seg <= 1e-4f)
+                            continue;
+                        if (seg >= rem) {
+                            const Vec2f cut = prev + (wpath[k] - prev) * (rem / seg);
+                            clipped.push_back(cut);
+                            path_len += rem;
+                            rem = 0.f;
+                            break;
+                        }
+                        clipped.push_back(wpath[k]);
+                        path_len += seg;
+                        rem -= seg;
+                        prev = wpath[k];
+                    }
+                }
+
+                if (path_len > 0.05f && clipped.size() >= 2) {
+                    float       e_before     = ret_l * rbw;
+                    const float max_e_during = (float(ret_f) / float(wipe_f)) * path_len;
+                    const float e_during     = std::min(std::max(0.f, ret_l - e_before), max_e_during);
+                    e_before                 = ret_l - e_during;
+
+                    if (e_before > 1e-4f)
+                        out.gcode += "G1 E-" + Slic3r::float_to_string_decimal_point(e_before, 4)
+                                   + " F" + std::to_string(ret_f) + "\n";
+                    out.gcode += ";WIPE_START\n";
+                    out.gcode += "G1 F" + std::to_string(wipe_f) + "\n";
+                    for (size_t k = 1; k < clipped.size(); ++k) {
+                        const float seg = (clipped[k] - clipped[k - 1]).norm();
+                        if (seg <= 1e-4f)
+                            continue;
+                        const float seg_e = e_during * (seg / path_len);
+                        out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(clipped[k].x(), 3)
+                                   + " Y" + Slic3r::float_to_string_decimal_point(clipped[k].y(), 3);
+                        if (seg_e > 1e-5f)
+                            out.gcode += " E-" + Slic3r::float_to_string_decimal_point(seg_e, 5);
+                        if (k == 1)
+                            out.gcode += " F" + std::to_string(wipe_f);
+                        out.gcode += WipeTower::never_skip_tag() + "\n";
+                    }
+                    out.gcode += ";WIPE_END\n";
+                    lift_from = clipped.back();
+                } else {
+                    out.gcode += "G1 E-" + Slic3r::float_to_string_decimal_point(ret_l, 4)
+                               + " F" + std::to_string(ret_f) + "\n";
+                }
+            }
+            // Hop over the tower wall before the flat inter-block travel. Without it the nozzle
+            // dragged the oozing bead sideways across the freshly printed wall.
+            const float z_layer    = second.print_z + m_z_offset;
+            const float z_hop_base = std::max(first.print_z, second.print_z) + m_z_offset;
+            const float z_hop      = std::max(0.4f, m_layer_height);
+            const Vec2f delta      = second.start_pos - lift_from;
+            const float dist       = delta.norm();
+            if (dist > 0.5f) {
+                // Ramp lift: raise Z while the nozzle is still moving, so a wide nozzle's bead is
+                // sheared off instead of being stretched into a blob by a pure vertical pull.
+                const float ramp_xy = std::min(3.0f, dist);
+                const Vec2f ramp_pt = lift_from + delta * (ramp_xy / dist);
+                out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(ramp_pt.x(), 3)
+                           + " Y" + Slic3r::float_to_string_decimal_point(ramp_pt.y(), 3)
+                           + " Z" + Slic3r::float_to_string_decimal_point(z_hop_base + z_hop, 3)
+                           + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
+                if (dist > ramp_xy + 1e-3f)
+                    out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(second.start_pos.x(), 3)
+                               + " Y" + Slic3r::float_to_string_decimal_point(second.start_pos.y(), 3)
+                               + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
+            } else {
+                // Too short for a ramp: fall back to the vertical hop.
+                out.gcode += "G1 Z" + Slic3r::float_to_string_decimal_point(z_hop_base + z_hop, 3)
+                           + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
+                out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(second.start_pos.x(), 3)
+                           + " Y" + Slic3r::float_to_string_decimal_point(second.start_pos.y(), 3)
+                           + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
+            }
+            out.gcode += "G1 Z" + Slic3r::float_to_string_decimal_point(z_layer, 3)
+                       + " F" + std::to_string(trv_f) + WipeTower::never_skip_tag() + "\n";
+            out.gcode += "G1 E" + Slic3r::float_to_string_decimal_point(deretract_l, 4)
+                       + " F" + std::to_string(deret_f) + "\n";
+        }
     }
 
     out.gcode += second.gcode;
@@ -4127,7 +4318,7 @@ void WipeTower2::generate_wipe_tower_blocks(bool add_solid_flag)
                         [category, layer_id, this](const WipeTowerBlock &block) {
                             return decode_block_category(block.block_key) == category &&
                                    layer_id < int(block.layer_depths.size()) &&
-                                   block.layer_depths[layer_id] > 2.f * m_perimeter_width;
+                                   block.layer_depths[layer_id] >= block_line_width(block.block_key) - WT_EPSILON;
                         });
                     if (column_continues)
                         kept.insert(category);
@@ -4150,7 +4341,7 @@ void WipeTower2::generate_wipe_tower_blocks(bool add_solid_flag)
                 auto &category_to_depth = all_layer_category_to_depth[layer_id];
                 auto  it_d              = category_to_depth.find(block.block_key);
                 const float cur_d       = (it_d != category_to_depth.end()) ? it_d->second : 0.f;
-                if (cur_d < block.layer_depths[layer_id] - m_perimeter_width) {
+                if (cur_d < block.layer_depths[layer_id] - block_line_width(block.block_key) + WT_EPSILON) {
                     const bool cur_has_category = solid_has_band(layer_id);
                     for (int layer_count = solid_infill_layer_low; layer_count > 0; --layer_count) {
                         if (layer_id + layer_count >= int(all_layer_category_to_depth.size()))
@@ -4172,6 +4363,34 @@ void WipeTower2::generate_wipe_tower_blocks(bool add_solid_flag)
                         block.layers_type[layer_id] = WipeTowerLayerType::Contact_UP;
                 }
             }
+
+            // A tool change / wipe slab purges on top of a sparse grid, which a small nozzle cannot anchor
+            // its bridge on. Force the supporting layer right below every tool change slab to a solid grid.
+            // Merged plan entries and reserved blocks print nothing for this block, so walk down to the
+            // nearest layer this block really prints. Only Normal is upgraded so a Contact / Contact_UP
+            // interface keeps its higher priority.
+            auto block_is_printed = [&](int lid) {
+                return !layer_is_skipped(lid) &&
+                       !(lid < int(m_reserved_blocks.size()) && m_reserved_blocks[lid].count(block.block_key));
+            };
+            for (int layer_id = 1; layer_id < int(all_layer_category_to_depth.size()); ++layer_id) {
+                const auto it_depth = all_layer_category_to_depth[layer_id].find(block.block_key);
+                if (it_depth == all_layer_category_to_depth[layer_id].end() || it_depth->second <= WT_EPSILON)
+                    continue;
+                // The support has to sit strictly below the bottom of the tool change slab.
+                const double tc_bottom_z = double(m_plan[layer_id].z) - double(m_plan[layer_id].height);
+                int          support_id  = -1;
+                for (int lid = layer_id - 1; lid >= 0; --lid) {
+                    if (double(m_plan[lid].z) > tc_bottom_z + WT_EPSILON)
+                        continue;
+                    if (!block_is_printed(lid))
+                        continue;
+                    support_id = lid;
+                    break;
+                }
+                if (support_id >= 0 && block.layers_type[support_id] == WipeTowerLayerType::Normal)
+                    block.layers_type[support_id] = WipeTowerLayerType::Solid;
+            }
         }
     }
 
@@ -4192,7 +4411,7 @@ void WipeTower2::generate_wipe_tower_blocks(bool add_solid_flag)
 void WipeTower2::update_all_layer_depth(float wipe_tower_depth)
 {
     m_wipe_tower_depth = 0.f;
-    const float start_offset = plan_width();
+    const float start_offset = outer_wall_half_width();
     float       start_depth  = start_offset;
     for (auto &block : m_wipe_tower_blocks) {
         block.depth       *= m_extra_spacing;
@@ -4295,7 +4514,7 @@ void WipeTower2::plan_merged_block_fill()
         for (int step = 0; step < n; ++step) {
             const int layer_id = printed[step];
             if (block.layer_reserved[layer_id] || m_block_slab_height[layer_id].count(block.block_key) ||
-                block.layer_depths[layer_id] <= 2.f * m_perimeter_width)
+                block.layer_depths[layer_id] < block_line_width(block.block_key) - WT_EPSILON)
                 fixed[step] = 1;
         }
 
@@ -4561,7 +4780,7 @@ void WipeTower2::plan_merged_block_fill()
                 continue;
             if (layer_id < int(block.layer_reserved.size()) && block.layer_reserved[layer_id])
                 continue;
-            if (band_fill_depth(block, layer_id) <= 2.f * m_perimeter_width)
+            if (band_fill_depth(block, layer_id) < block_line_width(block.block_key) - WT_EPSILON)
                 continue;
             int filament = -1;
             if (layer_id < int(block.layer_fill_filament.size()) && block.layer_fill_filament[layer_id] >= 0)
@@ -4674,7 +4893,7 @@ void WipeTower2::audit_merged_slabs() const
         if (layer_id < int(m_block_slab_height.size()) && m_block_slab_height[layer_id].count(block.block_key))
             return true;
         return layer_id < int(block.layer_reserved.size()) && !block.layer_reserved[layer_id] &&
-               band_fill_depth(block, layer_id) > 2.f * m_perimeter_width;
+               band_fill_depth(block, layer_id) >= block_line_width(block.block_key) - WT_EPSILON;
     };
 
     int overlaps = 0;
@@ -4951,9 +5170,14 @@ int WipeTower2::get_block_fill_filament(const WipeTowerInfo &layer, int layer_id
 
 float WipeTower2::wipe_y_spacing_bambu(size_t tool, float layer_height, bool first_layer, bool solid_toolchange, float extra_spacing) const
 {
-    if (solid_toolchange)
-        return tool_line_width(tool);
     float dy = blocked_wipe_y_spacing(tool, layer_height, first_layer);
+    if (solid_toolchange) {
+        const float eff_w = bambu_wipe_eff_width(tool, first_layer);
+        const float max_solid = (tool_nozzle_diameter(tool) >= 0.55f)
+            ? std::max(0.55f * eff_w, extrusion_spacing_for(layer_height, eff_w))
+            : eff_w;
+        return std::min(dy, max_solid);
+    }
     if (!first_layer && extra_spacing > 1.f + WT_EPSILON)
         dy *= extra_spacing;
     return dy;
@@ -5012,36 +5236,48 @@ float WipeTower2::calc_tower_feedrate_bambu(size_t tool, float flow, bool first_
 
 std::pair<float, float> WipeTower2::block_front_back_offsets() const
 {
-    const float offset = plan_width();
+    const float offset = outer_wall_half_width();
     return { offset, offset };
 }
 
 Vec2f WipeTower2::get_next_pos_bambu(size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box,
                                        float wipe_length, bool solid_toolchange) const
 {
-    const float xl        = cleaning_box.ld.x();
-    const float xr        = cleaning_box.rd.x();
-    const bool  first_lay   = is_first_layer_for_slab(slab_height);
-    const float extra_space = (m_cur_layer_id < m_plan.size()) ? m_plan[m_cur_layer_id].extra_spacing : 1.f;
-    const float dy          = std::max(WT_EPSILON, wipe_y_spacing_bambu(tool, slab_height, first_lay, solid_toolchange, extra_space));
-    const float box_depth = std::max(0.f, cleaning_box.lu.y() - cleaning_box.ld.y());
-    float       y_offset  = 0.f;
+    const float xl             = cleaning_box.ld.x();
+    const float xr             = cleaning_box.rd.x();
+    const bool  first_lay      = is_first_layer_for_slab(slab_height);
+    const float extra_space    = (m_cur_layer_id < m_plan.size()) ? m_plan[m_cur_layer_id].extra_spacing : 1.f;
+    const float dy             = std::max(WT_EPSILON, wipe_y_spacing_bambu(tool, slab_height, first_lay, solid_toolchange, extra_space));
+    const float eff_line_width = bambu_wipe_eff_width(tool, first_lay);
+    float       y_min_c        = cleaning_box.ld.y() + 0.5f * eff_line_width;
+    float       y_max_c        = cleaning_box.lu.y() - 0.5f * eff_line_width;
+    if (y_min_c > y_max_c) {
+        const float y_mid = 0.5f * (cleaning_box.ld.y() + cleaning_box.lu.y());
+        y_min_c = y_mid;
+        y_max_c = y_mid;
+    }
+    const float avail_c  = std::max(0.f, y_max_c - y_min_c);
+    float       y_offset = 0.f;
     if (!solid_toolchange && xr > xl) {
-        const int line_count = std::max(1, int(std::ceil(wipe_length / (xr - xl))));
-        y_offset             = std::min(float(line_count - 1) * dy, std::max(0.f, box_depth - dy));
+        const int line_count = std::max(1, bambu_wipe_line_count(wipe_length, xr - xl));
+        y_offset             = std::min(float(line_count - 1) * dy, avail_c);
     } else if (solid_toolchange) {
-        const int line_count = std::max(1, int(std::floor(box_depth / dy)));
-        y_offset             = std::max(0.f, float(line_count - 1) * dy);
+        const int line_count = std::max(1, int(std::floor(avail_c / dy + WT_EPSILON)) + 1);
+        y_offset             = std::min(float(line_count - 1) * dy, avail_c);
     }
 
-    const float y_bottom = std::min(cleaning_box.lu.y() - 0.5f * dy, cleaning_box.ld.y() + 0.5f * dy);
-    const float y_top    = std::min(cleaning_box.lu.y() - 0.5f * dy, y_bottom + y_offset);
+    const float y_bottom = y_min_c;
+    const float y_top    = std::min(y_max_c, y_bottom + y_offset);
+    // Start inside the wipe strip instead of on its very edge: this point is where the tool change parks
+    // the nozzle for the Z move and the deretraction, and a small ooze there would hang outside the ribs.
+    const float x_left  = std::clamp(xl + WT_BAMBU_WIPE_START_INSET, xl, xr);
+    const float x_right = std::clamp(xr - WT_BAMBU_WIPE_START_INSET, xl, xr);
     switch (m_cur_layer_id % 4) {
-    case 0: return Vec2f(xl, y_bottom);
-    case 1: return Vec2f(xr, y_top);
-    case 2: return Vec2f(xr, y_bottom);
-    case 3: return Vec2f(xl, y_top);
-    default: return Vec2f(xl, y_bottom);
+    case 0: return Vec2f(x_left, y_bottom);
+    case 1: return Vec2f(x_right, y_top);
+    case 2: return Vec2f(x_right, y_bottom);
+    case 3: return Vec2f(x_left, y_top);
+    default: return Vec2f(x_left, y_bottom);
     }
 }
 
@@ -5052,7 +5288,7 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
     const float tool_width  = tool_line_width(m_current_tool);
     const float slab_height = slab_height_for(int(m_current_tool), int(m_cur_layer_id), m_layer_height);
     const bool  first_layer = is_first_layer_for_slab(slab_height);
-    const float line_width  = tool_width * (first_layer ? m_extra_flow : 1.f);
+    const float line_width  = bambu_wipe_eff_width(m_current_tool, first_layer);
     const float eff_flow    = extrusion_flow_for(m_current_tool, slab_height, tool_width) * (first_layer ? m_first_layer_flow_ratio : 1.f);
 
     writer.set_line_width(line_width)
@@ -5060,11 +5296,18 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
           .change_analyzer_line_width(line_width)
           .append("; CP TOOLCHANGE WIPE\n");
 
-    const float xl         = cleaning_box.ld.x();
-    const float xr         = cleaning_box.rd.x();
+    const float xl          = cleaning_box.ld.x();
+    const float xr          = cleaning_box.rd.x();
     const float extra_space = (m_cur_layer_id < m_plan.size()) ? m_plan[m_cur_layer_id].extra_spacing : 1.f;
     const float dy          = wipe_y_spacing_bambu(m_current_tool, slab_height, first_layer, solid_toolchange, extra_space);
-    float       x_to_wipe  = solid_toolchange ? std::numeric_limits<float>::max() : wipe_length;
+    float       x_to_wipe   = solid_toolchange ? std::numeric_limits<float>::max() : wipe_length;
+    float       y_limit_bot = cleaning_box.ld.y() + 0.5f * line_width;
+    float       y_limit_top = cleaning_box.lu.y() - 0.5f * line_width;
+    if (y_limit_bot > y_limit_top) {
+        const float y_mid = 0.5f * (cleaning_box.ld.y() + cleaning_box.lu.y());
+        y_limit_bot = y_mid;
+        y_limit_top = y_mid;
+    }
 
     float target_speed = calc_tower_feedrate_bambu(m_current_tool, eff_flow, first_layer, false);
     if (slab_height > WT_EPSILON && line_width / slab_height > 4.0f)
@@ -5084,10 +5327,14 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
             else wipe_speed = std::min(target_speed, wipe_speed + 50.f);
         }
 
+        // The first line starts inside the strip, so bill only the distance actually extruded instead of
+        // the full xr - xl width, otherwise the wipe would stop short of the requested purge length.
+        const float prev_x = writer.x();
         if (m_left_to_right)
             writer.extrude(xr, writer.y(), wipe_speed);
         else
             writer.extrude(xl, writer.y(), wipe_speed);
+        x_to_wipe -= std::abs(writer.x() - prev_x);
 
         if (i == 0 && extra_extrusion_mm > 0.f) {
             const Vec2f end  = writer.pos();
@@ -5100,16 +5347,22 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
         }
 
         if (i == 0 && do_iron && iron_a > 0.f) {
-            writer.travel(writer.x(), writer.y(), 600.f);
-            writer.spiral_flat_ironing(writer.pos(), iron_a, tool_width, 10.f * 60.f);
+            const float half_iron = 0.5f * std::sqrt(iron_a);
+            if (xr - xl >= 2.f * half_iron && y_limit_top - y_limit_bot >= 2.f * half_iron) {
+                const Vec2f saved_pos = writer.pos();
+                const Vec2f iron_center(std::clamp(saved_pos.x(), xl + half_iron, xr - half_iron),
+                                        std::clamp(saved_pos.y(), y_limit_bot + half_iron, y_limit_top - half_iron));
+                writer.travel(iron_center, 600.f);
+                writer.spiral_flat_ironing(iron_center, iron_a, tool_width, 10.f * 60.f);
+                writer.travel(saved_pos, 600.f);
+            }
         }
 
-        if (!is_up && (writer.y() + dy > cleaning_box.lu.y() + WT_EPSILON))
+        if (!is_up && (writer.y() + dy > y_limit_top + WT_EPSILON))
             break;
-        if (is_up && (writer.y() - dy < cleaning_box.ld.y() - WT_EPSILON))
+        if (is_up && (writer.y() - dy < y_limit_bot - WT_EPSILON))
             break;
 
-        x_to_wipe -= std::abs(xr - xl);
         if (x_to_wipe < WT_EPSILON)
             break;
 
@@ -5117,7 +5370,7 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
         m_left_to_right = !m_left_to_right;
     }
 
-    const float wy = is_up ? std::max(cleaning_box.ld.y(), writer.y()) : std::min(cleaning_box.lu.y(), writer.y());
+    const float wy = std::clamp(writer.y(), y_limit_bot, y_limit_top);
     writer.add_wipe_point(writer.x(), writer.y())
           .add_wipe_point(!m_left_to_right ? xr : xl, wy);
 
@@ -5165,7 +5418,7 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
         m_depth_traversed = 0.f;
 
         WipeTowerBlock *old_block = get_block_by_category(get_block_key(int(old_tool), int(m_cur_layer_id)), false);
-        const float     y0        = old_block ? old_block->cur_depth : plan_width();
+        const float     y0        = old_block ? old_block->cur_depth : outer_wall_half_width();
         const float     box_h     = old_block ? std::max(old_w, old_block->start_depth + old_block->depth - y0) : std::max(old_w, m_wipe_tower_depth - y0);
         const float     ram_w     = old_w * std::max(m_wipe_tower_ramming_width_ratio,
                                                      m_filpar[old_tool].ramming_line_width_multiplicator);
@@ -5187,10 +5440,13 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
                           m_filpar[old_tool].temperature, m_filpar[old_tool].temperature);
         if (m_set_extruder_trimpot)
             writer.set_extruder_trimpot(550);
-        writer.speed_override_restore()
-              .feedrate(m_travel_speed * 60.f)
-              .flush_planner_queue()
-              .reset_extruder()
+        // Klipper / RRF multi-head machines must not stall in place right before the Z lift; only
+        // Marlin and single extruder MMU need the planner queue drained with G4 S0.
+        const bool need_planner_flush = m_semm || m_gcode_flavor == gcfMarlinLegacy || m_gcode_flavor == gcfMarlinFirmware;
+        writer.speed_override_restore().feedrate(m_travel_speed * 60.f);
+        if (need_planner_flush)
+            writer.flush_planner_queue();
+        writer.reset_extruder()
               .append("; CP TOOLCHANGE END\n"
                       ";------------------\n\n\n");
         if (old_tool < m_used_filament_length.size())
@@ -5223,13 +5479,11 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
         }
     }
 
-    const bool  first_appearance = new_tool < m_tool_appeared.size() && m_tool_appeared[new_tool] == 0;
+    // First-appearance priming is handled by GCodeWriter::set_idle_extruders_retracted_for_toolchange
+    // + gcodegen.unretract() (G1 E<retract_length_toolchange>), so skip first_wipe_extra here.
     if (new_tool < m_tool_appeared.size())
         m_tool_appeared[new_tool] = 1;
-    const float d_ratio          = tool_nozzle_diameter(new_tool) / 0.4f;
-    const float first_wipe_extra = (first_appearance && !m_semm)
-        ? std::clamp(0.75f * d_ratio * d_ratio, 0.15f, 1.0f)
-        : 0.f;
+    const float first_wipe_extra = 0.f;
 
     const bool interface_layer = m_enable_tower_interface_features && m_current_layer_has_interface;
     if (interface_layer && new_tool < m_filpar.size()) {
@@ -5266,27 +5520,30 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
     const float flow_old       = extrusion_flow_for(old_tool, old_slab_h, old_tool_width);
 
     const float wipe_len_new = volume_to_length(wipe_volume, new_tool_width, slab_height);
-    const float extra_space  = (m_cur_layer_id < m_plan.size()) ? m_plan[m_cur_layer_id].extra_spacing : 1.f;
     // When old_tool rams inside the same block as new_tool, place new_tool's wipe strip directly after
     // old_tool's ramming zone so the two strips never overlap in Y.
     const float wipe_box_y0  = block->cur_depth + ((do_ramming && old_block == block) ? ramming_depth : 0.f);
-    const float wipe_inset_x = inner_box_x_inset(new_tool_width);
+    const float wipe_eff_w   = bambu_wipe_eff_width(new_tool, first_layer);
+    const float wipe_inset_x = inner_box_x_inset(wipe_eff_w);
+    const float wipe_box_h   = std::max(wipe_eff_w, wiping_depth);
     WipeTower::box_coordinates cleaning_box(Vec2f(wipe_inset_x, wipe_box_y0),
                                             std::max(1.f, m_wipe_tower_width - 2.f * wipe_inset_x),
-                                            std::max(wipe_y_spacing_bambu(new_tool, slab_height, first_layer, solid_tc, extra_space), wiping_depth));
+                                            wipe_box_h);
 
     const Vec2f wipe_start_pos = get_next_pos_bambu(new_tool, slab_height, cleaning_box, wipe_len_new, solid_tc);
     Vec2f       initial_position = wipe_start_pos;
     WipeTower::box_coordinates cleaning_box_old(Vec2f::Zero(), 0.f, 0.f);
     if (do_ramming) {
-        const float ram_line_w = old_tool_width * m_filpar[old_tool].ramming_line_width_multiplicator;
-        const float ram_y_step = ram_line_w * m_filpar[old_tool].ramming_step_multiplicator * m_extra_spacing_ramming;
-        const float ram_draw_w = old_tool_width * std::max(m_wipe_tower_ramming_width_ratio,
-                                                           m_filpar[old_tool].ramming_line_width_multiplicator);
+        // Must be identical to toolchange_Unload(): it rams with ramming_line_width(), i.e.
+        // old_tool_width * m_wipe_tower_ramming_width_ratio, so the Y start and step below have to be
+        // derived from that same line width. Otherwise the writer is parked at a different Y than
+        // ramming_start_pos and the unload starts with a short non-extruding move.
+        const float ram_line_w = old_tool_width * m_wipe_tower_ramming_width_ratio;
+        const float ram_draw_w = ram_line_w;
         const float ram_pad    = std::max(0.f, inner_box_x_inset(ram_draw_w) - old_tool_width);
         cleaning_box_old       = WipeTower::box_coordinates(Vec2f(ram_pad, old_block->cur_depth),
                                                             std::max(1.f, m_wipe_tower_width - 2.f * ram_pad), ramming_depth);
-        initial_position       = Vec2f(ram_pad + old_tool_width, cleaning_box_old.ld.y() + 0.5f * ram_y_step);
+        initial_position       = Vec2f(ram_pad + old_tool_width, cleaning_box_old.ld.y() + 0.5f * ram_line_w);
     }
 
     const float init_h = do_ramming ? old_slab_h : slab_height;
@@ -5346,6 +5603,7 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
     if (m_semm)
         toolchange_Load(writer, cleaning_box);
     writer.set_position(wipe_start_pos);
+    m_left_to_right = ((m_cur_layer_id + 3) % 4 >= 2);
 
     if (interface_layer) {
         const int interface_temp = m_filpar[new_tool].interface_print_temperature;
@@ -5371,20 +5629,23 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
     }
 
     // Release the melt pressure and retract while still wiping inside the purge strip,
-    // before the planner queue is flushed below (G4 S0).
+    // before the planner queue is flushed below (G4 S0 on Marlin / single extruder MMU only).
     const float end_retracted = retract_at_toolchange_end(writer, cleaning_box, new_tool);
     writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Tower_End) + "\n");
     ++m_num_tool_changes;
 
-    block->cur_depth               += wiping_depth;
+    block->cur_depth               += wipe_box_h;
     block->last_filament_change_id  = int(new_tool);
 
     if (m_set_extruder_trimpot)
         writer.set_extruder_trimpot(550);
-    writer.speed_override_restore()
-          .feedrate(m_travel_speed * 60.f)
-          .flush_planner_queue()
-          .reset_extruder()
+    // Klipper / RRF multi-head machines must not stall in place right before the Z lift; only
+    // Marlin and single extruder MMU need the planner queue drained with G4 S0.
+    const bool need_planner_flush = m_semm || m_gcode_flavor == gcfMarlinLegacy || m_gcode_flavor == gcfMarlinFirmware;
+    writer.speed_override_restore().feedrate(m_travel_speed * 60.f);
+    if (need_planner_flush)
+        writer.flush_planner_queue();
+    writer.reset_extruder()
           .append("; CP TOOLCHANGE END\n"
                   ";------------------\n\n\n");
 
@@ -5405,6 +5666,97 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
     m_extrusion_flow  = saved_flow;
     m_depth_traversed = saved_traversed;
     return result;
+}
+
+void WipeTower2::emit_fill_box_grid_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &path_box,
+                                          float fill_width, float slab_height, float feedrate, bool first_layer,
+                                          bool extrude_fill_wall, bool extrude_fill, bool solid_infill,
+                                          float retract_length, float retract_speed, float travel_speed,
+                                          std::vector<Vec2f> &finish_rect_wipe_path) const
+{
+    if (extrude_fill_wall)
+        writer.rectangle_fill_box(path_box, finish_rect_wipe_path, feedrate);
+
+    if (!extrude_fill)
+        return;
+
+    if (solid_infill) {
+        const float y_anchor = std::max(0.5f * fill_width, extrusion_spacing_for(slab_height, fill_width));
+        const float inner_y0 = path_box.ld.y() + y_anchor;
+        const float inner_y1 = path_box.lu.y() - y_anchor;
+        if (inner_y1 < inner_y0 - WT_EPSILON)
+            return;
+        const float left  = path_box.lu.x() + y_anchor;
+        const float right = path_box.ru.x() - y_anchor;
+        if (right <= left + WT_EPSILON)
+            return;
+        writer.fast_travel(Vec2f(left, inner_y0), retract_length, retract_speed, travel_speed)
+              .append(";--------------------\n"
+                      "; CP EMPTY GRID START\n")
+              .comment_with_value(" layer #", m_num_layer_changes + 1);
+
+        const float span_y      = std::max(0.f, inner_y1 - inner_y0);
+        const float target_step = first_layer ? y_anchor : fill_width * 1.5f;
+        const int   n           = (span_y > WT_EPSILON) ? (std::max(1, int(std::round(span_y / std::max(WT_EPSILON, target_step)))) + 1) : 1;
+        const float step_y      = (n > 1) ? (span_y / float(n - 1)) : 0.f;
+        for (int k = 0; k < n; ++k) {
+            const float y = (n > 1 && k == n - 1) ? inner_y1 : (inner_y0 + step_y * float(k));
+            writer.extrude(writer.x(), y, feedrate)
+                  .extrude((k % 2) ? left : right, y, feedrate);
+        }
+        finish_rect_wipe_path.clear();
+        finish_rect_wipe_path.emplace_back(writer.pos());
+        finish_rect_wipe_path.emplace_back(Vec2f(((n - 1) % 2) ? right : left, inner_y1));
+        writer.append("; CP EMPTY GRID END\n"
+                      ";------------------\n\n");
+        return;
+    }
+
+    const float rib_y0  = path_box.ld.y() + 0.5f * fill_width;
+    const float rib_y1  = path_box.lu.y() - 0.5f * fill_width;
+    const float rib_len = rib_y1 - rib_y0;
+    if (rib_len < std::max(1.0f, 1.5f * fill_width))
+        return;
+    const float left  = path_box.lu.x() + 2.f * fill_width;
+    const float right = path_box.ru.x() - 2.f * fill_width;
+    if (right < left - WT_EPSILON)
+        return;
+
+    if (right - left < fill_width) {
+        const float x_mid = 0.5f * (left + right);
+        writer.fast_travel(Vec2f(x_mid, rib_y0), retract_length, retract_speed, travel_speed)
+              .append(";--------------------\n"
+                      "; CP EMPTY GRID START\n")
+              .comment_with_value(" layer #", m_num_layer_changes + 1);
+        writer.extrude(x_mid, rib_y1, feedrate);
+        finish_rect_wipe_path.clear();
+        finish_rect_wipe_path.emplace_back(writer.pos());
+        finish_rect_wipe_path.emplace_back(Vec2f(x_mid, rib_y0));
+    } else {
+        writer.fast_travel(Vec2f(left, rib_y0), retract_length, retract_speed, travel_speed)
+              .append(";--------------------\n"
+                      "; CP EMPTY GRID START\n")
+              .comment_with_value(" layer #", m_num_layer_changes + 1);
+        writer.extrude(left, rib_y1, feedrate);
+        const int   max_n = std::max(1, int((right - left) / fill_width));
+        const int   n     = std::clamp(1 + int((right - left) / std::max(m_bridging, fill_width)), 1, max_n);
+        const float dx    = (right - left) / float(n);
+        for (int k = 1; k <= n; ++k) {
+            const float x = left + dx * float(k);
+            if (std::abs(x - writer.x()) > 1.5f)
+                writer.fast_travel(Vec2f(x, writer.y()), retract_length, retract_speed, travel_speed);
+            else
+                writer.travel(x, writer.y(), travel_speed);
+            // travel()/load() overwrite the modal feedrate with the travel / retract speed,
+            // so the vertical grid line has to pass feedrate again explicitly.
+            writer.extrude(x, (k % 2) ? rib_y0 : rib_y1, feedrate);
+        }
+        finish_rect_wipe_path.clear();
+        finish_rect_wipe_path.emplace_back(writer.pos());
+        finish_rect_wipe_path.emplace_back(Vec2f(left + dx * float(n), (n % 2) ? rib_y1 : rib_y0));
+    }
+    writer.append("; CP EMPTY GRID END\n"
+                  ";------------------\n\n");
 }
 
 WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimeter, bool extrude_fill, bool extrude_fill_wall,
@@ -5437,104 +5789,100 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimete
     const bool first_layer = is_first_layer_for_slab(m_layer_height);
     float      feedrate    = calc_tower_feedrate_bambu(m_current_tool, wall_flow, first_layer, false);
 
+    // Real retract / travel parameters of the extruder that fills this layer. The sparse grid hops
+    // below must retract and run at the travel speed, otherwise the oozing nozzle drags strings
+    // across the fill and leaves blobs on its border.
+    const bool  has_filpar     = m_current_tool < m_filpar.size();
+    const float retract_length = (has_filpar && m_filpar[m_current_tool].retract_length > WT_EPSILON) ? m_filpar[m_current_tool].retract_length : 0.4f;
+    const float retract_speed  = (has_filpar && m_filpar[m_current_tool].retract_speed > WT_EPSILON) ? m_filpar[m_current_tool].retract_speed * 60.f : 1800.f;
+    const float travel_speed   = (m_travel_speed > WT_EPSILON) ? m_travel_speed * 60.f : 30000.f;
+
     const bool toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
     std::vector<Vec2f> finish_rect_wipe_path;
-    const bool multi_block_fill = (m_wipe_tower_blocks.size() > 1) && (extrude_fill_wall || extrude_fill);
 
+    struct BlockFillItem
+    {
+        WipeTower::box_coordinates path_box;
+        float                      slab_h      = 0.f;
+        float                      flow        = 0.f;
+        float                      feedrate    = 0.f;
+        bool                       first_layer = false;
+    };
     const float fill_inset_x = inner_box_x_inset(wall_width);
-    std::vector<WipeTower::box_coordinates> fill_boxes;
-    if (multi_block_fill) {
-        for (const WipeTowerBlock &block : m_wipe_tower_blocks) {
-            if (m_cur_layer_id < block.layer_reserved.size() && block.layer_reserved[m_cur_layer_id])
-                continue;
-            const float block_fill_height = band_fill_depth(block, int(m_cur_layer_id)) - 2.f * wall_width;
-            if (block_fill_height <= WT_EPSILON)
-                continue;
-            fill_boxes.emplace_back(Vec2f(fill_inset_x, block.start_depth + wall_width),
-                                    std::max(1.f, m_wipe_tower_width - 2.f * fill_inset_x),
-                                    block_fill_height);
+    std::vector<BlockFillItem> fill_items;
+    if (extrude_fill_wall || extrude_fill) {
+        if (!m_wipe_tower_blocks.empty()) {
+            for (const WipeTowerBlock &block : m_wipe_tower_blocks) {
+                if (m_cur_layer_id < block.layer_reserved.size() && block.layer_reserved[m_cur_layer_id])
+                    continue;
+                const float avail_h = band_fill_depth(block, int(m_cur_layer_id));
+                if (avail_h < wall_width - WT_EPSILON)
+                    continue;
+                const float block_h = (!block.layer_heights.empty() && block.layer_heights[m_cur_layer_id] > WT_EPSILON)
+                    ? block.layer_heights[m_cur_layer_id]
+                    : m_layer_height;
+                const float block_flow  = extrusion_flow_for(m_current_tool, block_h, wall_width);
+                const bool  block_first = is_first_layer_for_slab(block_h);
+                const float block_feed  = calc_tower_feedrate_bambu(m_current_tool, block_flow, block_first, false);
+                fill_items.push_back({
+                    WipeTower::box_coordinates(Vec2f(fill_inset_x, block.start_depth + 0.5f * wall_width),
+                                               std::max(1.f, m_wipe_tower_width - 2.f * fill_inset_x),
+                                               std::max(0.f, avail_h - wall_width)),
+                    block_h, block_flow, block_feed, block_first
+                });
+            }
+        } else {
+            const float r_wall  = outer_wall_half_width();
+            const float avail_h = m_wipe_tower_depth - 2.f * r_wall;
+            if (avail_h >= wall_width - WT_EPSILON) {
+                fill_items.push_back({
+                    WipeTower::box_coordinates(Vec2f(fill_inset_x, r_wall + 0.5f * wall_width),
+                                               std::max(1.f, m_wipe_tower_width - 2.f * fill_inset_x),
+                                               std::max(0.f, avail_h - wall_width)),
+                    m_layer_height, wall_flow, feedrate, first_layer
+                });
+            }
         }
     }
-    if (fill_boxes.empty() && !multi_block_fill) {
-        const float y_inset  = fill_inset_x;
-        float fill_box_depth = m_wipe_tower_depth - 2.f * y_inset;
-        if (m_wipe_tower_blocks.size() == 1)
-            fill_box_depth = band_fill_depth(m_wipe_tower_blocks.front(), int(m_cur_layer_id)) - 2.f * wall_width;
-        if (fill_box_depth > WT_EPSILON)
-            fill_boxes.emplace_back(Vec2f(fill_inset_x, (m_wipe_tower_blocks.size() == 1) ? (m_wipe_tower_blocks.front().start_depth + wall_width) : y_inset),
-                                    std::max(1.f, m_wipe_tower_width - 2.f * fill_inset_x),
-                                    fill_box_depth);
-    }
 
-    if (!fill_boxes.empty())
-        writer.set_initial_position(m_left_to_right ? fill_boxes.front().ru : fill_boxes.front().lu,
+    if (!fill_items.empty())
+        writer.set_initial_position(m_left_to_right ? fill_items.front().path_box.ru : fill_items.front().path_box.lu,
                                     m_wipe_tower_width, m_wipe_tower_depth, m_internal_rotation);
     else
         writer.set_initial_position(Vec2f(fill_inset_x, fill_inset_x), m_wipe_tower_width, m_wipe_tower_depth, m_internal_rotation);
 
-    bool solid_infill = false;
+    bool base_solid_infill = false;
     if (m_layer_info + 1 != m_plan.end()) {
         for_each_layer_tc((m_layer_info + 1)->local_z_tool_changes, (m_layer_info + 1)->tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
             if (m_filpar[tc.new_tool].is_soluble || m_filpar[tc.old_tool].is_soluble)
-                solid_infill = true;
+                base_solid_infill = true;
         });
     }
-    solid_infill |= (first_layer && m_adhesion);
 
-    for (size_t i = 0; i < fill_boxes.size(); ++i) {
-        const WipeTower::box_coordinates &fill_box = fill_boxes[i];
+    float cur_writer_h = m_layer_height;
+    for (size_t i = 0; i < fill_items.size(); ++i) {
+        const BlockFillItem &item = fill_items[i];
         if (i > 0)
-            writer.travel(m_left_to_right ? fill_box.ru : fill_box.lu);
-        if (extrude_fill_wall && (fill_box.ru.y() - fill_box.rd.y() > WT_EPSILON))
-            writer.rectangle_fill_box(fill_box, finish_rect_wipe_path, feedrate);
-
-        const float dy    = fill_box.lu.y() - fill_box.ld.y() - wall_width;
-        float       left  = fill_box.lu.x() + 2.f * wall_width;
-        float       right = fill_box.ru.x() - 2.f * wall_width;
-        if (extrude_fill && dy > wall_width && right > left + WT_EPSILON) {
-            writer.travel(fill_box.ld + Vec2f(wall_width * 2.f, 0.f))
-                  .append(";--------------------\n"
-                          "; CP EMPTY GRID START\n")
-                  .comment_with_value(" layer #", m_num_layer_changes + 1);
-
-            if (solid_infill) {
-                float sparse_factor = 1.5f;
-                if (first_layer) {
-                    left  -= wall_width;
-                    right += wall_width;
-                    sparse_factor = 1.f;
-                }
-                float y       = fill_box.ld.y() + wall_width;
-                int   n       = std::max(1, int(dy / (wall_width * sparse_factor)));
-                float spacing = n > 1 ? (dy - wall_width) / float(n - 1) : 0.f;
-                for (int k = 0; k < n; ++k) {
-                    writer.extrude(writer.x(), y, feedrate).extrude(k % 2 ? left : right, y);
-                    y += spacing;
-                }
-                writer.extrude(writer.x(), fill_box.lu.y());
-            } else {
-                writer.extrude(fill_box.lu + Vec2f(wall_width * 2.f, 0.f), feedrate);
-                const int   n  = std::max(1, 1 + int((right - left) / std::max(m_bridging, wall_width)));
-                const float dx = (right - left) / float(n);
-                for (int k = 1; k <= n; ++k) {
-                    const float x = left + dx * float(k);
-                    writer.travel(x, writer.y());
-                    writer.extrude(x, k % 2 ? fill_box.rd.y() : fill_box.ru.y());
-                }
-                finish_rect_wipe_path.clear();
-                finish_rect_wipe_path.emplace_back(writer.pos());
-                finish_rect_wipe_path.emplace_back(Vec2f(left + dx * float(n), n % 2 ? fill_box.ru.y() : fill_box.rd.y()));
-            }
-            writer.append("; CP EMPTY GRID END\n"
-                          ";------------------\n\n");
+            writer.fast_travel(m_left_to_right ? item.path_box.ru : item.path_box.lu, retract_length, retract_speed, travel_speed);
+        if (std::abs(item.slab_h - cur_writer_h) > WT_EPSILON) {
+            m_layer_height = item.slab_h;
+            cur_writer_h   = item.slab_h;
+            writer.change_analyzer_layer_height(item.slab_h);
         }
+        m_extrusion_flow = item.flow;
+        writer.set_extrusion_flow(item.flow);
+        const bool item_solid = base_solid_infill || (item.first_layer && m_adhesion);
+        emit_fill_box_grid_bambu(writer, item.path_box, wall_width, item.slab_h, item.feedrate, item.first_layer,
+                                 extrude_fill_wall, extrude_fill, item_solid,
+                                 retract_length, retract_speed, travel_speed, finish_rect_wipe_path);
     }
 
     // Outer wall runs on its own ladder slab height (uniform per nozzle band).
     const float perimeter_flow   = extrusion_flow_for(m_current_tool, wall_height, wall_width);
     const bool  wall_first_layer = is_first_layer_for_slab(wall_height);
-    if (extrude_perimeter && std::abs(wall_height - m_layer_height) > WT_EPSILON) {
+    if (extrude_perimeter && std::abs(wall_height - cur_writer_h) > WT_EPSILON) {
         m_layer_height = wall_height;
+        cur_writer_h   = wall_height;
         writer.change_analyzer_layer_height(wall_height);
     }
     writer.set_extrusion_flow(perimeter_flow);
@@ -5544,10 +5892,9 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimete
     // Keep rib-wall towers at full depth so the front/back walls stay vertically supported and never step
     // inward into mid-air arches between the corner ribs when upper layers have fewer toolchanges.
     if (m_wipe_tower_blocks.size() == 1 && m_wall_type != (int)wtwRib)
-        wipe_tower_depth = std::max(2.f * plan_width(), m_layer_info->depth + 2.f * plan_width());
+        wipe_tower_depth = std::max(2.f * outer_wall_half_width(), m_layer_info->depth + 2.f * outer_wall_half_width());
 
     WipeTower::box_coordinates wt_box(Vec2f(0.f, 0.f), m_wipe_tower_width, wipe_tower_depth);
-    wt_box = align_perimeter(wt_box);
 
     const bool snap_wall_start = writer.extrusions().empty();
     Polygon outer_wall;
@@ -5572,6 +5919,8 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimete
     if (!wall_first_layer && std::abs(m_layer_info->depth - m_plan.front().depth) > WT_EPSILON)
         loops_num = 0;
 
+    const float wipe_dist = m_current_tool < m_filpar.size() ? m_filpar[m_current_tool].wipe_dist : 0.f;
+
     if (loops_num > 0 && outer_wall.points.size() >= 3) {
         writer.append("; WIPE_TOWER_BRIM_START\n");
         BoundingBox brim_extents = get_extents(outer_wall);
@@ -5583,7 +5932,8 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimete
             if (outer_wall.points.size() < 3)
                 continue;
             brim_extents.merge(get_extents(outer_wall));
-            writer.polygon(outer_wall, feedrate);
+            WipeTower::relocate_polygon_seam(outer_wall, writer.pos(), wipe_dist);
+            writer.polygon(outer_wall, feedrate, wipe_dist);
         }
         writer.append("; WIPE_TOWER_BRIM_END\n");
         if (wall_first_layer) {
@@ -5597,9 +5947,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimete
     }
 
     if ((extrude_perimeter || loops_num > 0) && !outer_wall.points.empty()) {
-        const int i = outer_wall.closest_point_index(Point::new_scale(writer.x(), writer.y()));
-        writer.add_wipe_point(writer.pos());
-        writer.add_wipe_point(unscale(outer_wall.points[i == 0 ? int(outer_wall.points.size()) - 1 : i - 1]).cast<float>());
+        writer.add_wipe_path(outer_wall, std::max<double>(wipe_dist, 2.0));
     } else {
         Vec2f target = (writer.pos() == wt_box.ld ? wt_box.rd : (writer.pos() == wt_box.rd ? wt_box.ru : (writer.pos() == wt_box.ru ? wt_box.lu : wt_box.ld)));
         if (finish_rect_wipe_path.size() == 2 && finish_rect_wipe_path[0] == writer.pos())
@@ -5651,71 +5999,51 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_bambu(const WipeTowerBlock 
     writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Tower_Start) + "\n");
     const float feedrate = calc_tower_feedrate_bambu(size_t(filament_id), filament_e_flow, first_layer, false);
 
+    // Real retract / travel parameters of this block's extruder for the sparse grid hops.
+    const bool  has_filpar     = m_current_tool < m_filpar.size();
+    const float retract_length = (has_filpar && m_filpar[m_current_tool].retract_length > WT_EPSILON) ? m_filpar[m_current_tool].retract_length : 0.4f;
+    const float retract_speed  = (has_filpar && m_filpar[m_current_tool].retract_speed > WT_EPSILON) ? m_filpar[m_current_tool].retract_speed * 60.f : 1800.f;
+    const float travel_speed   = (m_travel_speed > WT_EPSILON) ? m_travel_speed * 60.f : 30000.f;
+
+    const float env_y0  = block.cur_depth;
+    const float env_y1  = block.start_depth + band_fill_depth(block, int(m_cur_layer_id));
+    const float avail_h = env_y1 - env_y0;
+    if (avail_h < fill_width - WT_EPSILON) {
+        WipeTower::ToolChangeResult empty_res = construct_tcr(writer, false, size_t(filament_id), true, false);
+        empty_res.layer_height   = slab_height;
+        empty_res.is_bed_contact = first_layer;
+        empty_res.end_retracted  = -1.f;
+        m_current_tool    = saved_tool;
+        m_perimeter_width = saved_width;
+        m_layer_height    = saved_height;
+        m_extrusion_flow  = saved_flow;
+        return empty_res;
+    }
+
     const float fill_inset_x = inner_box_x_inset(fill_width);
     WipeTower::box_coordinates fill_box(
-        Vec2f(fill_inset_x, block.cur_depth),
+        Vec2f(fill_inset_x, env_y0 + 0.5f * fill_width),
         std::max(1.f, m_wipe_tower_width - 2.f * fill_inset_x),
-        std::max(0.f, block.start_depth + band_fill_depth(block, int(m_cur_layer_id)) - block.cur_depth - fill_width));
+        std::max(0.f, avail_h - fill_width));
 
     writer.set_initial_position(m_left_to_right ? fill_box.ru : fill_box.lu, m_wipe_tower_width, m_wipe_tower_depth, m_internal_rotation);
 
     const bool toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
     std::vector<Vec2f> finish_rect_wipe_path;
-    if (fill_box.ru.y() - fill_box.rd.y() > WT_EPSILON)
-        writer.rectangle_fill_box(fill_box, finish_rect_wipe_path, feedrate);
-
-    const float dy    = fill_box.lu.y() - fill_box.ld.y() - fill_width;
-    float       left  = fill_box.lu.x() + 2.f * fill_width;
-    float       right = fill_box.ru.x() - 2.f * fill_width;
-    if (extrude_fill && dy > fill_width && right > left + WT_EPSILON) {
-        writer.travel(fill_box.ld + Vec2f(fill_width * 2.f, 0.f))
-              .append(";--------------------\n"
-                      "; CP EMPTY GRID START\n")
-              .comment_with_value(" layer #", m_num_layer_changes + 1);
-
-        bool solid_infill = false;
-        if (m_layer_info + 1 != m_plan.end()) {
-            for_each_layer_tc((m_layer_info + 1)->local_z_tool_changes, (m_layer_info + 1)->tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
-                if (m_filpar[tc.new_tool].is_soluble || m_filpar[tc.old_tool].is_soluble)
-                    solid_infill = true;
-            });
-        }
-        solid_infill |= (first_layer && m_adhesion);
-
-        if (solid_infill) {
-            float sparse_factor = 1.5f;
-            if (first_layer) {
-                left  -= fill_width;
-                right += fill_width;
-                sparse_factor = 1.f;
-            }
-            float y       = fill_box.ld.y() + fill_width;
-            int   n       = std::max(1, int(dy / (fill_width * sparse_factor)));
-            float spacing = n > 1 ? (dy - fill_width) / float(n - 1) : 0.f;
-            for (int i = 0; i < n; ++i) {
-                writer.extrude(writer.x(), y, feedrate).extrude(i % 2 ? left : right, y);
-                y += spacing;
-            }
-            writer.extrude(writer.x(), fill_box.lu.y());
-        } else {
-            writer.extrude(fill_box.lu + Vec2f(fill_width * 2.f, 0.f), feedrate);
-            const int   n  = std::max(1, 1 + int((right - left) / std::max(m_bridging, fill_width)));
-            const float dx = (right - left) / float(n);
-            for (int i = 1; i <= n; ++i) {
-                const float x = left + dx * float(i);
-                writer.travel(x, writer.y());
-                writer.extrude(x, i % 2 ? fill_box.rd.y() : fill_box.ru.y());
-            }
-            finish_rect_wipe_path.clear();
-            finish_rect_wipe_path.emplace_back(writer.pos());
-            finish_rect_wipe_path.emplace_back(Vec2f(left + dx * float(n), n % 2 ? fill_box.ru.y() : fill_box.rd.y()));
-        }
-        writer.append("; CP EMPTY GRID END\n"
-                      ";------------------\n\n");
+    bool solid_infill = false;
+    if (m_layer_info + 1 != m_plan.end()) {
+        for_each_layer_tc((m_layer_info + 1)->local_z_tool_changes, (m_layer_info + 1)->tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
+            if (m_filpar[tc.new_tool].is_soluble || m_filpar[tc.old_tool].is_soluble)
+                solid_infill = true;
+        });
     }
+    solid_infill |= (first_layer && m_adhesion);
 
-    WipeTower::box_coordinates wt_box(Vec2f(0.f, 0.f), m_wipe_tower_width, m_layer_info->depth + saved_width);
-    wt_box = align_perimeter(wt_box);
+    emit_fill_box_grid_bambu(writer, fill_box, fill_width, slab_height, feedrate, first_layer,
+                             true, extrude_fill, solid_infill,
+                             retract_length, retract_speed, travel_speed, finish_rect_wipe_path);
+
+    WipeTower::box_coordinates wt_box(Vec2f(0.f, 0.f), m_wipe_tower_width, m_layer_info->depth + 2.f * outer_wall_half_width());
     Vec2f target = (writer.pos() == wt_box.ld ? wt_box.rd : (writer.pos() == wt_box.rd ? wt_box.ru : (writer.pos() == wt_box.ru ? wt_box.lu : wt_box.ld)));
     if (finish_rect_wipe_path.size() == 2 && finish_rect_wipe_path[0] == writer.pos())
         target = finish_rect_wipe_path[1];
@@ -5776,25 +6104,51 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
     if (layer_type == WipeTowerLayerType::Contact || layer_type == WipeTowerLayerType::Contact_UP)
         feedrate = std::min(feedrate, m_first_layer_speed > WT_EPSILON ? m_first_layer_speed * 60.f : 1800.f);
 
+    const float env_y0  = block.cur_depth;
+    const float env_y1  = block.start_depth + band_fill_depth(block, int(m_cur_layer_id));
+    const float avail_h = env_y1 - env_y0;
+    if (avail_h < fill_width - WT_EPSILON) {
+        WipeTower::ToolChangeResult empty_res = construct_tcr(writer, false, size_t(filament_id), true,
+                                                              layer_type == WipeTowerLayerType::Contact);
+        empty_res.layer_height   = extrusion_height;
+        empty_res.is_bed_contact = first_layer;
+        empty_res.end_retracted  = -1.f;
+        m_current_tool    = saved_tool;
+        m_perimeter_width = saved_width;
+        m_layer_height    = saved_height;
+        m_extrusion_flow  = saved_flow;
+        return empty_res;
+    }
+
     const float fill_inset_x = inner_box_x_inset(fill_width);
     WipeTower::box_coordinates fill_box(
-        Vec2f(fill_inset_x, block.cur_depth),
+        Vec2f(fill_inset_x, env_y0 + 0.5f * fill_width),
         std::max(1.f, m_wipe_tower_width - 2.f * fill_inset_x),
-        std::max(0.f, block.start_depth + band_fill_depth(block, int(m_cur_layer_id)) - block.cur_depth - fill_width));
+        std::max(0.f, avail_h - fill_width));
 
     const bool  toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
-    const float dy                   = std::max(0.f, fill_box.lu.y() - fill_box.ld.y());
-    const int   n                    = std::max(1, int((dy + 0.25f * fill_width) / fill_width) + 1);
-    const float spacing              = fill_width;
-    Vec2f       initial_pos          = fill_box.ld;
-    bool        up_to_down           = false;
-    {
+    const float path_y0              = fill_box.ld.y();
+    const float path_y1              = fill_box.lu.y();
+    const float path_h               = std::max(0.f, path_y1 - path_y0);
+    const float base_step            = std::max(0.5f * fill_width, extrusion_spacing_for(extrusion_height, fill_width));
+    int         n                    = 1;
+    float       spacing              = 0.f;
+    float       y_first              = 0.5f * (path_y0 + path_y1);
+    if (path_h >= 0.85f * base_step) {
+        n       = std::max(2, int(std::floor(path_h / base_step + 0.15f)) + 1);
+        spacing = std::min(fill_width, path_h / float(n - 1));
         const float grid_depth = spacing * float(n - 1);
+        y_first                = path_y0 + 0.5f * (path_h - grid_depth);
+    }
+    const float grid_depth = spacing * float(n - 1);
+    Vec2f       initial_pos(fill_box.ld.x(), y_first);
+    bool        up_to_down = false;
+    {
         switch (m_cur_layer_id % 4) {
-        case 0: initial_pos = fill_box.ld; m_left_to_right = true; up_to_down = false; break;
-        case 1: initial_pos = Vec2f(fill_box.rd.x(), fill_box.rd.y() + grid_depth); m_left_to_right = false; up_to_down = true; break;
-        case 2: initial_pos = fill_box.rd; m_left_to_right = false; up_to_down = false; break;
-        case 3: initial_pos = Vec2f(fill_box.ld.x(), fill_box.ld.y() + grid_depth); m_left_to_right = true; up_to_down = true; break;
+        case 0: initial_pos = Vec2f(fill_box.ld.x(), y_first); m_left_to_right = true; up_to_down = false; break;
+        case 1: initial_pos = Vec2f(fill_box.rd.x(), y_first + grid_depth); m_left_to_right = false; up_to_down = true; break;
+        case 2: initial_pos = Vec2f(fill_box.rd.x(), y_first); m_left_to_right = false; up_to_down = false; break;
+        case 3: initial_pos = Vec2f(fill_box.ld.x(), y_first + grid_depth); m_left_to_right = true; up_to_down = true; break;
         default: break;
         }
     }
@@ -5880,7 +6234,7 @@ void WipeTower2::plan_tower_bambu()
     if (m_wall_type == (int)wtwRib) {
         generate_wipe_tower_blocks(false);
         const float raw_depth = std::accumulate(m_wipe_tower_blocks.begin(), m_wipe_tower_blocks.end(), 0.f,
-                                                [](float a, const WipeTowerBlock &t) { return a + t.depth; }) + 2.f * plan_width();
+                                                [](float a, const WipeTowerBlock &t) { return a + t.depth; }) + 2.f * outer_wall_half_width();
         float square_width = align_ceil(std::sqrt(std::max(1.f, raw_depth) * m_wipe_tower_width), m_perimeter_width);
         square_width       = std::max(square_width, std::max(10.f, 6.f * m_max_nozzle_diameter * Width_To_Nozzle_Ratio));
         m_wipe_tower_width = square_width;
@@ -5930,11 +6284,7 @@ void WipeTower2::plan_tower_bambu()
     audit_merged_slabs();
 
     const float diagonal = std::sqrt(m_wipe_tower_depth * m_wipe_tower_depth + m_wipe_tower_width * m_wipe_tower_width);
-    m_rib_length         = std::max({m_rib_length, diagonal}) + m_extra_rib_length;
-    // Cap extra rib extension by tower height so the linear rib taper ((H - z) / H) never exceeds
-    // a gentle printable inward slope (~14 deg) on very short towers (e.g. 1-2 mm tall).
-    const float max_printable_rib_length = diagonal + 0.5f * std::max(0.f, m_wipe_tower_height);
-    m_rib_length         = std::clamp(m_rib_length, diagonal, max_printable_rib_length);
+    m_rib_length         = std::max(diagonal, std::max(m_rib_length, diagonal) + m_extra_rib_length);
     m_rib_width          = std::min(m_rib_width, std::min(m_wipe_tower_depth, m_wipe_tower_width) / 2.f);
 }
 
@@ -5991,16 +6341,16 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
             continue;
         }
 
-        if (m_layer_info->depth < m_perimeter_width) {
+        if (m_layer_info->depth < m_perimeter_width - WT_EPSILON) {
             result.emplace_back();
             local_z_result.emplace_back();
             continue;
         }
 
+        const float layer_total_depth = m_layer_info->depth + 2.f * outer_wall_half_width();
         if (m_wipe_tower_blocks.size() == 1 && m_wall_type != (int)wtwRib &&
-            m_layer_info->depth < m_wipe_tower_depth - m_perimeter_width) {
-            const float dy = m_extra_spacing * m_perimeter_width;
-            m_y_shift      = align_round((m_wipe_tower_depth - m_layer_info->depth) / 2.f, dy);
+            layer_total_depth < m_wipe_tower_depth - WT_EPSILON) {
+            m_y_shift = 0.5f * (m_wipe_tower_depth - layer_total_depth);
         }
 
         std::vector<WipeTower::ToolChangeResult> layer_result;
@@ -6078,7 +6428,7 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                 const float planned_depth = block.start_depth + band_fill_depth(block, int(m_cur_layer_id));
                 block.finish_depth[m_cur_layer_id] = m_merged_slabs_active ? std::min(block.cur_depth, planned_depth) :
                                                                              block.start_depth + block.depth;
-                if (block.cur_depth + EPSILON >= planned_depth - m_perimeter_width)
+                if (planned_depth - block.cur_depth < m_perimeter_width - WT_EPSILON)
                     continue;
 
                 bool block_solid = block.layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact ||
@@ -6146,6 +6496,9 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                     finish_layer_filament = fallback;
                 }
 
+                if (planned_depth - block.cur_depth < tool_line_width(size_t(finish_layer_filament)) - WT_EPSILON)
+                    continue;
+
                 WipeTower::ToolChangeResult finish_block_tcr = block_solid
                     ? finish_block_solid_bambu(block, finish_layer_filament, layer.extruder_fill, block.layers_type[m_cur_layer_id])
                     : finish_block_bambu(block, finish_layer_filament, layer.extruder_fill);
@@ -6200,9 +6553,9 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
 
         if (is_valid_gcode(finish_layer_tcr.gcode) && !finish_layer_tcr.extrusions.empty()) {
             if (insert_finish_layer_idx >= 0 && insert_finish_layer_idx < int(layer_result.size())) {
-                layer_result[insert_finish_layer_idx] = merge_tcr_bambu(layer_result[insert_finish_layer_idx], finish_layer_tcr);
+                layer_result[insert_finish_layer_idx] = merge_tcr_bambu(layer_result[insert_finish_layer_idx], finish_layer_tcr, true);
             } else if (insert_local_z_finish_layer_idx >= 0 && insert_local_z_finish_layer_idx < int(local_z_layer_result.size())) {
-                local_z_layer_result[insert_local_z_finish_layer_idx] = merge_tcr_bambu(local_z_layer_result[insert_local_z_finish_layer_idx], finish_layer_tcr);
+                local_z_layer_result[insert_local_z_finish_layer_idx] = merge_tcr_bambu(local_z_layer_result[insert_local_z_finish_layer_idx], finish_layer_tcr, true);
             } else if (layer_result.empty()) {
                 layer_result.emplace_back(std::move(finish_layer_tcr));
             } else if (layer_result[0].initial_tool == finish_layer_tcr.new_tool) {
@@ -6212,12 +6565,12 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                 auto it_tc = std::find_if(layer_result.begin(), layer_result.end(),
                                           [&](const WipeTower::ToolChangeResult &item) { return item.new_tool == finish_layer_tcr.new_tool; });
                 if (it_tc != layer_result.end()) {
-                    *it_tc = merge_tcr_bambu(*it_tc, finish_layer_tcr);
+                    *it_tc = merge_tcr_bambu(*it_tc, finish_layer_tcr, true);
                 } else {
                     auto it_lz = std::find_if(local_z_layer_result.begin(), local_z_layer_result.end(),
                                               [&](const WipeTower::ToolChangeResult &item) { return item.new_tool == finish_layer_tcr.new_tool; });
                     if (it_lz != local_z_layer_result.end()) {
-                        *it_lz = merge_tcr_bambu(*it_lz, finish_layer_tcr);
+                        *it_lz = merge_tcr_bambu(*it_lz, finish_layer_tcr, true);
                     } else {
                         BOOST_LOG_TRIVIAL(error) << "WipeTower2: no visit on layer " << m_cur_layer_id
                                                  << " matches outer wall tool " << finish_layer_tcr.new_tool;
@@ -6310,8 +6663,10 @@ void WipeTower2::generate(std::vector<std::vector<WipeTower::ToolChangeResult>> 
         set_layer(layer.z, layer.height, 0, false/*layer.z == m_plan.front().z*/, layer.z == m_plan.back().z);
         m_internal_rotation += 180.f;
 
-        if (m_layer_info->depth < m_wipe_tower_depth - m_perimeter_width)
-			m_y_shift = (m_wipe_tower_depth-m_layer_info->depth-m_perimeter_width)/2.f;
+        if (m_wall_type == (int)wtwRib)
+            m_y_shift = 0.f;
+        else if (m_layer_info->depth < m_wipe_tower_depth - m_perimeter_width)
+            m_y_shift = (m_wipe_tower_depth - m_layer_info->depth - m_perimeter_width) / 2.f;
 
         // Orca: generate Local-Z pass toolchanges first. They occupy the
         // bottom part of this nominal tower layer and keep the normal layer
@@ -6378,16 +6733,12 @@ std::vector<std::pair<float, float>> WipeTower2::get_z_and_depth_pairs() const
 
 Polygon WipeTower2::generate_rib_polygon(const WipeTower::box_coordinates& wt_box)
 {
-
-    auto get_current_layer_rib_len = [](float cur_height, float max_height, float max_len) -> float {
-        return std::abs(max_height - cur_height) / max_height * max_len;
-    };
     coord_t diagonal_width = scaled(m_rib_width) / 2;
     float   a = this->m_wipe_tower_width, b = this->m_wipe_tower_depth;
     Line    line_1(Point::new_scale(Vec2f{0, 0}), Point::new_scale(Vec2f{a, b}));
     Line    line_2(Point::new_scale(Vec2f{a, 0}), Point::new_scale(Vec2f{0, b}));
     float   diagonal_extra_length = std::max(0.f, m_rib_length - (float) unscaled(line_1.length())) / 2.f;
-    diagonal_extra_length         = scaled(get_current_layer_rib_len(this->m_z_pos, this->m_wipe_tower_height, diagonal_extra_length));
+    diagonal_extra_length         = scaled(diagonal_extra_length);
     Point y_shift{0, scaled(this->m_y_shift)};
 
     line_1.extend(double(diagonal_extra_length));
@@ -6440,14 +6791,20 @@ Polygon WipeTower2::generate_support_rib_wall(WipeTowerWriter2&                 
     if (!extrude_perimeter)
         return wall_polygon;
 
+    const float wipe_dist = m_current_tool < m_filpar.size() ? m_filpar[m_current_tool].wipe_dist : 0.f;
     if (skip_points) {
         result_wall = contrust_gap_for_skip_points(wall_polygon, std::vector<Vec2f>(), m_wipe_tower_width, 2.5 * m_perimeter_width,
                                                    insert_skip_polygon);
     } else {
+        WipeTower::relocate_polygon_seam(wall_polygon, writer.pos(), wipe_dist);
         result_wall.push_back(to_polyline(wall_polygon));
         insert_skip_polygon = wall_polygon;
     }
-    writer.generate_path(result_wall, feedrate, retract_length, retract_speed, m_used_fillet, snap_initial_pos);
+    // Overlap the closed wall's seam by most of a bead. Scaling with the actual line width gives every
+    // nozzle diameter (0.2 / 0.4 / 0.6 / 0.8) a proportional overlap instead of a fixed length; the
+    // skip-point (gap) wall must stay open, so it never gets an overlap.
+    const float seam_overlap = skip_points ? 0.f : std::max(0.15f, 0.8f * m_perimeter_width);
+    writer.generate_path(result_wall, feedrate, retract_length, retract_speed, m_used_fillet, snap_initial_pos, wipe_dist, seam_overlap);
     //if (m_cur_layer_id == 0) {
     //    BoundingBox bbox = get_extents(result_wall);
     //    m_rib_offset     = Vec2f(-unscaled<float>(bbox.min.x()), -unscaled<float>(bbox.min.y()));
@@ -6474,16 +6831,19 @@ Polygon WipeTower2::generate_support_cone_wall(
     double r      = std::tan(Geometry::deg2rad(m_wipe_tower_cone_angle / 2.f)) * (m_wipe_tower_height - z);
     Vec2f  center = (wt_box.lu + wt_box.rd) / 2.;
     double w      = wt_box.lu.y() - wt_box.ld.y();
-    enum Type { Arc, Corner, ArcStart, ArcEnd };
+    enum Type { Arc, Corner, ArcStart, ArcEnd, StraightMid };
 
     // First generate vector of annotated point which form the boundary.
     std::vector<std::pair<Vec2f, Type>> pts = {{wt_box.ru, Corner}};
-    if (double alpha_start = std::asin((0.5 * w) / r); !std::isnan(alpha_start) && r > 0.5 * w + 0.01) {
+    if (double alpha_start = std::asin((0.5 * w) / r);
+        !std::isnan(alpha_start) && r > 0.5 * w + 0.01 &&
+        (r * std::cos(alpha_start) / support_scale < 0.5 * double(m_wipe_tower_width) - double(WT_EPSILON))) {
         for (double alpha = alpha_start; alpha < M_PI - alpha_start + 0.001; alpha += (M_PI - 2 * alpha_start) / 40.)
             pts.emplace_back(Vec2f(center.x() + r * std::cos(alpha) / support_scale, center.y() + r * std::sin(alpha)),
                              alpha == alpha_start ? ArcStart : Arc);
         pts.back().second = ArcEnd;
     }
+    const size_t lu_idx = pts.size();
     pts.emplace_back(wt_box.lu, Corner);
     pts.emplace_back(wt_box.ld, Corner);
     for (int i = int(pts.size()) - 3; i > 0; --i)
@@ -6492,6 +6852,13 @@ Polygon WipeTower2::generate_support_cone_wall(
                                                                                                                 Arc);
     pts.emplace_back(wt_box.rd, Corner);
 
+    const float wipe_dist        = m_current_tool < m_filpar.size() ? m_filpar[m_current_tool].wipe_dist : 0.f;
+    const bool  has_straight_mid = w >= 2.0 * std::max<double>(wipe_dist, 3.0);
+    if (has_straight_mid) {
+        pts.insert(pts.begin() + lu_idx + 1, {0.5f * (wt_box.lu + wt_box.ld), StraightMid});
+        pts.emplace_back(0.5f * (wt_box.rd + wt_box.ru), StraightMid);
+    }
+
     // Create a Polygon from the points.
     Polygon poly;
     for (const auto& [pt, tag] : pts)
@@ -6499,14 +6866,18 @@ Polygon WipeTower2::generate_support_cone_wall(
 
     // Prepare polygons to be filled by infill.
     Polylines polylines;
-    if (infill_cone && m_wipe_tower_width > 2 * spacing && m_wipe_tower_depth > 2 * spacing) {
+    if (infill_cone && m_wipe_tower_width > 2 * spacing && w > 2. * spacing) {
         ExPolygons infill_areas;
         ExPolygon  wt_contour(poly);
         Polygon    wt_rectangle(
             Points{Point::new_scale(wt_box.ld), Point::new_scale(wt_box.rd), Point::new_scale(wt_box.ru), Point::new_scale(wt_box.lu)});
-        wt_rectangle = offset(wt_rectangle, scale_(-spacing / 2.)).front();
-        wt_contour   = offset_ex(wt_contour, scale_(-spacing / 2.)).front();
-        infill_areas = diff_ex(wt_contour, wt_rectangle);
+        Polygons shrunk_rect = offset(wt_rectangle, scale_(-spacing / 2.));
+        ExPolygons shrunk_cont = offset_ex(wt_contour, scale_(-spacing / 2.));
+        if (!shrunk_rect.empty() && !shrunk_cont.empty()) {
+            wt_rectangle = std::move(shrunk_rect.front());
+            wt_contour   = std::move(shrunk_cont.front());
+            infill_areas = diff_ex(wt_contour, wt_rectangle);
+        }
         if (infill_areas.size() == 2) {
             ExPolygon& bottom_expoly = infill_areas.front().contour.points.front().y() < infill_areas.back().contour.points.front().y() ?
                                            infill_areas[0] :
@@ -6529,15 +6900,30 @@ Polygon WipeTower2::generate_support_cone_wall(
         }
     }
 
-    // Find the closest corner and travel to it.
-    int    start_i  = 0;
+    // Place the seam on a vertical straight segment midpoint when long enough, otherwise at a straight-ending corner.
+    int    start_i  = -1;
     double min_dist = std::numeric_limits<double>::max();
     for (int i = 0; i < int(pts.size()); ++i) {
-        if (pts[i].second == Corner) {
+        const bool is_candidate = has_straight_mid
+                                      ? (pts[i].second == StraightMid)
+                                      : (pts[i].second == Corner && pts[i == 0 ? int(pts.size()) - 1 : i - 1].second == Corner);
+        if (is_candidate) {
             double dist = (pts[i].first - Vec2f(writer.x(), writer.y())).squaredNorm();
             if (dist < min_dist) {
                 min_dist = dist;
                 start_i  = i;
+            }
+        }
+    }
+    if (start_i < 0) {
+        start_i = 0;
+        for (int i = 0; i < int(pts.size()); ++i) {
+            if (pts[i].second == Corner) {
+                double dist = (pts[i].first - Vec2f(writer.x(), writer.y())).squaredNorm();
+                if (dist < min_dist) {
+                    min_dist = dist;
+                    start_i  = i;
+                }
             }
         }
     }

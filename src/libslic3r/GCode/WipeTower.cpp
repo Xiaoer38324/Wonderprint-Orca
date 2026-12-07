@@ -168,6 +168,67 @@ Polygon WipeTower::rounding_polygon(Polygon &polygon, double rounding /*= 2.*/, 
     return res;
 }
 
+void WipeTower::relocate_polygon_seam(Polygon &polygon, const Vec2f &ref_pos, float min_straight_len)
+{
+    polygon.remove_duplicate_points();
+    const int n = int(polygon.points.size());
+    if (n < 3)
+        return;
+
+    std::vector<float> lengths(n, 0.f);
+    float              max_len = 0.f;
+    for (int i = 0; i < n; ++i) {
+        const Point &a = polygon.points[i];
+        const Point &b = polygon.points[(i + 1) % n];
+        lengths[i]     = (unscaled<float>(b) - unscaled<float>(a)).norm();
+        max_len        = std::max(max_len, lengths[i]);
+    }
+    if (max_len <= float(EPSILON))
+        return;
+
+    const float desired        = std::max(min_straight_len, 5.f);
+    const float threshold      = (max_len >= desired)
+                                     ? desired
+                                     : std::max(std::min(min_straight_len, max_len), 0.85f * max_len);
+    const float min_split_half = std::max(min_straight_len, 3.f);
+
+    int   best_idx  = -1;
+    float best_dist = std::numeric_limits<float>::max();
+    float best_len  = -1.f;
+    for (int i = 0; i < n; ++i) {
+        if (lengths[i] + 1e-3f < threshold)
+            continue;
+        const Point &a = polygon.points[i];
+        const Point &b = polygon.points[(i + 1) % n];
+        const Point  cand = (lengths[i] >= 2.f * min_split_half)
+                                ? Point(int64_t(std::llround(0.5 * (double(a.x()) + double(b.x())))),
+                                        int64_t(std::llround(0.5 * (double(a.y()) + double(b.y())))))
+                                : b;
+        const float dist = (unscale(cand).cast<float>() - ref_pos).squaredNorm();
+        if (best_idx < 0 || dist < best_dist - 1e-6f ||
+            (std::abs(dist - best_dist) <= 1e-6f && lengths[i] > best_len + 1e-3f)) {
+            best_idx  = i;
+            best_dist = dist;
+            best_len  = lengths[i];
+        }
+    }
+    if (best_idx < 0)
+        return;
+
+    if (lengths[best_idx] >= 2.f * min_split_half) {
+        const Point &a   = polygon.points[best_idx];
+        const Point &b   = polygon.points[(best_idx + 1) % n];
+        const Point  mid(int64_t(std::llround(0.5 * (double(a.x()) + double(b.x())))),
+                         int64_t(std::llround(0.5 * (double(a.y()) + double(b.y())))));
+        const int insert_pos = best_idx + 1;
+        polygon.points.insert(polygon.points.begin() + insert_pos, mid);
+        std::rotate(polygon.points.begin(), polygon.points.begin() + insert_pos, polygon.points.end());
+    } else {
+        const int next_idx = (best_idx + 1) % n;
+        std::rotate(polygon.points.begin(), polygon.points.begin() + next_idx, polygon.points.end());
+    }
+}
+
 static Polygon rounding_rectangle(Polygon &polygon, double rounding = 2., double angle_tol = 30. / 180. * PI) {
     if (polygon.points.size() < 3) return polygon;
     Polygon res;
@@ -925,25 +986,12 @@ public:
                   box.ru.y() - box.rd.y(), f);
         return (*this);
     }
-    WipeTowerWriter &polygon(const Polygon &wall_polygon, const float f = 0.f)
+    WipeTowerWriter &polygon(const Polygon &wall_polygon, const float f = 0.f, float min_straight_len = 5.f)
     {
         Polyline    pl = to_polyline(wall_polygon);
         pl.simplify(WT_SIMPLIFY_TOLERANCE_SCALED);
         pl.simplify_by_fitting_arc(SCALED_WIPE_TOWER_RESOLUTION);
 
-        auto get_closet_idx = [this](std::vector<Segment> &corners) -> int {
-            Vec2f anchor{this->m_current_pos.x(), this->m_current_pos.y()};
-            int   closestIndex = -1;
-            float minDistance  = std::numeric_limits<float>::max();
-            for (int i = 0; i < corners.size(); ++i) {
-                float distance = (corners[i].start - anchor).squaredNorm();
-                if (distance < minDistance) {
-                    minDistance  = distance;
-                    closestIndex = i;
-                }
-            }
-            return closestIndex;
-        };
         std::vector<Segment> segments;
         for (int i = 0; i < pl.fitting_result.size(); i++) {
             if (pl.fitting_result[i].path_type == EMovePathType::Linear_move) {
@@ -957,8 +1005,10 @@ public:
                 segments.back().arcsegment = pl.fitting_result[i].arc_data;
             }
         }
+        if (segments.empty())
+            return (*this);
 
-        int index_of_closest = get_closet_idx(segments);
+        int index_of_closest = WipeTower::select_closed_loop_start_idx(segments, m_current_pos, min_straight_len);
         int i                = index_of_closest;
         travel(segments[i].start); // travel to the closest points
         segments[i].is_arc ? extrude_arc(segments[i].arcsegment, f) : extrude(segments[i].end, f);
@@ -1153,33 +1203,31 @@ public:
         return add_wipe_point(Vec2f(x, y));
     }
 
-    WipeTowerWriter &add_wipe_path(const Polygon & polygon,double wipe_dist)
+    WipeTowerWriter &add_wipe_path(const Polygon &polygon, double wipe_dist)
     {
+        if (polygon.points.size() < 2)
+            return *this;
         int closest_idx = polygon.closest_point_index(scaled(m_current_pos));
-        Polyline wipe_path   = polygon.split_at_index(closest_idx);
+        Polyline wipe_path = polygon.split_at_index(closest_idx);
         wipe_path.reverse();
-        for (int i = 0; i < wipe_path.size(); ++i) {
-            if (wipe_dist < EPSILON) break;
-            add_wipe_point(unscaled<float>(wipe_path[i]));
-            if (i != 0) wipe_dist -= (unscaled(wipe_path[i]) - unscaled(wipe_path[i - 1])).norm();
+        double remaining = std::max(wipe_dist, 2.0);
+        Vec2f  prev_pt   = m_current_pos;
+        add_wipe_point(prev_pt);
+        for (int i = 0; i < int(wipe_path.size()); ++i) {
+            const Vec2f pt  = unscaled<float>(wipe_path[i]);
+            const float seg = (pt - prev_pt).norm();
+            if (seg <= float(EPSILON))
+                continue;
+            add_wipe_point(pt);
+            remaining -= seg;
+            prev_pt = pt;
+            if (remaining <= EPSILON)
+                break;
         }
         return *this;
     }
-    void generate_path(Polylines &pls, float feedrate, float retract_length, float retract_speed, bool used_fillet)
+    void generate_path(Polylines &pls, float feedrate, float retract_length, float retract_speed, bool used_fillet, float min_straight_len = 5.f)
     {
-        auto get_closet_idx = [this](std::vector<Segment> &corners) -> int {
-            Vec2f anchor{this->m_current_pos.x(), this->m_current_pos.y()};
-            int   closestIndex = -1;
-            float minDistance  = std::numeric_limits<float>::max();
-            for (int i = 0; i < corners.size(); ++i) {
-                float distance = (corners[i].start - anchor).squaredNorm();
-                if (distance < minDistance) {
-                    minDistance  = distance;
-                    closestIndex = i;
-                }
-            }
-            return closestIndex;
-        };
         for (auto &pl : pls) pl.simplify_by_fitting_arc(SCALED_WIPE_TOWER_RESOLUTION);
 
         std::vector<Segment> segments;
@@ -1199,7 +1247,9 @@ public:
 
             }
         }
-        int index_of_closest = get_closet_idx(segments);
+        if (segments.empty())
+            return;
+        int index_of_closest = WipeTower::select_closed_loop_start_idx(segments, m_current_pos, min_straight_len);
         int i = index_of_closest;
         travel(segments[i].start); // travel to the closest points
         segments[i].is_arc? extrude_arc(segments[i].arcsegment,feedrate) : extrude(segments[i].end, feedrate);
@@ -3307,6 +3357,7 @@ WipeTower::ToolChangeResult WipeTower::finish_layer_new_single(bool extrude_peri
     //}
     Polygon outer_wall;
     outer_wall = generate_support_wall_new(writer, wt_box, feedrate, first_layer, m_use_rib_wall, extrude_perimeter, m_use_gap_wall);
+    Polygon wipe_polygon = outer_wall;
     // Multi nozzle diameter: keep the tower shell the same thickness no matter which tool draws it. The
     // planned width is the widest nozzle's line width; a finer tool adds inner loops until its narrower
     // beads add up to that thickness, so the wall does not step in and out between layers.
@@ -3319,7 +3370,9 @@ WipeTower::ToolChangeResult WipeTower::finish_layer_new_single(bool extrude_peri
             if (shrunk.empty())
                 break;
             shell_wall = shrunk.front();
-            writer.polygon(shell_wall, feedrate);
+            WipeTower::relocate_polygon_seam(shell_wall, writer.pos(), m_filpar[m_current_tool].wipe_dist);
+            writer.polygon(shell_wall, feedrate, m_filpar[m_current_tool].wipe_dist);
+            wipe_polygon = shell_wall;
         }
     }
     if (extrude_perimeter && subpass_is_last()) {
@@ -3348,7 +3401,9 @@ WipeTower::ToolChangeResult WipeTower::finish_layer_new_single(bool extrude_peri
         //box_coordinates box = wt_box;
         for (size_t i = 0; i < loops_num; ++i) {
             outer_wall = offset(outer_wall, scaled(spacing)).front();
-            writer.polygon(outer_wall, feedrate);
+            WipeTower::relocate_polygon_seam(outer_wall, writer.pos(), m_filpar[m_current_tool].wipe_dist);
+            writer.polygon(outer_wall, feedrate, m_filpar[m_current_tool].wipe_dist);
+            wipe_polygon = outer_wall;
             if (subpass_is_last())
                 m_outer_wall[m_layer_top_z].push_back(to_polyline(outer_wall));
         }
@@ -3368,7 +3423,7 @@ WipeTower::ToolChangeResult WipeTower::finish_layer_new_single(bool extrude_peri
     }
 
     if (extrude_perimeter || loops_num > 0) {
-        writer.add_wipe_path(outer_wall, m_filpar[m_current_tool].wipe_dist);
+        writer.add_wipe_path(wipe_polygon, m_filpar[m_current_tool].wipe_dist);
     }
     else {
         // Now prepare future wipe. box contains rectangle that was extruded last (ccw).
@@ -4690,10 +4745,11 @@ Polygon WipeTower::generate_support_wall_new(WipeTowerWriter &writer, const box_
 
     if (skip_points) { result_wall = contrust_gap_for_skip_points(wall_polygon,m_wall_skip_points,m_wipe_tower_width,2.5*m_perimeter_width,insert_skip_polygon); }
     else {
+        WipeTower::relocate_polygon_seam(wall_polygon, writer.pos(), m_filpar[m_current_tool].wipe_dist);
         result_wall.push_back(to_polyline(wall_polygon));
         insert_skip_polygon = wall_polygon;
     }
-    writer.generate_path(result_wall, feedrate, retract_length, retract_speed,m_used_fillet);
+    writer.generate_path(result_wall, feedrate, retract_length, retract_speed, m_used_fillet, m_filpar[m_current_tool].wipe_dist);
     if (m_cur_layer_id == 0) {
         BoundingBox bbox = get_extents(result_wall);
         m_rib_offset     = Vec2f(-unscaled<float>(bbox.min.x()), -unscaled<float>(bbox.min.y()));

@@ -36,6 +36,7 @@ public:
     void                 apply_print_config(const PrintConfig &print_config);
     // Extruders are expected to be sorted in an increasing order.
     void                 set_extruders(std::vector<unsigned int> extruder_ids);
+    void                 set_idle_extruders_retracted_for_toolchange(unsigned int active_filament_id);
     const std::vector<Extruder>& extruders() const { return m_filament_extruders; }
     std::vector<unsigned int> extruder_ids() const {
         std::vector<unsigned int> out;

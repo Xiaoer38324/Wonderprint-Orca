@@ -63,6 +63,18 @@ void GCodeWriter::set_extruders(std::vector<unsigned int> extruder_ids)
     this->multiple_extruders = !extruder_ids.empty() && (*std::max_element(extruder_ids.begin(), extruder_ids.end())) > 0;
 }
 
+void GCodeWriter::set_idle_extruders_retracted_for_toolchange(unsigned int active_filament_id)
+{
+    if (this->config.single_extruder_multi_material.value)
+        return;
+    for (Extruder &e : m_filament_extruders) {
+        if (e.id() == active_filament_id)
+            continue;
+        if (e.retracted() <= EPSILON && e.retract_length_toolchange() > EPSILON)
+            e.set_retracted(e.retract_length_toolchange(), e.retract_restart_extra_toolchange());
+    }
+}
+
 std::string GCodeWriter::preamble()
 {
     std::ostringstream gcode;

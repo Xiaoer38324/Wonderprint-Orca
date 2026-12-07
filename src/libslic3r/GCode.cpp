@@ -1160,18 +1160,29 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         if (should_travel_to_tower || gcodegen.m_need_change_layer_lift_z) {
             gcode += gcodegen.retract();
             gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
-            // Do not let a pending change-layer lift force the head down during this travel: cross to the
-            // tower at the hop height above current_z and descend only once above the tower.
-            gcodegen.m_need_change_layer_lift_z = false;
+            // Only suppress a pending change-layer Z move during the XY travel when the nozzle is already
+            // physically z-hopped above the model (m_lifted > 0), so we do not cancel the hop and descend
+            // diagonally over the print. When not lifted (including z_hop == 0, or a lazy lift queued in
+            // m_to_lift), keeping m_need_change_layer_lift_z active lets travel_to() either lift via m_to_lift
+            // or emit the required layer Z move directly (change_layer() already updated writer().get_position().z()
+            // without emitting a G1 Z).
+            const bool suppress_layer_z_during_travel =
+                gcodegen.m_need_change_layer_lift_z && gcodegen.writer().get_zhop() > EPSILON;
+            if (suppress_layer_z_during_travel)
+                gcodegen.m_need_change_layer_lift_z = false;
             gcode += gcodegen.travel_to(wipe_tower_point_to_object_point(gcodegen, start_pos + plate_origin_2d), erMixed,
                                         "Travel to a Wipe Tower", current_z);
             // Now above the tower: unlift() cancels the z-hop and any pending lazy lift, then descend to z_enter.
-            gcode += gcodegen.writer().unlift();
-            if (!is_approx(gcodegen.writer().get_position().z(), current_z))
+            const std::string unlift_gcode = gcodegen.writer().unlift();
+            gcode += unlift_gcode;
+            const bool need_forced_z =
+                (suppress_layer_z_during_travel && unlift_gcode.empty()) || gcodegen.m_need_change_layer_lift_z;
+            gcodegen.m_need_change_layer_lift_z = false;
+            if (will_go_down) {
+                gcode += gcodegen.writer().travel_to_z(z_enter, "Travel down to the last wipe tower layer.", need_forced_z);
+            } else if (need_forced_z || !is_approx(gcodegen.writer().get_position().z(), current_z)) {
                 gcode += gcodegen.writer().travel_to_z(current_z, "Restore layer Z above the wipe tower", true);
-            // Descend to the tower layer while still retracted, so nothing oozes on the tower top.
-            if (will_go_down)
-                gcode += gcodegen.writer().travel_to_z(z_enter, "Travel down to the last wipe tower layer.");
+            }
             if (extrude_before_change)
                 gcode += gcodegen.unretract();
         } else {
@@ -1409,11 +1420,45 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
 
         // A phony move to the end position at the wipe tower.
         gcodegen.writer().travel_to_xy((end_pos + plate_origin_2d).cast<double>());
+        {
+            Vec3d pos = gcodegen.writer().get_position();
+            pos.z() = z_exit;
+            gcodegen.writer().set_position(pos);
+        }
         gcodegen.set_last_pos(wipe_tower_point_to_object_point(gcodegen, end_pos + plate_origin_2d));
-        if (!is_approx(z_exit, current_z)) {
+
+        // The wipe tower emits raw E moves (unload, load, wipe) and its own G92 E0, which the
+        // outer GCodeWriter/Extruder state does not see. Sync retraction state BEFORE checking exit
+        // wipe/retract so we never retract a second time or unretract on top of an active filament.
+        Extruder *tower_filament = gcodegen.writer().filament();
+        if (tower_filament != nullptr && tcr.end_retracted >= 0.f) {
+            if (tcr.end_retracted > float(EPSILON))
+                tower_filament->retract(double(tcr.end_retracted), 0.);
+            else
+                tower_filament->unretract();
+            gcodegen.writer().reset_e(true);
+        }
+        const bool already_retracted = (tcr.end_retracted > float(EPSILON)) ||
+            (tcr.end_retracted < 0.f && tower_filament != nullptr && tower_filament->retracted() > EPSILON);
+
+        auto load_tower_wipe_path = [&]() {
             gcodegen.m_wipe.reset_path();
+            for (const Vec2f& wipe_pt : tcr.wipe_path)
+                gcodegen.m_wipe.path.points.emplace_back(
+                    wipe_tower_point_to_object_point(gcodegen, (tcr.priming ? wipe_pt : transform_wt_pt(wipe_pt)) + plate_origin_2d));
+        };
+
+        if (!is_approx(z_exit, current_z)) {
+            // Execute wipe and retract while the nozzle is still at z_exit above the tower (both when
+            // z_exit < current_z and when z_exit > current_z) so a delayed retract can never wipe at
+            // the lower model Z and ram into a taller wipe tower.
+            gcodegen.m_wipe.reset_path();
+            if (!already_retracted) {
+                load_tower_wipe_path();
+                gcode += gcodegen.retract(false, false, LiftType::NormalLift, false);
+                gcodegen.m_wipe.reset_path();
+            }
             if (z_exit < current_z) {
-                gcode += gcodegen.writer().retract();
                 gcode += gcodegen.writer().travel_to_z(current_z, "Travel back up to the topmost object layer.", true);
                 // Do not unretract here: the next move is a travel to the object, which would
                 // immediately retract again (the old code produced retract/up/unretract/retract).
@@ -1421,40 +1466,15 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             } else {
                 gcodegen.m_need_change_layer_lift_z = true;
             }
-        }
-
-        else {
+        } else {
             // Prepare a future wipe.
             gcodegen.m_wipe.reset_path();
-            for (const Vec2f& wipe_pt : tcr.wipe_path)
-                gcodegen.m_wipe.path.points.emplace_back(wipe_tower_point_to_object_point(gcodegen, transform_wt_pt(wipe_pt) + plate_origin_2d));
+            if (!already_retracted)
+                load_tower_wipe_path();
         }
 
         // Let the planner know we are traveling between objects.
         gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
-
-        // The wipe tower emits raw E moves (unload, load, wipe) and its own G92 E0, which the
-        // outer GCodeWriter/Extruder state does not see. Without this synchronization the outer
-        // state machine either retracts a second time at the next travel or unretracts on top of
-        // an already unretracted nozzle. Mirror the state the tower reported for this TCR.
-        Extruder *tower_filament = gcodegen.writer().filament();
-        const bool exit_retracted = !is_approx(z_exit, current_z) && z_exit < current_z;
-        if (tower_filament != nullptr && (tcr.end_retracted >= 0.f || exit_retracted)) {
-            float final_retracted = std::max(0.f, tcr.end_retracted);
-            if (exit_retracted)
-                final_retracted = std::max(final_retracted, float(tower_filament->retraction_length()));
-            // retract()/unretract() are state-only here (no G-code is emitted): they also keep
-            // the shared-extruder (SEMM) retraction state and the used-filament accounting right.
-            if (final_retracted > float(EPSILON))
-                tower_filament->retract(double(final_retracted), 0.);
-            else
-                tower_filament->unretract();
-            // Keep the outer absolute-E bookkeeping consistent with the tower's G92 E0.
-            gcodegen.writer().reset_e(true);
-            // The tower did the retraction/wipe already; do not let the later retraction wipe again.
-            if (final_retracted > float(EPSILON))
-                gcodegen.m_wipe.reset_path();
-        }
 
         return gcode;
     }
@@ -3427,6 +3447,10 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         // Set initial extruder only after custom start G-code.
         // Ugly hack: Do not set the initial extruder if the extruder is primed using the MMU priming towers at the edge of the print bed.
         file.write(this->set_extruder(initial_extruder_id, 0.));
+        // Idle extruders on multi-extruder prime-tower prints start parked/retracted by retract_length_toolchange
+        // so their first switch onto the wipe tower emits the expected deretraction (e.g. G1 E3).
+        if (has_wipe_tower && m_writer.multiple_extruders && !print.config().single_extruder_multi_material.value)
+            m_writer.set_idle_extruders_retracted_for_toolchange(initial_extruder_id);
     }
     // BBS: set that indicates objs with brim
     for (auto iter = print.m_brimMap.begin(); iter != print.m_brimMap.end(); ++iter) {
@@ -3576,8 +3600,39 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 m_wipe_tower->set_wipe_tower_depth(print.get_wipe_tower_depth());
                 m_wipe_tower->set_wipe_tower_bbx(print.get_wipe_tower_bbx());
                 m_wipe_tower->set_rib_offset(print.get_rib_offset());
+                double first_layer_z = layers_to_print.front().first;
+                if (wipe_tower_type == WipeTowerType::Type2 && print.config().single_extruder_multi_material_priming) {
+                    first_layer_z = print.skirt_first_layer_height();
+                } else {
+                    const auto &wt_tool_changes    = print.wipe_tower_data().tool_changes;
+                    const auto &wt_local_z_changes  = print.wipe_tower_data().local_z_tool_changes;
+                    size_t      wt_layer_idx        = 0;
+                    for (const auto &ltp_pair : layers_to_print) {
+                        const LayerTools &lt = tool_ordering.tools_for_layer(ltp_pair.first);
+                        const bool has_non_empty_wt = lt.has_wipe_tower &&
+                            ((wt_layer_idx < wt_tool_changes.size() && ! wt_tool_changes[wt_layer_idx].empty()) ||
+                             (wt_layer_idx < wt_local_z_changes.size() && ! wt_local_z_changes[wt_layer_idx].empty()));
+                        if (lt.has_wipe_tower)
+                            ++wt_layer_idx;
+                        if (lt.extruders.empty())
+                            continue;
+                        const Layer        *obj_layer = nullptr;
+                        const SupportLayer *sup_layer = nullptr;
+                        for (const LayerToPrint &l : ltp_pair.second) {
+                            if (l.object_layer && ! obj_layer)
+                                obj_layer = l.object_layer;
+                            if (l.support_layer && ! sup_layer)
+                                sup_layer = l.support_layer;
+                        }
+                        if (! has_non_empty_wt && obj_layer != nullptr && obj_layer->is_adaptive_merged_out() &&
+                            (sup_layer == nullptr || ! sup_layer->has_extrusions()))
+                            continue;
+                        first_layer_z = ltp_pair.first;
+                        break;
+                    }
+                }
                 //BBS
-                file.write(m_writer.travel_to_z(initial_layer_print_height + m_config.z_offset.value, "Move to the first layer height"));
+                file.write(m_writer.travel_to_z(first_layer_z + m_config.z_offset.value, "Move to the first layer height"));
 
                 if (wipe_tower_type == WipeTowerType::Type2 && print.config().single_extruder_multi_material_priming) {
                     file.write(m_wipe_tower->prime(*this));
