@@ -4988,8 +4988,16 @@ void GCodeProcessor::process_M109(const GCodeReader::GCodeLine& line)
         else
             m_extruder_temps[filament_id] = new_temp;
     }
-    else if (line.has_value('S', new_temp))
-        m_extruder_temps[filament_id] = new_temp;
+    else if (line.has_value('S', new_temp)) {
+        float val;
+        if (line.has_value('T', val)) {
+            size_t eid = static_cast<size_t>(val);
+            if (eid < m_extruder_temps.size())
+                m_extruder_temps[eid] = new_temp;
+        } else {
+            m_extruder_temps[filament_id] = new_temp;
+        }
+    }
 }
 
 void GCodeProcessor::process_VM109(const GCodeReader::GCodeLine& line)

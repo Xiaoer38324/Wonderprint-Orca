@@ -22,6 +22,7 @@
 #include "Time.hpp"
 #include "GCode/ExtrusionProcessor.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <chrono>
@@ -250,6 +251,126 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         NEXT:;
         }
         return ok;
+    }
+
+    // Multi-toolhead (independent extruders) pre-toolchange park & heat helpers.
+    static bool is_multi_toolhead_park_enabled(const FullPrintConfig &config, bool is_bbl_printer)
+    {
+        return config.nozzle_diameter.size() > 1 &&
+               !config.single_extruder_multi_material.value &&
+               !config.manual_filament_change.value &&
+               !is_bbl_printer;
+    }
+
+    static int resolve_toolchange_target_temp(
+        const FullPrintConfig &config,
+        unsigned int           next_extruder,
+        bool                   in_first_layer_phase,
+        double                 print_z,
+        bool                   by_object,
+        int                    toolchange_temp_override)
+    {
+        if (toolchange_temp_override > 0)
+            return toolchange_temp_override;
+
+        const bool use_initial_layer_temp = in_first_layer_phase || std::abs(print_z) < EPSILON || by_object;
+        int target_temp = use_initial_layer_temp
+                              ? config.nozzle_temperature_initial_layer.get_at(next_extruder)
+                              : config.nozzle_temperature.get_at(next_extruder);
+        // Mirror OozePrevention::_get_temp(): if non-first-layer temp is 0, fall back to initial-layer temp.
+        if (!use_initial_layer_temp && target_temp == 0)
+            target_temp = config.nozzle_temperature_initial_layer.get_at(next_extruder);
+        return target_temp;
+    }
+
+    // Check whether a trimmed G-code line already issues M109 for `next_extruder`.
+    static bool line_is_m109_for_tool(const std::string_view trimmed_line, unsigned int next_extruder)
+    {
+        if (trimmed_line.size() < 4 || trimmed_line.substr(0, 4) != "M109")
+            return false;
+        if (trimmed_line.size() > 4 && !std::isspace(static_cast<unsigned char>(trimmed_line[4])))
+            return false;
+        const size_t comment_pos = trimmed_line.find(';');
+        const std::string_view code = (comment_pos == std::string_view::npos) ? trimmed_line : trimmed_line.substr(0, comment_pos);
+        const std::string t_token = "T" + std::to_string(next_extruder);
+        size_t pos = 0;
+        while ((pos = code.find(t_token, pos)) != std::string_view::npos) {
+            const bool left_ok  = (pos == 0 || std::isspace(static_cast<unsigned char>(code[pos - 1])));
+            const size_t end    = pos + t_token.size();
+            const bool right_ok = (end == code.size() || !std::isdigit(static_cast<unsigned char>(code[end])));
+            if (left_ok && right_ok)
+                return true;
+            pos = end;
+        }
+        return false;
+    }
+
+    // Build PARK_CURRENT_TOOL + M109 S<temp> T<next_extruder>, skipping either line if already present
+    // in `preceding_gcode` (prevents duplicates when custom change_filament_gcode already has them).
+    static std::string build_park_and_heat_before_toolchange(
+        const std::string &preceding_gcode,
+        unsigned int       next_extruder,
+        int                target_temp)
+    {
+        bool has_park = false;
+        bool has_m109 = false;
+        size_t pos = 0;
+        while (pos < preceding_gcode.size()) {
+            size_t line_end = preceding_gcode.find('\n', pos);
+            if (line_end == std::string::npos)
+                line_end = preceding_gcode.size();
+            std::string_view line(preceding_gcode.data() + pos, line_end - pos);
+            while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front())))
+                line.remove_prefix(1);
+            if (line.size() >= 17 && line.substr(0, 17) == "PARK_CURRENT_TOOL" &&
+                (line.size() == 17 || std::isspace(static_cast<unsigned char>(line[17])) || line[17] == ';')) {
+                has_park = true;
+            }
+            if (line_is_m109_for_tool(line, next_extruder))
+                has_m109 = true;
+            pos = (line_end < preceding_gcode.size()) ? (line_end + 1) : line_end;
+        }
+
+        std::string out;
+        if (!has_park)
+            out += "PARK_CURRENT_TOOL\n";
+        if (!has_m109 && target_temp > 0)
+            out += "M109 S" + std::to_string(target_temp) + " T" + std::to_string(next_extruder) + "\n";
+        return out;
+    }
+
+    // If user's custom change_filament_gcode already emits `T<next_extruder>`, insert PARK_CURRENT_TOOL
+    // and M109 immediately before that line.
+    static void inject_park_and_heat_before_custom_toolchange(
+        std::string       &custom_gcode,
+        const std::string &tch_prefix,
+        unsigned int       next_extruder,
+        int                target_temp)
+    {
+        if (tch_prefix.empty())
+            return;
+        size_t pos = 0;
+        while (pos < custom_gcode.size()) {
+            size_t line_end = custom_gcode.find('\n', pos);
+            if (line_end == std::string::npos)
+                line_end = custom_gcode.size();
+            std::string_view line(custom_gcode.data() + pos, line_end - pos);
+            std::string_view trimmed = line;
+            while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front())))
+                trimmed.remove_prefix(1);
+            if (trimmed.size() > tch_prefix.size() && trimmed.substr(0, tch_prefix.size()) == tch_prefix) {
+                std::istringstream ss(std::string(trimmed.substr(tch_prefix.size())));
+                unsigned num = 0;
+                if ((ss >> num) && num == next_extruder) {
+                    const std::string preceding = custom_gcode.substr(0, pos);
+                    const std::string injected  = build_park_and_heat_before_toolchange(preceding, next_extruder, target_temp);
+                    if (!injected.empty())
+                        custom_gcode.insert(pos, injected);
+                    return;
+                }
+            }
+            pos = (line_end < custom_gcode.size()) ? (line_end + 1) : line_end;
+        }
     }
 
     std::string OozePrevention::pre_toolchange(GCode& gcodegen)
@@ -969,12 +1090,45 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             need_travel_after_change_filament_gcode = true;
         }
 
+        const bool has_active_tool  = (gcodegen.writer().filament() != nullptr);
+        const bool needs_toolchange = (new_filament_id >= 0 && gcodegen.writer().need_toolchange(new_filament_id));
+        const bool need_park_before_toolchange =
+            is_multi_toolhead_park_enabled(gcodegen.config(), gcodegen.is_BBL_Printer()) &&
+            !tcr.priming &&
+            needs_toolchange &&
+            has_active_tool &&
+            gcodegen.layer() != nullptr;
+
+        int park_target_temp = 0;
+        if (need_park_before_toolchange) {
+            int temp_override = -1;
+            if (gcodegen.config().enable_tower_interface_features && tcr.is_contact) {
+                temp_override = gcodegen.config().filament_tower_interface_print_temp.get_at(new_filament_id);
+                if (temp_override == -1)
+                    temp_override = gcodegen.config().nozzle_temperature_range_high.get_at(new_filament_id);
+            }
+            park_target_temp = resolve_toolchange_target_temp(
+                gcodegen.config(), static_cast<unsigned int>(new_filament_id),
+                gcodegen.filament_in_first_layer_phase(static_cast<unsigned int>(new_filament_id)),
+                tcr.print_z, false, temp_override);
+        }
+
         std::string toolchange_command;
-        if (tcr.priming || (new_filament_id >= 0 && gcodegen.writer().need_toolchange(new_filament_id)))
+        if (tcr.priming || needs_toolchange)
             toolchange_command = gcodegen.writer().toolchange(new_filament_id);
-        if (!custom_gcode_changes_tool(toolchange_gcode_str, gcodegen.writer().toolchange_prefix(), new_filament_id))
+        if (!custom_gcode_changes_tool(toolchange_gcode_str, gcodegen.writer().toolchange_prefix(), new_filament_id)) {
+            if (need_park_before_toolchange && !toolchange_command.empty()) {
+                check_add_eol(toolchange_gcode_str);
+                toolchange_gcode_str += build_park_and_heat_before_toolchange(
+                    toolchange_gcode_str, static_cast<unsigned int>(new_filament_id), park_target_temp);
+            }
             toolchange_gcode_str += toolchange_command;
-        else {
+        } else {
+            if (need_park_before_toolchange) {
+                inject_park_and_heat_before_custom_toolchange(
+                    toolchange_gcode_str, gcodegen.writer().toolchange_prefix(),
+                    static_cast<unsigned int>(new_filament_id), park_target_temp);
+            }
             // We have informed the m_writer about the current extruder_id, we can ignore the generated G-code.
         }
 
@@ -1224,57 +1378,59 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                                                       : gcodegen.config().nozzle_temperature.get_at(new_extruder_id);
             if (std::abs(tcr.print_z) < EPSILON)
                 base_temp = gcodegen.config().nozzle_temperature_initial_layer.get_at(new_extruder_id);
-            const std::string t_token = " T" + std::to_string(new_extruder_id);
-            std::string out;
-            out.reserve(toolchange_gcode_str.size());
-            size_t pos = 0;
-            while (pos < toolchange_gcode_str.size()) {
-                size_t line_end = toolchange_gcode_str.find('\n', pos);
-                if (line_end == std::string::npos)
-                    line_end = toolchange_gcode_str.size();
-                std::string line = toolchange_gcode_str.substr(pos, line_end - pos);
-                std::string trimmed = line;
-                trimmed.erase(0, trimmed.find_first_not_of(" \t"));
-                bool skip_line = false;
-                if (boost::starts_with(trimmed, "M109")) {
-                    bool matches_extruder = trimmed.find(t_token) != std::string::npos;
-                    if (!matches_extruder) {
-                        size_t t_pos = trimmed.find('T');
-                        if (t_pos != std::string::npos) {
-                            size_t t_end = trimmed.find_first_not_of("0123456789", t_pos + 1);
-                            const std::string t_val = trimmed.substr(t_pos + 1, t_end == std::string::npos ? std::string::npos : t_end - (t_pos + 1));
-                            if (!t_val.empty()) {
-                                try {
-                                    matches_extruder = std::stoi(t_val) == new_extruder_id;
-                                } catch (...) {
-                                    matches_extruder = false;
+            if (toolchange_temp_override != base_temp) {
+                const std::string t_token = " T" + std::to_string(new_extruder_id);
+                std::string out;
+                out.reserve(toolchange_gcode_str.size());
+                size_t pos = 0;
+                while (pos < toolchange_gcode_str.size()) {
+                    size_t line_end = toolchange_gcode_str.find('\n', pos);
+                    if (line_end == std::string::npos)
+                        line_end = toolchange_gcode_str.size();
+                    std::string line = toolchange_gcode_str.substr(pos, line_end - pos);
+                    std::string trimmed = line;
+                    trimmed.erase(0, trimmed.find_first_not_of(" \t"));
+                    bool skip_line = false;
+                    if (boost::starts_with(trimmed, "M109")) {
+                        bool matches_extruder = trimmed.find(t_token) != std::string::npos;
+                        if (!matches_extruder) {
+                            size_t t_pos = trimmed.find('T');
+                            if (t_pos != std::string::npos) {
+                                size_t t_end = trimmed.find_first_not_of("0123456789", t_pos + 1);
+                                const std::string t_val = trimmed.substr(t_pos + 1, t_end == std::string::npos ? std::string::npos : t_end - (t_pos + 1));
+                                if (!t_val.empty()) {
+                                    try {
+                                        matches_extruder = std::stoi(t_val) == new_extruder_id;
+                                    } catch (...) {
+                                        matches_extruder = false;
+                                    }
+                                }
+                            }
+                        }
+                        if (matches_extruder) {
+                            size_t s_pos = trimmed.find('S');
+                            if (s_pos != std::string::npos) {
+                                size_t s_end = trimmed.find_first_not_of("0123456789", s_pos + 1);
+                                const std::string s_val = trimmed.substr(s_pos + 1, s_end == std::string::npos ? std::string::npos : s_end - (s_pos + 1));
+                                if (!s_val.empty()) {
+                                    try {
+                                        skip_line = std::stoi(s_val) == base_temp;
+                                    } catch (...) {
+                                        skip_line = false;
+                                    }
                                 }
                             }
                         }
                     }
-                    if (matches_extruder) {
-                        size_t s_pos = trimmed.find('S');
-                        if (s_pos != std::string::npos) {
-                            size_t s_end = trimmed.find_first_not_of("0123456789", s_pos + 1);
-                            const std::string s_val = trimmed.substr(s_pos + 1, s_end == std::string::npos ? std::string::npos : s_end - (s_pos + 1));
-                            if (!s_val.empty()) {
-                                try {
-                                    skip_line = std::stoi(s_val) == base_temp;
-                                } catch (...) {
-                                    skip_line = false;
-                                }
-                            }
-                        }
+                    if (!skip_line) {
+                        out.append(line);
+                        if (line_end < toolchange_gcode_str.size())
+                            out.push_back('\n');
                     }
+                    pos = line_end + 1;
                 }
-                if (!skip_line) {
-                    out.append(line);
-                    if (line_end < toolchange_gcode_str.size())
-                        out.push_back('\n');
-                }
-                pos = line_end + 1;
+                toolchange_gcode_str.swap(out);
             }
-            toolchange_gcode_str.swap(out);
         }
 
         if (toolchange_temp_override > 0) {
@@ -9053,13 +9209,27 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     std::string change_filament_lift_gcode = this->retract(false, false, change_filament_lift_type, true);
     change_filament_gcode = change_filament_lift_gcode + change_filament_gcode;
 
+    const bool need_park_before_toolchange =
+        is_multi_toolhead_park_enabled(m_config, is_BBL_Printer()) &&
+        m_writer.filament() != nullptr &&
+        m_layer != nullptr;
+    const int park_target_temp = need_park_before_toolchange
+        ? resolve_toolchange_target_temp(
+              m_config, new_filament_id, this->filament_in_first_layer_phase(new_filament_id),
+              print_z, by_object, toolchange_temp_override)
+        : 0;
+
     std::string toolchange_gcode_parsed;
+    bool custom_toolchange_handled = false;
     //Orca: Ignore change_filament_gcode if is the first call for a tool change and manual_filament_change is enabled
     if (!change_filament_gcode.empty() && !(m_config.manual_filament_change.value && m_toolchange_count == 1)) {
         dyn_config.set_key_value("toolchange_z", new ConfigOptionFloat(print_z));
 
         toolchange_gcode_parsed = placeholder_parser_process("change_filament_gcode", change_filament_gcode, new_filament_id, &dyn_config);
         check_add_eol(toolchange_gcode_parsed);
+        custom_toolchange_handled = custom_gcode_changes_tool(toolchange_gcode_parsed, m_writer.toolchange_prefix(), new_filament_id);
+        if (need_park_before_toolchange && custom_toolchange_handled)
+            inject_park_and_heat_before_custom_toolchange(toolchange_gcode_parsed, m_writer.toolchange_prefix(), new_filament_id, park_target_temp);
         gcode += toolchange_gcode_parsed;
 
         //BBS
@@ -9087,9 +9257,13 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     //BBS: don't add T[next extruder] if there is no T cmd on filament change
      //We inform the writer about what is happening, but we may not use the resulting gcode.
     std::string toolchange_command = m_writer.toolchange(new_filament_id);
-    if (!custom_gcode_changes_tool(toolchange_gcode_parsed, m_writer.toolchange_prefix(), new_filament_id))
+    if (!custom_toolchange_handled) {
+        if (need_park_before_toolchange && !toolchange_command.empty()) {
+            check_add_eol(gcode);
+            gcode += build_park_and_heat_before_toolchange(toolchange_gcode_parsed, new_filament_id, park_target_temp);
+        }
         gcode += toolchange_command;
-    else {
+    } else {
         // user provided his own toolchange gcode, no need to do anything
     }
 
