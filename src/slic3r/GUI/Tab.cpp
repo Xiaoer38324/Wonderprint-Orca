@@ -2610,6 +2610,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("prime_volume", "multimaterial_settings_prime_tower");
         optgroup->append_single_option_line("prime_tower_brim_width", "multimaterial_settings_prime_tower#brim-width");
         optgroup->append_single_option_line("prime_tower_infill_gap", "multimaterial_settings_prime_tower");
+        optgroup->append_single_option_line("prime_tower_line_width", "multimaterial_settings_prime_tower");
         optgroup->append_single_option_line("wipe_tower_rotation_angle", "multimaterial_settings_prime_tower#wipe-tower-rotation-angle");
         optgroup->append_single_option_line("wipe_tower_bridging", "multimaterial_settings_prime_tower#maximal-bridging-distance");
         optgroup->append_single_option_line("wipe_tower_extra_spacing", "multimaterial_settings_prime_tower#wipe-tower-purge-lines-spacing");
@@ -3846,6 +3847,7 @@ void TabFilament::build()
         // BBS
         optgroup->append_single_option_line("filament_is_support", "material_basic_information#support-material");
         optgroup->append_single_option_line("filament_change_length", "material_basic_information#filament-ramming-length");
+        optgroup->append_single_option_line("filament_prime_volume", "material_basic_information#filament-prime-volume");
 
         //optgroup->append_single_option_line("filament_colour");
         optgroup->append_single_option_line("required_nozzle_HRC", "material_basic_information#required-nozzle-hrc");

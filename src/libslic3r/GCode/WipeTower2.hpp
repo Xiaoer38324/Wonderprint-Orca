@@ -57,6 +57,8 @@ public:
     void set_use_bambu_blocks(bool enable);
     bool use_bambu_blocks() const { return m_use_bambu_blocks; }
     void set_multi_diameter_print(bool multi_diameter) { m_multi_diameter_print = multi_diameter; }
+    void set_per_nozzle_tower_params(bool per_nozzle);
+    bool per_nozzle_tower_params() const { return m_per_nozzle_tower_params; }
     void set_foundation_required(bool required) { m_foundation_required = required; }
     void set_tower_grid_reference_nozzle(float nozzle_diameter) { m_tower_grid_reference_nozzle = nozzle_diameter; }
     void set_tower_grid_layer_height(float layer_height) { m_tower_grid_layer_height = layer_height; }
@@ -344,6 +346,7 @@ private:
     static float decode_block_nozzle(int block_key) { return float((block_key >> 4) & 0x3F) * 0.05f; }
 
     bool  m_use_bambu_blocks{false};
+    bool  is_multi_head_bambu() const { return m_use_bambu_blocks && !m_semm; }
     bool  m_multi_diameter_print{false};
     bool  m_foundation_required{true};
     bool  m_merged_slabs_active{false};
@@ -383,6 +386,7 @@ private:
     // True when the participating nozzles do not share one diameter. The depth post-pass in generate()
     // measures one full layer of extrusions and is not sub-pass aware, so it is skipped in that case.
     bool  m_mixed_diameter = false;
+    bool  m_per_nozzle_tower_params = false;
     // Sub-pass state of the tower layer currently being generated.
     int   m_subpass_index = 0;
     int   m_subpass_count = 1;
@@ -399,7 +403,9 @@ private:
     {
         return tool < m_filpar.size() && m_filpar[tool].nozzle_diameter > WT_EPSILON ? m_filpar[tool].nozzle_diameter : 0.4f;
     }
-    float tool_line_width(size_t tool) const { return Width_To_Nozzle_Ratio * tool_nozzle_diameter(tool); }
+    float tower_line_width_for_diameter(float diameter) const;
+    float tool_line_width(size_t tool) const { return tower_line_width_for_diameter(tool_nozzle_diameter(tool)); }
+    float capped_wall_grid_width(size_t tool) const;
     float tool_min_layer_height(size_t tool) const { return 0.20f * tool_nozzle_diameter(tool); }
     float tool_max_layer_height(size_t tool) const { return 0.70f * tool_nozzle_diameter(tool); }
     float tool_extrusion_flow(size_t tool, float layer_height) const
@@ -428,10 +434,12 @@ private:
     // Shared tower line width used for planning and generation (the widest participating nozzle).
     float plan_width() const { return std::max(m_plan_perimeter_width, m_perimeter_width); }
     float outer_wall_half_width() const { return 0.5f * plan_width(); }
+    float outer_wall_width_for_plan_layer(int layer_id, float slab_h) const;
+    float outer_wall_width_for_z_span(float z_bot, float z_top) const;
     float block_line_width(int block_key) const
     {
         const float diam = decode_block_nozzle(block_key);
-        return diam > WT_EPSILON ? Width_To_Nozzle_Ratio * diam : m_perimeter_width;
+        return diam > WT_EPSILON ? tower_line_width_for_diameter(diam) : m_perimeter_width;
     }
     float bambu_wipe_eff_width(size_t tool, bool first_layer) const
     {
@@ -442,18 +450,20 @@ private:
     {
         if (wipe_len <= 1e-3f)
             return 0;
-        const float first_line = std::max(1.f, usable_width - WT_BAMBU_WIPE_START_INSET);
-        if (wipe_len <= first_line + 1e-3f)
-            return 1;
-        return 1 + int(std::ceil((wipe_len - first_line) / std::max(1.f, usable_width)));
+        const float w = std::max(1.f, usable_width);
+        return std::max(1, int(std::ceil((wipe_len + WT_BAMBU_WIPE_START_INSET) / w - 1e-4f)));
     }
     static float strip_envelope_depth(int line_count, float dy, float eff_line_width)
     {
         return line_count <= 0 ? 0.f : float(line_count - 1) * dy + eff_line_width;
     }
     // Minimum X inset from the outer-wall centerline (X = 0 / X = m_wipe_tower_width) so an inner
-    // extrusion of width `tool_width` never invades a wider outer wall (up to `plan_width()`).
-    float inner_box_x_inset(float tool_width) const {
+    // extrusion of width `tool_width` never invades a wider outer wall.
+    float inner_box_x_inset(float tool_width, float outer_wall_w = -1.f) const {
+        if (m_use_bambu_blocks && !m_semm) {
+            const float ow = (outer_wall_w > 0.f) ? outer_wall_w : plan_width();
+            return 0.5f * ow + 0.5f * tool_width;
+        }
         return std::max(tool_width, 0.5f * plan_width() + 0.5f * tool_width);
     }
 
@@ -477,6 +487,8 @@ private:
 	float			m_extra_flow      = 1.f;
 	float			m_extra_spacing_wipe    = 1.f;
 	float			m_extra_spacing_ramming = 1.f;
+	float           m_prime_tower_infill_gap = 1.5f;
+	float           m_prime_tower_line_width = 0.f;
     float           m_wipe_tower_ramming_width_ratio = 1.f;
     bool            m_wipe_tower_enable_pressure_advance = false;
     bool            m_wipe_tower_follow_filament_pressure_advance = false;
@@ -494,7 +506,21 @@ private:
     {
         const float w      = tool_line_width(tool);
         const float line_w = w * m_extra_flow;
-        float dy = (first_layer ? m_extra_flow : m_extra_spacing_wipe) * w;
+        if (first_layer) {
+            float dy = m_extra_flow * w;
+            if (tool_nozzle_diameter(tool) >= 0.55f) {
+                const float bonded = std::max(0.55f * line_w, line_w - layer_height * float(1. - M_PI_4));
+                dy = std::min(dy, bonded);
+            }
+            return dy;
+        }
+        if (!m_semm) {
+            // Multi-head layers >= 2: space priming lines by prime_tower_infill_gap (default 150%)
+            // so the priming lines themselves act as the sparse tower skeleton (BambuStudio model).
+            const float gap_ratio = std::max(m_prime_tower_infill_gap, m_extra_spacing_wipe);
+            return gap_ratio * w;
+        }
+        float dy = m_extra_spacing_wipe * w;
         if (tool_nozzle_diameter(tool) >= 0.55f) {
             const float bonded = std::max(0.55f * line_w, line_w - layer_height * float(1. - M_PI_4));
             dy = std::min(dy, bonded);
@@ -607,7 +633,8 @@ private:
     WipeTowerInfo::ToolChange make_toolchange(unsigned int old_tool, unsigned int new_tool,
                                               float layer_height_par, float wipe_volume);
     WipeTowerInfo::ToolChange make_toolchange_bambu(unsigned int old_tool, unsigned int new_tool,
-                                                    float layer_height_par, float wipe_volume, int layer_id) const;
+                                                    float layer_height_par, float wipe_volume,
+                                                    int layer_id, float extra_spacing = 1.f) const;
 
     // BambuStudio-style block tower helpers
     bool  tool_has_ramming(size_t tool) const;
@@ -671,7 +698,8 @@ private:
     void  toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &cleaning_box, float wipe_length,
                                 bool solid_toolchange, bool interface_layer, float extra_extrusion_mm);
     void  emit_fill_box_grid_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &path_box,
-                                    float fill_width, float slab_height, float feedrate, bool first_layer,
+                                    float fill_width, float capped_width, float block_nozzle_diameter,
+                                    float slab_height, float feedrate, bool first_layer,
                                     bool extrude_fill_wall, bool extrude_fill, bool solid_infill,
                                     float retract_length, float retract_speed, float travel_speed,
                                     std::vector<Vec2f> &finish_rect_wipe_path) const;

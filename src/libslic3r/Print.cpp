@@ -324,6 +324,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "enable_wrapping_detection"
             || opt_key == "prime_tower_enable_framework"
             || opt_key == "prime_tower_width"
+            || opt_key == "prime_tower_line_width"
             || opt_key == "prime_tower_brim_width"
             || opt_key == "wipe_tower_type"
             || opt_key == "prime_tower_skip_points"
@@ -346,6 +347,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "wipe_tower_no_sparse_layers"
             || opt_key == "flush_volumes_matrix"
             || opt_key == "prime_volume"
+            || opt_key == "filament_prime_volume"
             || opt_key == "flush_into_infill"
             || opt_key == "flush_into_support"
             || opt_key == "initial_layer_infill_speed"
@@ -356,6 +358,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "slow_down_layers"
             || opt_key == "idle_temperature"
             || opt_key == "wipe_tower_cone_angle"
+            || opt_key == "prime_tower_infill_gap"
             || opt_key == "wipe_tower_extra_spacing"
             || opt_key == "wipe_tower_max_purge_speed"
             || opt_key == "wipe_tower_wall_type"
@@ -3361,7 +3364,7 @@ const WipeTowerData &Print::wipe_tower_data(size_t filaments_cnt) const
 
 
     if (! is_step_done(psWipeTower) && filaments_cnt !=0) {
-        double wipe_volume  = m_config.prime_volume;
+        double wipe_volume  = effective_prime_volume_estimate(m_full_print_config, filaments_cnt);
         int filament_depth_count = m_config.nozzle_diameter.values.size() == 2 ? filaments_cnt : filaments_cnt - 1;
         if (filaments_cnt == 1 && enable_timelapse_print()) filament_depth_count = 1;
         double volume = wipe_volume * filament_depth_count;
@@ -3555,8 +3558,11 @@ void Print::_make_wipe_tower()
                 float grab_purge_volume = m_config.grab_length.get_at(nozzle_id) * 2.4; //(diameter/2)^2*PI=2.4
                 volume_to_purge = std::max(0.f, volume_to_purge - grab_purge_volume);
 
+                const float prime_vol = (multi_nozzle_diameter_mode_enabled(m_full_print_config) && !m_config.filament_prime_volume.values.empty())
+                    ? float(m_config.filament_prime_volume.get_at(filament_id))
+                    : float(m_config.prime_volume.value);
                 wipe_tower.plan_toolchange(tower_print_z(layer_tools), tower_layer_h(layer_tools), current_filament_id, filament_id,
-                    m_config.prime_volume, volume_to_purge);
+                    prime_vol, volume_to_purge);
                 current_filament_id = filament_id;
                 nozzle_cur_filament_ids[nozzle_id] = filament_id;
             }
@@ -3620,6 +3626,13 @@ void Print::_make_wipe_tower()
                                                   m_wipe_tower_data.brim_width, {scale_(origin.x()), scale_(origin.y())});
         m_fake_wipe_tower.outer_wall = wipe_tower.get_outer_wall();
     } else {
+        const bool multi_diameter_mode = multi_nozzle_diameter_mode_enabled(m_full_print_config);
+        auto prime_volume_for_filament = [&](unsigned int filament_id) -> float {
+            if (multi_diameter_mode && !m_config.filament_prime_volume.values.empty())
+                return float(m_config.filament_prime_volume.get_at(filament_id));
+            return float(m_config.prime_volume.value);
+        };
+
         // Get wiping matrix to get number of extruders and convert vector<double> to vector<float>:
         std::vector<float> flush_matrix(cast<float>(m_config.flush_volumes_matrix.values));
         // Extract purging volumes for each extruder pair:
@@ -3632,7 +3645,7 @@ void Print::_make_wipe_tower()
             for (unsigned int i = 0; i < number_of_extruders; ++i) {
                 for (unsigned int j = 0; j < number_of_extruders; ++j) {
                     if (wipe_volumes[i][j] > 0) {
-                        wipe_volumes[i][j] = m_config.prime_volume;
+                        wipe_volumes[i][j] = prime_volume_for_filament(j);
                     }
                 }
             }
@@ -3640,6 +3653,7 @@ void Print::_make_wipe_tower()
         // Initialize the wipe tower.
         WipeTower2 wipe_tower(m_config, m_default_region_config, m_plate_index, m_origin, wipe_volumes,
                               m_wipe_tower_data.tool_ordering.first_extruder());
+        wipe_tower.set_per_nozzle_tower_params(multi_diameter_mode);
 
         // wipe_tower.set_retract();
         // wipe_tower.set_zhop();
@@ -3792,7 +3806,7 @@ void Print::_make_wipe_tower()
                         if (local_z_extruder >= number_of_extruders || local_z_extruder == current_extruder_id)
                             continue;
 
-                        float volume_to_wipe = m_config.prime_volume;
+                        float volume_to_wipe = prime_volume_for_filament(local_z_extruder);
                         if (m_config.purge_in_prime_tower && m_config.single_extruder_multi_material) {
                             volume_to_wipe = wipe_volumes[current_extruder_id][local_z_extruder];
                             volume_to_wipe *= m_config.flush_multiplier.get_at(0);
@@ -3809,7 +3823,7 @@ void Print::_make_wipe_tower()
                 for (const auto extruder_id : layer_tools.extruders) {
                     if ((first_layer && extruder_id == m_wipe_tower_data.tool_ordering.all_extruders().back()) || extruder_id !=
                         current_extruder_id) {
-                        float volume_to_wipe = m_config.prime_volume;
+                        float volume_to_wipe = prime_volume_for_filament(extruder_id);
                         if (m_config.purge_in_prime_tower && m_config.single_extruder_multi_material) {
                             volume_to_wipe = wipe_volumes[current_extruder_id][extruder_id]; // total volume to wipe after this toolchange
                             volume_to_wipe *= m_config.flush_multiplier.get_at(0);

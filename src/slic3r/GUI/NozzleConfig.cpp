@@ -819,6 +819,8 @@ void apply_nozzle_configuration(const NozzleConfiguration &configuration, wxWind
         plater->set_plater_dirty(true);
         plater->sidebar().update_filament_mix_compatibility();
     }
+    if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT))
+        print_tab->toggle_options();
 }
 
 bool apply_smart_adaptation_for_printer_tab(DynamicPrintConfig &printer_config,
@@ -866,6 +868,8 @@ bool apply_smart_adaptation_for_printer_tab(DynamicPrintConfig &printer_config,
         }
         plater->sidebar().update_filament_mix_compatibility();
     }
+    if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT))
+        print_tab->toggle_options();
     return applied_extruder;
 }
 

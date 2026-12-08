@@ -1,6 +1,7 @@
 #include <catch2/catch_all.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -662,6 +663,7 @@ TEST_CASE("WipeTower2 narrow block skips short sparse vertical ribs and keeps 0.
     {
         PrintConfig config = make_test_print_config({0.4, 0.4}, false);
         config.prime_tower_width.value                     = 40.0;
+        config.prime_tower_infill_gap.value                = 100.0;
         config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0};
         PrintRegionConfig rc                               = make_test_region_config();
         WipeTower2        wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 0.f), 0);
@@ -1018,5 +1020,887 @@ TEST_CASE("WipeTower2 legacy mode keeps wtwRib vertical and preserves wtwCone ta
         const BoundingBoxf bot = wall_bounds_for_layer(res.front());
         const BoundingBoxf top = wall_bounds_for_layer(res.back());
         REQUIRE(bot.size().y() > top.size().y() + 1.0);
+    }
+}
+
+TEST_CASE("WipeTower2 multi-head keeps dense infill only on layer 1 and uses sparse grid on all layers >= 2", "[WipeTower2]")
+{
+    PrintConfig config                    = make_test_print_config({0.2, 0.4, 0.6}, false);
+    config.filament_soluble.values        = {0, 0, 1};
+    config.filament_adhesiveness_category.values = {0, 0, 1};
+    config.prime_tower_width.value        = 40.0;
+    config.wipe_tower_bridging.value      = 10.0;
+    config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0, 0.0};
+    PrintRegionConfig rc = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(3, 10.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_extruder(2, config);
+    wt.set_tower_nozzle_diameter(0.2f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(true);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.2f);
+    wt.set_tower_grid_layer_height(0.1f);
+    wt.set_filament_categories({0, 0, 1});
+
+    // Layer 0 (bed), Layer 1..4 (mixed TC / no-TC / soluble), Layer 5 (large purge at top so lower layers have headroom).
+    wt.plan_toolchange(0.1f, 0.1f, 0, 0, 0.f);
+    wt.plan_toolchange(0.2f, 0.1f, 0, 1, 10.f);
+    wt.plan_toolchange(0.2f, 0.1f, 1, 2, 10.f);
+    wt.plan_toolchange(0.2f, 0.1f, 2, 0, 10.f);
+    wt.plan_toolchange(0.3f, 0.1f, 0, 0, 0.f);
+    wt.plan_toolchange(0.4f, 0.1f, 0, 1, 2.f);
+    wt.plan_toolchange(0.5f, 0.1f, 1, 2, 2.f);
+    wt.plan_toolchange(0.6f, 0.1f, 2, 0, 25.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 6);
+
+    int bed_horiz_grid   = 0;
+    int upper_horiz_grid = 0;
+    for (size_t lid = 0; lid < res.size(); ++lid) {
+        std::vector<ExtrudedSegment> layer_segs;
+        for (const auto &tcr : res[lid]) {
+            auto s = extract_tcr_segments(tcr);
+            for (const auto &seg : s) {
+                if (seg.section == WtSection::EmptyGrid && seg.is_horizontal()) {
+                    if (seg.z_bot <= 1e-3f)
+                        ++bed_horiz_grid;
+                    else
+                        ++upper_horiz_grid;
+                }
+            }
+            layer_segs.insert(layer_segs.end(), s.begin(), s.end());
+        }
+        if (!layer_segs.empty())
+            assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+    }
+    REQUIRE(bed_horiz_grid > 0);
+    REQUIRE(upper_horiz_grid == 0);
+
+    // Verify sparse EmptyGrid path length on a non-first layer (layer 3) is >10x shorter than a 0.23mm dense fill.
+    float layer3_grid_len = 0.f;
+    float layer3_fill_h   = 0.f;
+    for (const auto &tcr : res[3]) {
+        float y_min = 1e9f, y_max = -1e9f;
+        for (const auto &s : extract_tcr_segments(tcr)) {
+            if (s.section == WtSection::EmptyGrid) {
+                layer3_grid_len += s.length();
+                y_min = std::min({y_min, s.a.y(), s.b.y()});
+                y_max = std::max({y_max, s.a.y(), s.b.y()});
+            }
+        }
+        if (y_max > y_min)
+            layer3_fill_h = std::max(layer3_fill_h, y_max - y_min);
+    }
+    const float approx_dense_len = (wt.width() - 3.f) * std::max(1.f, layer3_fill_h) / 0.23f;
+    REQUIRE(layer3_grid_len > 0.f);
+    REQUIRE(approx_dense_len / layer3_grid_len > 10.f);
+}
+
+TEST_CASE("WipeTower2 multi-head converges sparse grid pitch to 2.5-3.5mm and aligns ribs across diameters", "[WipeTower2]")
+{
+    for (double tower_w : {20.0, 30.0, 35.0, 40.0, 60.0}) {
+        DYNAMIC_SECTION("prime_tower_width=" << tower_w)
+        {
+            PrintConfig config               = make_test_print_config({0.2, 0.4, 0.6}, false);
+            config.prime_tower_width.value   = tower_w;
+            config.wipe_tower_bridging.value = 10.0;
+            config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0, 0.0};
+            PrintRegionConfig rc             = make_test_region_config();
+
+            WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(3, 15.f), 0);
+            wt.set_extruder(0, config);
+            wt.set_extruder(1, config);
+            wt.set_extruder(2, config);
+            wt.set_tower_nozzle_diameter(0.2f);
+            wt.set_use_bambu_blocks(true);
+            wt.set_multi_diameter_print(true);
+            wt.set_foundation_required(true);
+            wt.set_tower_grid_reference_nozzle(0.2f);
+            wt.set_tower_grid_layer_height(0.1f);
+            wt.set_filament_categories({0, 0, 0});
+
+            // Layer 0 is bed-contact; top layer sets generous shared block depth; middle layers run 0.2/0.4/0.6mm sparse ribs.
+            wt.plan_toolchange(0.1f, 0.1f, 0, 1, 2.f);
+            wt.plan_toolchange(0.2f, 0.1f, 1, 1, 0.f);
+            wt.plan_toolchange(0.3f, 0.1f, 1, 2, 2.f);
+            wt.plan_toolchange(0.4f, 0.1f, 2, 0, 2.f);
+            wt.plan_toolchange(0.5f, 0.1f, 0, 0, 0.f);
+            wt.plan_toolchange(0.6f, 0.1f, 0, 1, 25.f);
+            wt.plan_toolchange(0.6f, 0.1f, 1, 2, 25.f);
+
+            std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+            wt.generate(res, lz_res);
+            REQUIRE(res.size() == 6);
+
+            std::vector<float> ref_xs;
+            int                layers_with_ribs = 0;
+            for (size_t lid = 1; lid < res.size(); ++lid) {
+                std::vector<ExtrudedSegment> layer_segs;
+                std::vector<float>           xs;
+                for (const auto &tcr : res[lid]) {
+                    auto s = extract_tcr_segments(tcr);
+                    for (const auto &seg : s) {
+                        if (seg.section == WtSection::EmptyGrid && seg.is_vertical() && seg.z_bot > 1e-3f)
+                            xs.push_back(0.5f * (seg.a.x() + seg.b.x()));
+                    }
+                    layer_segs.insert(layer_segs.end(), s.begin(), s.end());
+                }
+                if (!layer_segs.empty())
+                    assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+                if (xs.empty())
+                    continue;
+                ++layers_with_ribs;
+
+                std::sort(xs.begin(), xs.end());
+                xs.erase(std::unique(xs.begin(), xs.end(), [](float a, float b) { return std::abs(a - b) < 1e-2f; }), xs.end());
+                REQUIRE(xs.size() >= 2);
+                for (size_t k = 1; k < xs.size(); ++k) {
+                    const float dx = xs[k] - xs[k - 1];
+                    REQUIRE(dx >= 2.5f - 1e-3f);
+                    REQUIRE(dx <= 3.5f + 1e-3f);
+                }
+                if (ref_xs.empty()) {
+                    ref_xs = xs;
+                } else {
+                    REQUIRE(xs.size() == ref_xs.size());
+                    for (size_t k = 0; k < xs.size(); ++k)
+                        REQUIRE(xs[k] == Catch::Approx(ref_xs[k]).margin(1e-3f));
+                }
+            }
+            REQUIRE(layers_with_ribs >= 2);
+            REQUIRE(!ref_xs.empty());
+        }
+    }
+}
+
+TEST_CASE("WipeTower2 multi-head merges same-material blocks and packs volume-based purge strips", "[WipeTower2]")
+{
+    SECTION("same-material same-diameter {0.4, 0.4, 0.4} shares one block and packs tightly")
+    {
+        PrintConfig config = make_test_print_config({0.4, 0.4, 0.4}, false);
+        config.prime_tower_width.value                     = 40.0;
+        config.prime_tower_infill_gap.value                = 100.0;
+        config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0, 0.0};
+        PrintRegionConfig rc                               = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(3, 10.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_extruder(2, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.2f);
+        wt.set_filament_categories({0, 0, 0});
+
+        wt.plan_toolchange(0.2f, 0.2f, 0, 1, 12.f);
+        wt.plan_toolchange(0.4f, 0.2f, 0, 1, 12.f);
+        wt.plan_toolchange(0.4f, 0.2f, 1, 2, 22.f);
+        wt.plan_toolchange(0.4f, 0.2f, 2, 0, 6.f);
+        wt.plan_toolchange(0.6f, 0.2f, 0, 0, 0.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 3);
+        REQUIRE(res[1].size() == 3);
+
+        // Verify all 3 toolchanges on layer 1 are packed in sequence without idle block gaps between them.
+        std::vector<std::pair<float, float>> y_spans;
+        std::vector<float>                   widths;
+        std::vector<ExtrudedSegment>         layer1_segs;
+        for (const auto &tcr : res[1]) {
+            float y_min = 1e9f, y_max = -1e9f, w = 0.f;
+            int   wipe_lines = 0;
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                layer1_segs.push_back(seg);
+                if (seg.section == WtSection::Wipe && seg.is_horizontal()) {
+                    ++wipe_lines;
+                    y_min = std::min(y_min, seg.a.y());
+                    y_max = std::max(y_max, seg.a.y());
+                    w     = seg.width;
+                }
+            }
+            REQUIRE(wipe_lines >= 1);
+            y_spans.emplace_back(y_min, y_max);
+            widths.push_back(w);
+        }
+        assert_parallel_clearance(layer1_segs, wt.width(), wt.get_depth());
+
+        REQUIRE(y_spans[1].first - y_spans[0].second == Catch::Approx(0.5f * (widths[0] + widths[1])).margin(0.02f));
+        REQUIRE(y_spans[2].first - y_spans[1].second == Catch::Approx(0.5f * (widths[1] + widths[2])).margin(0.02f));
+        // Tower depth should be compact (~layer 1 total strip depth + outer wall), nowhere near 3x separate blocks.
+        REQUIRE(wt.get_depth() < y_spans[2].second + 4.f);
+    }
+
+    SECTION("same-material mixed-diameter {0.2, 0.6} separates blocks by diameter and merges coarse thick slabs")
+    {
+        PrintConfig config = make_test_print_config({0.2, 0.6}, false);
+        config.multi_nozzle_diameter_mode.value            = true;
+        config.prime_tower_width.value                     = 40.0;
+        config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0};
+        PrintRegionConfig rc                               = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.2f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(true);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.2f);
+        wt.set_tower_grid_layer_height(0.1f);
+        wt.set_filament_categories({0, 0});
+        wt.set_per_nozzle_tower_params(true);
+
+        // 0.1mm grid; tool 1 (0.6mm) prints on z=0.4mm -> merges 3 empty 0.1mm layers below into a 0.3mm slab.
+        wt.plan_toolchange(0.1f, 0.1f, 0, 0, 0.f);
+        wt.plan_toolchange(0.2f, 0.1f, 0, 0, 0.f);
+        wt.plan_toolchange(0.3f, 0.1f, 0, 0, 0.f);
+        wt.plan_toolchange(0.4f, 0.1f, 0, 1, 15.f);
+        wt.plan_toolchange(0.5f, 0.1f, 1, 0, 15.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 5);
+
+        float max_coarse_wipe_h = 0.f;
+        for (size_t lid = 0; lid < res.size(); ++lid) {
+            std::vector<ExtrudedSegment> layer_segs;
+            for (const auto &tcr : res[lid]) {
+                for (const auto &seg : extract_tcr_segments(tcr)) {
+                    layer_segs.push_back(seg);
+                    if (seg.section == WtSection::Wipe && seg.tool == 1)
+                        max_coarse_wipe_h = std::max(max_coarse_wipe_h, seg.height);
+                }
+            }
+            assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+        }
+        REQUIRE(max_coarse_wipe_h >= 0.25f);
+    }
+
+    SECTION("different materials {0.2 PLA, 0.4 PLA, 0.4 PETG} use 2 blocks (PLA merged, PETG separate)")
+    {
+        PrintConfig config = make_test_print_config({0.2, 0.4, 0.4}, false);
+        config.filament_adhesiveness_category.values = {0, 0, 1};
+        config.prime_tower_width.value               = 40.0;
+        PrintRegionConfig rc                         = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(3, 12.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_extruder(2, config);
+        wt.set_tower_nozzle_diameter(0.2f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(true);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.2f);
+        wt.set_tower_grid_layer_height(0.1f);
+        wt.set_filament_categories({0, 0, 1});
+
+        wt.plan_toolchange(0.1f, 0.1f, 0, 2, 12.f);
+        wt.plan_toolchange(0.2f, 0.1f, 2, 0, 12.f);
+        wt.plan_toolchange(0.2f, 0.1f, 0, 1, 12.f);
+        wt.plan_toolchange(0.3f, 0.1f, 1, 2, 12.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 3);
+
+        // PLA (tools 0 & 1) wipes share one block band, and PETG (tool 2) uses a separate disjoint block band.
+        float pla_min_edge = 1e9f, pla_max_edge = -1e9f;
+        float petg_min_edge = 1e9f, petg_max_edge = -1e9f;
+        for (size_t lid = 0; lid < res.size(); ++lid) {
+            std::vector<ExtrudedSegment> layer_segs;
+            for (const auto &tcr : res[lid]) {
+                for (const auto &seg : extract_tcr_segments(tcr)) {
+                    layer_segs.push_back(seg);
+                    if (seg.section == WtSection::Wipe) {
+                        const float y_lo = std::min(seg.a.y(), seg.b.y()) - 0.5f * seg.width;
+                        const float y_hi = std::max(seg.a.y(), seg.b.y()) + 0.5f * seg.width;
+                        if (seg.tool == 0 || seg.tool == 1) {
+                            pla_min_edge = std::min(pla_min_edge, y_lo);
+                            pla_max_edge = std::max(pla_max_edge, y_hi);
+                        } else if (seg.tool == 2) {
+                            petg_min_edge = std::min(petg_min_edge, y_lo);
+                            petg_max_edge = std::max(petg_max_edge, y_hi);
+                        }
+                    }
+                }
+            }
+            assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+        }
+        REQUIRE(pla_max_edge > pla_min_edge);
+        REQUIRE(petg_max_edge > petg_min_edge);
+        REQUIRE((petg_min_edge >= pla_max_edge - 0.02f || pla_min_edge >= petg_max_edge - 0.02f));
+    }
+}
+
+TEST_CASE("WipeTower2 single-head SEMM preserves bridging pitch and solid support layers", "[WipeTower2]")
+{
+    PrintConfig config                    = make_test_print_config({0.4, 0.6}, true);
+    config.filament_adhesiveness_category.values = {0, 1};
+    config.prime_tower_width.value        = 40.0;
+    config.wipe_tower_bridging.value      = 10.0;
+    PrintRegionConfig rc                  = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 20.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(true);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.2f);
+    wt.set_filament_categories({0, 1});
+
+    wt.plan_toolchange(0.2f, 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(0.4f, 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(0.6f, 0.2f, 0, 1, 20.f);
+    wt.plan_toolchange(0.8f, 0.2f, 1, 0, 20.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 4);
+
+    // Layer 1 (non-first, non-TC) sparse vertical grid should retain original wide bridging pitch (>5mm).
+    std::vector<float> layer1_xs;
+    for (const auto &tcr : res[1]) {
+        for (const auto &seg : extract_tcr_segments(tcr)) {
+            if (seg.section == WtSection::EmptyGrid && seg.is_vertical())
+                layer1_xs.push_back(0.5f * (seg.a.x() + seg.b.x()));
+        }
+    }
+    std::sort(layer1_xs.begin(), layer1_xs.end());
+    layer1_xs.erase(std::unique(layer1_xs.begin(), layer1_xs.end(), [](float a, float b) { return std::abs(a - b) < 1e-2f; }),
+                    layer1_xs.end());
+    REQUIRE(layer1_xs.size() >= 2);
+    REQUIRE(layer1_xs[1] - layer1_xs[0] > 5.0f);
+
+    // SEMM should still produce horizontal dense/contact EmptyGrid infill on toolchange/interface layers >= 1.
+    int upper_horiz_grid = 0;
+    for (size_t lid = 1; lid < res.size(); ++lid) {
+        for (const auto &tcr : res[lid]) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::EmptyGrid && seg.is_horizontal())
+                    ++upper_horiz_grid;
+            }
+        }
+    }
+    REQUIRE(upper_horiz_grid > 0);
+}
+
+TEST_CASE("WipeTower2 multi-nozzle-diameter mode uses per-nozzle prime tower line widths (0.2->0.4, 0.4/0.6/0.8->0.8)", "[WipeTower2]")
+{
+    REQUIRE(multi_nozzle_prime_tower_line_width(0.2, 0.25) == Catch::Approx(0.4));
+    REQUIRE(multi_nozzle_prime_tower_line_width(0.4, 0.50) == Catch::Approx(0.8));
+    REQUIRE(multi_nozzle_prime_tower_line_width(0.6, 0.75) == Catch::Approx(0.8));
+    REQUIRE(multi_nozzle_prime_tower_line_width(0.8, 1.00) == Catch::Approx(0.8));
+
+    auto run_mixed_width_test = [](bool enable_mode) {
+        PrintConfig config = make_test_print_config({0.2, 0.4, 0.6, 0.8}, false);
+        config.multi_nozzle_diameter_mode.value     = enable_mode;
+        config.prime_tower_width.value              = 40.0;
+        config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0, 0.0, 0.0};
+        PrintRegionConfig rc                        = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(4, 20.f), 0);
+        for (size_t t = 0; t < 4; ++t)
+            wt.set_extruder(t, config);
+        wt.set_tower_nozzle_diameter(0.2f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(true);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.2f);
+        wt.set_tower_grid_layer_height(0.1f);
+        wt.set_filament_categories({0, 1, 2, 3});
+        wt.set_per_nozzle_tower_params(enable_mode);
+
+        // 12 grid layers at 0.1 mm so 0.2/0.4/0.6/0.8 slabs all align cleanly at z = 1.2 mm.
+        for (int i = 1; i <= 12; ++i) {
+            const float z = 0.1f * float(i);
+            if (i == 2) {
+                wt.plan_toolchange(z, 0.1f, 0, 1, 20.f);
+                wt.plan_toolchange(z, 0.1f, 1, 2, 20.f);
+                wt.plan_toolchange(z, 0.1f, 2, 3, 20.f);
+                wt.plan_toolchange(z, 0.1f, 3, 0, 20.f);
+            } else {
+                wt.plan_toolchange(z, 0.1f, 0, 0, 0.f);
+            }
+        }
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 12);
+
+        std::array<float, 4> wipe_len_by_tool{0.f, 0.f, 0.f, 0.f};
+        std::array<std::vector<float>, 4> wipe_widths_by_tool;
+        for (size_t lid = 0; lid < res.size(); ++lid) {
+            std::vector<ExtrudedSegment> layer_segs;
+            for (const auto &tcr : res[lid]) {
+                for (const auto &seg : extract_tcr_segments(tcr)) {
+                    layer_segs.push_back(seg);
+                    if (seg.section == WtSection::Wipe && seg.tool >= 0 && seg.tool < 4) {
+                        wipe_widths_by_tool[size_t(seg.tool)].push_back(seg.width);
+                        wipe_len_by_tool[size_t(seg.tool)] += seg.length();
+                    }
+                }
+            }
+            assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+        }
+        return std::make_pair(wipe_widths_by_tool, wipe_len_by_tool);
+    };
+
+    const auto [mode_widths, mode_lens] = run_mixed_width_test(true);
+    const auto [legacy_widths, legacy_lens] = run_mixed_width_test(false);
+
+    REQUIRE(!mode_widths[0].empty());
+    REQUIRE(!mode_widths[1].empty());
+    REQUIRE(!mode_widths[2].empty());
+    REQUIRE(!mode_widths[3].empty());
+    for (float w : mode_widths[0])
+        REQUIRE(w == Catch::Approx(0.4f).margin(1e-3f));
+    for (float w : mode_widths[1])
+        REQUIRE(w == Catch::Approx(0.8f).margin(1e-3f));
+    for (float w : mode_widths[2])
+        REQUIRE(w == Catch::Approx(0.8f).margin(1e-3f));
+    for (float w : mode_widths[3])
+        REQUIRE(w == Catch::Approx(0.8f).margin(1e-3f));
+
+    REQUIRE(!legacy_widths[0].empty());
+    for (float w : legacy_widths[0])
+        REQUIRE(w == Catch::Approx(0.25f).margin(1e-3f));
+
+    // Wider 0.4mm line width for the 0.2mm nozzle halves the required wipe length vs 0.25mm.
+    REQUIRE(mode_lens[0] < legacy_lens[0] * 0.75f);
+}
+
+TEST_CASE("filament_prime_volume config persistence, estimate helper, and small volume respect in multi-nozzle-diameter mode", "[WipeTower2]")
+{
+    DynamicPrintConfig cfg;
+    t_config_option_key key = "filament_prime_volume";
+    std::string val = "12.5, 25.0";
+    PrintConfigDef::handle_legacy(key, val);
+    REQUIRE(key == "filament_prime_volume");
+
+    PrintConfig pc = make_test_print_config({0.2, 0.4}, false);
+    REQUIRE(pc.filament_prime_volume.values.size() == 1);
+    REQUIRE(pc.filament_prime_volume.get_at(0) == Catch::Approx(45.0));
+
+    pc.prime_volume.value = 45.0;
+    pc.filament_prime_volume.values = {10.0, 30.0};
+    pc.multi_nozzle_diameter_mode.value = false;
+    REQUIRE(effective_prime_volume_estimate(pc, 2) == Catch::Approx(45.0));
+
+    pc.multi_nozzle_diameter_mode.value = true;
+    REQUIRE(effective_prime_volume_estimate(pc, 2) == Catch::Approx(20.0));
+
+    // All-equal nozzles disable effective multi-nozzle-diameter mode and fall back to global prime_volume.
+    pc.nozzle_diameter.values = {0.4, 0.4};
+    REQUIRE(effective_prime_volume_estimate(pc, 2) == Catch::Approx(45.0));
+
+    auto run_small_volume = [](bool per_nozzle_mode, bool semm) {
+        PrintConfig config = make_test_print_config({0.2, 0.4}, semm);
+        config.multi_nozzle_diameter_mode.value           = per_nozzle_mode;
+        config.filament_minimal_purge_on_wipe_tower.values = {15.0, 15.0};
+        config.filament_prime_volume.values                = {8.0, 20.0};
+        config.prime_tower_width.value                     = 40.0;
+        PrintRegionConfig rc                               = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 8.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.2f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(true);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.2f);
+        wt.set_tower_grid_layer_height(0.1f);
+        wt.set_filament_categories({0, 1});
+        wt.set_per_nozzle_tower_params(per_nozzle_mode);
+
+        wt.plan_toolchange(0.1f, 0.1f, 0, 0, 0.f);
+        wt.plan_toolchange(0.2f, 0.1f, 0, 1, 20.f);
+        wt.plan_toolchange(0.3f, 0.1f, 1, 0, 8.f);
+        wt.plan_toolchange(0.4f, 0.1f, 0, 0, 0.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 4);
+
+        double wipe_vol_tool0 = 0.0;
+        for (const auto &tcr : res[2]) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::Wipe && seg.tool == 0) {
+                    const double area = double(seg.height) * (double(seg.width) - double(seg.height) * (1.0 - M_PI / 4.0));
+                    wipe_vol_tool0 += double(seg.length()) * area;
+                }
+            }
+        }
+        return wipe_vol_tool0;
+    };
+
+    const double multi_vol        = run_small_volume(true, false);
+    const double multi_single_vol = run_small_volume(false, false);
+    const double semm_vol         = run_small_volume(false, true);
+    REQUIRE(multi_vol >= 7.0);
+    REQUIRE(multi_vol <= 12.0);
+    REQUIRE(multi_single_vol >= 7.0);
+    REQUIRE(multi_single_vol <= 12.0);
+    REQUIRE(semm_vol >= 14.0);
+}
+
+TEST_CASE("WipeTower2 multi-head uses sparse priming skeleton on layers >= 2 while keeping layer 1 dense", "[WipeTower2]")
+{
+    auto run_gap_case = [](double gap_percent) {
+        PrintConfig config = make_test_print_config({0.2, 0.4}, false);
+        config.multi_nozzle_diameter_mode.value            = true;
+        config.prime_tower_infill_gap.value                = gap_percent;
+        config.prime_tower_width.value                     = 35.0;
+        config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0};
+        PrintRegionConfig rc                               = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 30.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.2f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(true);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.2f);
+        wt.set_tower_grid_layer_height(0.1f);
+        wt.set_filament_categories({0, 0});
+        wt.set_per_nozzle_tower_params(true);
+
+        // Layer 0 (0.1mm) + Layer 1..3 (with multi-toolchange at z=0.2mm inside the same merged block).
+        wt.plan_toolchange(0.1f, 0.1f, 0, 1, 30.f);
+        wt.plan_toolchange(0.2f, 0.1f, 1, 0, 30.f);
+        wt.plan_toolchange(0.2f, 0.1f, 0, 1, 30.f);
+        wt.plan_toolchange(0.3f, 0.1f, 1, 0, 30.f);
+        wt.plan_toolchange(0.4f, 0.1f, 0, 0, 0.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 4);
+
+        auto collect_wipe_ys = [&](size_t lid, int tool) {
+            std::vector<float> ys;
+            for (const auto &tcr : res[lid]) {
+                for (const auto &seg : extract_tcr_segments(tcr)) {
+                    if (seg.section == WtSection::Wipe && seg.is_horizontal() && seg.tool == tool)
+                        ys.push_back(seg.a.y());
+                }
+            }
+            std::sort(ys.begin(), ys.end());
+            return ys;
+        };
+
+        for (size_t lid = 0; lid < res.size(); ++lid) {
+            std::vector<ExtrudedSegment> layer_segs;
+            for (const auto &tcr : res[lid]) {
+                auto s = extract_tcr_segments(tcr);
+                layer_segs.insert(layer_segs.end(), s.begin(), s.end());
+            }
+            assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+        }
+
+        return std::make_tuple(wt.get_depth(), collect_wipe_ys(0, 1), collect_wipe_ys(1, 0), collect_wipe_ys(1, 1));
+    };
+
+    const auto [depth_150, l0_t1_150, l1_t0_150, l1_t1_150] = run_gap_case(150.0);
+    const auto [depth_200, l0_t1_200, l1_t0_200, l1_t1_200] = run_gap_case(200.0);
+
+    // Layer 0 (bed contact) stays dense (pitch <= line width = 0.8 mm for 0.4 mm nozzle).
+    REQUIRE(l0_t1_150.size() >= 2);
+    REQUIRE(l0_t1_150[1] - l0_t1_150[0] <= 0.8f + 1e-2f);
+
+    // Layer 1+ uses sparse pitch: 150% -> 0.4*1.5=0.6mm (0.2mm nozzle), 0.8*1.5=1.2mm (0.4mm nozzle).
+    REQUIRE(l1_t0_150.size() >= 2);
+    REQUIRE(l1_t1_150.size() >= 2);
+    REQUIRE(l1_t0_150[1] - l1_t0_150[0] == Catch::Approx(0.6f).margin(0.02f));
+    REQUIRE(l1_t1_150[1] - l1_t1_150[0] == Catch::Approx(1.2f).margin(0.02f));
+
+    // 200% gap -> 0.4*2.0=0.8mm (0.2mm nozzle), 0.8*2.0=1.6mm (0.4mm nozzle), expanding tower depth.
+    REQUIRE(l1_t0_200.size() >= 2);
+    REQUIRE(l1_t1_200.size() >= 2);
+    REQUIRE(l1_t0_200[1] - l1_t0_200[0] == Catch::Approx(0.8f).margin(0.02f));
+    REQUIRE(l1_t1_200[1] - l1_t1_200[0] == Catch::Approx(1.6f).margin(0.02f));
+    REQUIRE(depth_200 > depth_150 + 0.5f);
+}
+
+TEST_CASE("WipeTower2 multi-head tall tower stretches priming pitch uniformly up to 3.5mm cap and fills remainder with sparse ribs", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.6, 0.6}, false);
+    config.prime_tower_infill_gap.value                = 150.0;
+    config.prime_tower_width.value                     = 40.0;
+    config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0};
+    PrintRegionConfig rc                               = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 20.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.6f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(false);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.6f);
+    wt.set_tower_grid_layer_height(0.4f);
+
+    // 80 layers * 0.4mm = 32mm tall, triggering min_wipe_tower_depth stretching while staying capped <= 3.5mm.
+    for (int i = 1; i <= 80; ++i) {
+        const float z = 0.4f * float(i);
+        if (i == 1 || i == 2 || i == 40 || i == 80)
+            wt.plan_toolchange(z, 0.4f, (i % 2) ? 0 : 1, (i % 2) ? 1 : 0, 20.f);
+        else
+            wt.plan_toolchange(z, 0.4f, 0, 0, 0.f);
+    }
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 80);
+
+    auto measure_wipe_layer = [&](size_t lid) {
+        std::vector<float> ys;
+        double vol = 0.0;
+        std::vector<ExtrudedSegment> layer_segs;
+        for (const auto &tcr : res[lid]) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                layer_segs.push_back(seg);
+                if (seg.section == WtSection::Wipe && seg.is_horizontal()) {
+                    ys.push_back(seg.a.y());
+                    const double area = double(seg.height) * (double(seg.width) - double(seg.height) * (1.0 - M_PI / 4.0));
+                    vol += double(seg.length()) * area;
+                }
+            }
+        }
+        assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
+        std::sort(ys.begin(), ys.end());
+        return std::make_pair(ys, vol);
+    };
+
+    const auto [ys_l1, vol_l1]   = measure_wipe_layer(1);
+    const auto [ys_l39, vol_l39] = measure_wipe_layer(39);
+    const auto [ys_l79, vol_l79] = measure_wipe_layer(79);
+
+    REQUIRE(ys_l1.size() >= 2);
+    REQUIRE(ys_l39.size() >= 2);
+    REQUIRE(ys_l79.size() >= 2);
+
+    const float pitch_l1  = ys_l1[1] - ys_l1[0];
+    const float pitch_l39 = ys_l39[1] - ys_l39[0];
+    const float pitch_l79 = ys_l79[1] - ys_l79[0];
+
+    // Base sparse pitch for 0.6mm nozzle (0.75mm * 1.5 = 1.125mm) is stretched uniformly on upper layers and capped <= 3.5mm.
+    REQUIRE(pitch_l1 > 1.125f + 0.05f);
+    REQUIRE(pitch_l1 <= 3.5f + 1e-2f);
+    REQUIRE(pitch_l39 == Catch::Approx(pitch_l1).margin(0.02f));
+    REQUIRE(pitch_l79 == Catch::Approx(pitch_l1).margin(0.02f));
+
+    // Requested priming volume (20 mm^3) is still met accurately.
+    REQUIRE(vol_l1 >= 18.0);
+    REQUIRE(vol_l39 >= 18.0);
+    REQUIRE(vol_l79 >= 18.0);
+}
+
+TEST_CASE("WipeTower2 extract_wipe_volumes, prime_tower_line_width, active nozzle bounds, and inset early stop", "[WipeTower2]")
+{
+    SECTION("extract_wipe_volumes enforces minimal purge only in SEMM mode")
+    {
+        PrintConfig cfg = make_test_print_config({0.4, 0.4}, false);
+        cfg.purge_in_prime_tower.value                    = false;
+        cfg.flush_volumes_matrix.values                   = {0.0, 0.0, 0.0, 0.0};
+        cfg.filament_minimal_purge_on_wipe_tower.values   = {15.0, 15.0};
+        cfg.flush_multiplier.values                       = {1.0, 1.0};
+
+        const auto multi_head_mat = WipeTower2::extract_wipe_volumes(cfg);
+        REQUIRE(multi_head_mat.size() == 2);
+        REQUIRE(multi_head_mat[0][1] == Catch::Approx(0.0f));
+        REQUIRE(multi_head_mat[1][0] == Catch::Approx(0.0f));
+
+        cfg.single_extruder_multi_material.value = true;
+        cfg.purge_in_prime_tower.value           = true;
+        const auto semm_mat = WipeTower2::extract_wipe_volumes(cfg);
+        REQUIRE(semm_mat[0][1] == Catch::Approx(15.0f));
+        REQUIRE(semm_mat[1][0] == Catch::Approx(15.0f));
+    }
+
+    SECTION("prime_tower_line_width override widens wipe bead and shortens path in single-diameter multi-head")
+    {
+        auto run_width_test = [](double cfg_line_w) {
+            PrintConfig cfg = make_test_print_config({0.4, 0.4}, false);
+            cfg.prime_tower_line_width.value = cfg_line_w;
+            cfg.prime_tower_width.value      = 40.0;
+            PrintRegionConfig rc             = make_test_region_config();
+
+            WipeTower2 wt(cfg, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 20.f), 0);
+            wt.set_extruder(0, cfg);
+            wt.set_extruder(1, cfg);
+            wt.set_tower_nozzle_diameter(0.4f);
+            wt.set_use_bambu_blocks(true);
+            wt.set_multi_diameter_print(false);
+            wt.set_foundation_required(true);
+            wt.set_tower_grid_reference_nozzle(0.4f);
+            wt.set_tower_grid_layer_height(0.2f);
+
+            wt.plan_toolchange(0.2f, 0.2f, 0, 1, 20.f);
+            wt.plan_toolchange(0.4f, 0.2f, 1, 0, 20.f);
+
+            std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+            wt.generate(res, lz_res);
+            REQUIRE(res.size() == 2);
+
+            float avg_w = 0.f;
+            float total_len = 0.f;
+            int   cnt = 0;
+            for (const auto &tcr : res[1]) {
+                for (const auto &seg : extract_tcr_segments(tcr)) {
+                    if (seg.section == WtSection::Wipe && seg.is_horizontal()) {
+                        avg_w += seg.width;
+                        total_len += seg.length();
+                        ++cnt;
+                    }
+                }
+            }
+            REQUIRE(cnt > 0);
+            return std::make_pair(avg_w / float(cnt), total_len);
+        };
+
+        const auto [auto_w, auto_len]         = run_width_test(0.0);
+        const auto [override_w, override_len] = run_width_test(0.8);
+        REQUIRE(auto_w == Catch::Approx(0.5f).margin(1e-3f));
+        REQUIRE(override_w == Catch::Approx(0.8f).margin(1e-3f));
+        REQUIRE(override_len < auto_len * 0.75f);
+    }
+
+    SECTION("unused 0.8mm extruder slot does not inflate plan_width or shrink usable wipe width")
+    {
+        auto run_unused_slot = [](double third_slot_diam) {
+            PrintConfig cfg = make_test_print_config({0.4, 0.4, third_slot_diam}, false);
+            cfg.prime_tower_width.value = 35.0;
+            PrintRegionConfig rc        = make_test_region_config();
+
+            WipeTower2 wt(cfg, rc, 0, Vec3d::Zero(), make_wiping_matrix(3, 18.f), 0);
+            wt.set_extruder(0, cfg);
+            wt.set_extruder(1, cfg);
+            wt.set_extruder(2, cfg);
+            wt.set_tower_nozzle_diameter(0.4f);
+            wt.set_use_bambu_blocks(true);
+            wt.set_multi_diameter_print(false);
+            wt.set_foundation_required(true);
+            wt.set_tower_grid_reference_nozzle(0.4f);
+            wt.set_tower_grid_layer_height(0.2f);
+
+            // Only tools 0 and 1 (both 0.4mm) participate in m_plan; tool 2 is unused.
+            wt.plan_toolchange(0.2f, 0.2f, 0, 1, 18.f);
+            wt.plan_toolchange(0.4f, 0.2f, 1, 0, 18.f);
+
+            std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+            wt.generate(res, lz_res);
+            REQUIRE(res.size() == 2);
+
+            float min_x = 1e9f, max_x = -1e9f;
+            for (const auto &tcr : res[1]) {
+                for (const auto &seg : extract_tcr_segments(tcr)) {
+                    if (seg.section == WtSection::Wipe && seg.is_horizontal()) {
+                        min_x = std::min({min_x, seg.a.x(), seg.b.x()});
+                        max_x = std::max({max_x, seg.a.x(), seg.b.x()});
+                    }
+                }
+            }
+            return max_x - min_x;
+        };
+
+        const float span_with_04 = run_unused_slot(0.4);
+        const float span_with_08 = run_unused_slot(0.8);
+        REQUIRE(span_with_08 == Catch::Approx(span_with_04).margin(1e-2f));
+    }
+
+    SECTION("start inset early stop avoids extra wrap-around pass for tiny remainder")
+    {
+        PrintConfig cfg = make_test_print_config({0.4, 0.4}, false);
+        cfg.prime_tower_width.value = 40.0;
+        PrintRegionConfig rc        = make_test_region_config();
+
+        // Usable width is ~38 mm (40 - 2*1.0). For 0.4mm nozzle (w=0.5, h=0.2), cross-section ~0.0914 mm^2.
+        // Request ~3.3 mm^3 -> ~36.1 mm wipe length: one line consumes ~34 mm leaving ~2.1 mm <= 4.0 mm inset,
+        // so early stop should finish in 1 wipe line instead of adding a tiny second return line.
+        WipeTower2 wt(cfg, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 3.3f), 0);
+        wt.set_extruder(0, cfg);
+        wt.set_extruder(1, cfg);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.2f);
+
+        wt.plan_toolchange(0.2f, 0.2f, 0, 1, 3.3f);
+        wt.plan_toolchange(0.4f, 0.2f, 1, 0, 3.3f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 2);
+
+        int wipe_lines_layer1 = 0;
+        for (const auto &tcr : res[1]) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::Wipe && seg.is_horizontal())
+                    ++wipe_lines_layer1;
+            }
+        }
+        REQUIRE(wipe_lines_layer1 == 1);
+    }
+
+    SECTION("wtwRib tall tower keeps core extra_spacing=1.0 and encloses corner ribs+brim in m_first_layer_bbx")
+    {
+        PrintConfig cfg = make_test_print_config({0.4, 0.4}, false);
+        cfg.wipe_tower_wall_type.value   = WipeTowerWallType::wtwRib;
+        cfg.prime_tower_width.value      = 35.0;
+        cfg.prime_tower_brim_width.value = 2.0;
+        cfg.wipe_tower_rib_width.value   = 4.0;
+        PrintRegionConfig rc             = make_test_region_config();
+
+        WipeTower2 wt(cfg, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+        wt.set_extruder(0, cfg);
+        wt.set_extruder(1, cfg);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.4f);
+
+        for (int i = 1; i <= 50; ++i) {
+            const float z = 0.4f * float(i);
+            if (i == 1 || i == 2 || i == 50)
+                wt.plan_toolchange(z, 0.4f, (i % 2) ? 0 : 1, (i % 2) ? 1 : 0, 15.f);
+            else
+                wt.plan_toolchange(z, 0.4f, 0, 0, 0.f);
+        }
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 50);
+
+        const BoundingBoxf bbx = wt.get_bbx();
+        BoundingBoxf first_layer_actual;
+        for (const auto &tcr : res[0]) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                first_layer_actual.merge(seg.a.cast<double>());
+                first_layer_actual.merge(seg.b.cast<double>());
+            }
+        }
+        REQUIRE(first_layer_actual.defined);
+        REQUIRE(bbx.min.x() <= first_layer_actual.min.x() + 0.1);
+        REQUIRE(bbx.max.x() >= first_layer_actual.max.x() - 0.1);
+        REQUIRE(bbx.min.y() <= first_layer_actual.min.y() + 0.1);
+        REQUIRE(bbx.max.y() >= first_layer_actual.max.y() - 0.1);
     }
 }

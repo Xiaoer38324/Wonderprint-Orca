@@ -8,6 +8,7 @@
 #include "LocalesUtils.hpp"
 
 #include "GCode/Thumbnails.hpp"
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <set>
@@ -622,6 +623,33 @@ bool multi_nozzle_ams_mode_enabled(const ConfigOptionResolver &config)
 {
     const ConfigOptionBool *ams = config.option<ConfigOptionBool>("multi_nozzle_ams_mode");
     return ams != nullptr && ams->value;
+}
+
+double multi_nozzle_prime_tower_line_width(double nozzle_diameter, double preset_value)
+{
+    constexpr std::array<double, 4> diameters { 0.2, 0.4, 0.6, 0.8 };
+    constexpr std::array<double, 4> widths    { 0.4, 0.8, 0.8, 0.8 };
+    for (size_t i = 0; i < diameters.size(); ++i)
+        if (std::abs(nozzle_diameter - diameters[i]) < 1e-3)
+            return widths[i];
+    return preset_value;
+}
+
+double effective_prime_volume_estimate(const ConfigOptionResolver &config, size_t filament_count)
+{
+    if (multi_nozzle_diameter_mode_enabled(config)) {
+        if (const auto *opt = config.option<ConfigOptionFloats>("filament_prime_volume"); opt != nullptr && !opt->values.empty()) {
+            const size_t cnt = (filament_count > 0) ? std::min(filament_count, opt->values.size()) : opt->values.size();
+            double sum = 0.;
+            for (size_t i = 0; i < cnt; ++i)
+                sum += opt->get_at(i);
+            if (cnt > 0)
+                return sum / double(cnt);
+        }
+    }
+    if (const auto *opt = config.option<ConfigOptionFloat>("prime_volume"); opt != nullptr)
+        return opt->value;
+    return 45.;
 }
 
 std::string printer_nozzle_diameter_mode_tag(const ConfigBase &config)
@@ -2852,6 +2880,14 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloats { 15. });
+
+    def = this->add("filament_prime_volume", coFloats);
+    def->label = L("Filament prime volume");
+    def->tooltip = L("The volume of material required to prime the extruder on the prime tower for this filament in multi-nozzle-diameter mode.");
+    def->sidetext = L(u8"mm³");
+    def->min = 1.0;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloats { 45. });
 
     def = this->add("filament_tower_interface_pre_extrusion_dist", coFloats);
     def->label = L("Interface layer pre-extrusion distance");
@@ -6759,6 +6795,15 @@ void PrintConfigDef::init_fff_params()
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionFloat(60.));
 
+    def = this->add("prime_tower_line_width", coFloat);
+    def->label = L("Prime tower line width");
+    def->tooltip = L("Line width for prime tower normal wiping paths. 0 means auto-calculated from nozzle diameter.");
+    def->sidetext = L("mm");
+    def->mode = comAdvanced;
+    def->min = 0.;
+    def->max = 5.;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
     def = this->add("wipe_tower_rotation_angle", coFloat);
     def->label = L("Wipe tower rotation angle");
     def->tooltip = L("Wipe tower rotation angle with respect to X axis.");
@@ -8109,7 +8154,7 @@ void PrintConfigDef::handle_legacy(t_config_option_key &opt_key, std::string &va
         "retraction_distance_when_cut",
         "internal_bridge_support_thickness", "top_area_threshold", "reduce_wall_solid_infill","filament_load_time","filament_unload_time",
         "smooth_coefficient", "overhang_totally_speed", "silent_mode",
-        "overhang_speed_classic", "filament_prime_volume",
+        "overhang_speed_classic",
     };
 
     if (ignore.find(opt_key) != ignore.end()) {

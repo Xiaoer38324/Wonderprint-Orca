@@ -5774,7 +5774,7 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
 		"nozzle_height", "skirt_type", "skirt_loops", "skirt_speed","min_skirt_length", "skirt_distance", "skirt_start_angle",
         "brim_width", "brim_object_gap", "brim_use_efc_outline", "brim_type", "nozzle_diameter", "single_extruder_multi_material", "preferred_orientation",
         "enable_prime_tower", "wipe_tower_x", "wipe_tower_y", "prime_tower_width", "prime_tower_brim_width", "prime_tower_skip_points", "prime_tower_enable_framework",
-        "prime_tower_infill_gap", "prime_volume",
+        "prime_tower_infill_gap", "prime_volume", "filament_prime_volume", "multi_nozzle_diameter_mode",
         "extruder_colour", "filament_colour", "filament_type", "material_colour", "printable_height", "extruder_printable_height", "printer_model", "printer_technology",
         // These values are necessary to construct SlicingParameters by the Canvas3D variable layer height editor.
         "layer_height", "initial_layer_print_height", "min_layer_height", "max_layer_height",
@@ -9391,14 +9391,14 @@ bool Plater::priv::clamp_wipe_tower_inside_printable_area(int plate_idx, bool re
         const double angle = ((rotation_opt != nullptr ? rotation_opt->value
                                                        : print_cfg.opt_float("wipe_tower_rotation_angle")) * M_PI) / 180.;
         const double w  = print_cfg.opt_float("prime_tower_width");
-        const double v  = print_cfg.opt_float("prime_volume");
+        const size_t num_physical = print->config().filament_colour.size();
+        const int    tower_filaments = int(wipe_tower_plate_physical_filaments(*plate, num_physical).size());
+        const double v  = effective_prime_volume_estimate(preset_bundle->full_config(), size_t(std::max(0, tower_filaments)));
         const int    nozzle_nums = preset_bundle->get_printer_extruder_count();
         const bool   wrapping    = print_cfg.opt_bool("enable_wrapping_detection");
         // Orca: the tower depth depends on the filaments that are swapped, i.e. on the physical
         // components of a virtual Color Mixing filament, not on the raw plate list (which may hold
         // only the virtual id and would estimate a zero depth).
-        const size_t num_physical = print->config().filament_colour.size();
-        const int    tower_filaments = int(wipe_tower_plate_physical_filaments(*plate, num_physical).size());
         const Vec3d  wt_size     = plate->estimate_wipe_tower_size(print_cfg, w, v, nozzle_nums, tower_filaments, false, wrapping);
         if (wt_size(0) < EPSILON || wt_size(1) < EPSILON)
             return false;
@@ -17509,6 +17509,7 @@ void Plater::on_config_change(const DynamicPrintConfig &config, bool auto_reslic
             opt_key == "filament_minimal_purge_on_wipe_tower" ||
             opt_key == "single_extruder_multi_material" ||
             // BBS
+            opt_key == "filament_prime_volume" ||
             opt_key == "prime_volume") {
             update_scheduled = true;
         }

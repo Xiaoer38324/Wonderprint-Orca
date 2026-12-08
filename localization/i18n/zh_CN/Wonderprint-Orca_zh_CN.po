@@ -20955,6 +20955,18 @@ msgstr "评估耗材组合：%u/%u"
 msgid "Set size"
 msgstr "设定尺寸"
 
+msgid "Filament prime volume"
+msgstr "材料清理量"
+
+msgid "The volume of material required to prime the extruder on the prime tower for this filament in multi-nozzle-diameter mode."
+msgstr "在多喷头尺寸模式下，该耗材在擦拭塔上建压/清理所需的材料体积。"
+
+msgid "Prime tower line width"
+msgstr "擦拭塔线宽"
+
+msgid "Line width for prime tower normal wiping paths. 0 means auto-calculated from nozzle diameter."
+msgstr "擦拭塔常规擦拭路径的线宽。设为 0 表示按喷嘴直径自动计算。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想尝试Wonderprint-Orca Beta，您可以点击"
 

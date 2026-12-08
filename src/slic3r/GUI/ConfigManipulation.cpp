@@ -822,7 +822,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, co
     toggle_line("preheat_steps", have_ooze_prevention && (preheat_steps > 0));
 
     bool have_prime_tower = config->opt_bool("enable_prime_tower");
-    for (auto el : {"prime_tower_width", "prime_tower_brim_width", "prime_tower_skip_points", "wipe_tower_wall_type", "prime_tower_infill_gap","prime_tower_enable_framework", "enable_tower_interface_features"})
+    for (auto el : {"prime_tower_width", "prime_tower_brim_width", "prime_tower_skip_points", "wipe_tower_wall_type", "prime_tower_infill_gap", "prime_tower_line_width", "prime_tower_enable_framework", "enable_tower_interface_features"})
         toggle_line(el, have_prime_tower);
 
     toggle_line("enable_tower_interface_cooldown_during_tower",
@@ -849,7 +849,23 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, co
 
     toggle_line("single_extruder_multi_material_priming", !bSEMM && have_prime_tower && supports_wipe_tower_2);
 
-    toggle_line("prime_volume",have_prime_tower && (!purge_in_primetower || !bSEMM));
+    bool is_multi_nozzle_diameter = false;
+    if (const auto *mode = preset_bundle->project_config.option<ConfigOptionBool>("multi_nozzle_diameter_mode"); mode != nullptr && mode->value) {
+        if (const auto *nozzles = preset_bundle->printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter")) {
+            double first = 0.;
+            for (double d : nozzles->values) {
+                if (d <= EPSILON)
+                    continue;
+                if (first <= EPSILON)
+                    first = d;
+                else if (std::abs(d - first) > EPSILON) {
+                    is_multi_nozzle_diameter = true;
+                    break;
+                }
+            }
+        }
+    }
+    toggle_line("prime_volume", have_prime_tower && (!purge_in_primetower || !bSEMM) && !is_multi_nozzle_diameter);
 
     for (auto el : {"flush_into_infill", "flush_into_support", "flush_into_objects"})
         toggle_field(el, have_prime_tower);

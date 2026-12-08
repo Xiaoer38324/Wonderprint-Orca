@@ -1415,6 +1415,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInts,                filament_cooling_moves))
     ((ConfigOptionFloats,              filament_cooling_initial_speed))
     ((ConfigOptionFloats,              filament_minimal_purge_on_wipe_tower))
+    ((ConfigOptionFloats,              filament_prime_volume))
     ((ConfigOptionFloats,              filament_tower_interface_pre_extrusion_dist))
     ((ConfigOptionFloats,              filament_tower_interface_pre_extrusion_length))
     ((ConfigOptionFloats,              filament_tower_ironing_area))
@@ -1548,6 +1549,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionFloats,             wipe_tower_x))
     ((ConfigOptionFloats,             wipe_tower_y))
     ((ConfigOptionFloat,              prime_tower_width))
+    ((ConfigOptionFloat,              prime_tower_line_width))
     ((ConfigOptionFloat,              wipe_tower_per_color_wipe))
     ((ConfigOptionFloat,              wipe_tower_rotation_angle))
     ((ConfigOptionFloat,              prime_tower_brim_width))
@@ -2126,6 +2128,8 @@ bool                     has_authoritative_per_slot_nozzle_diameters(bool handle
 bool                     multi_nozzle_diameter_mode_enabled(const ConfigOptionResolver &config);
 // True when AMS mode is enabled for multi-head mixed printing (per-filament nozzle diameter selection).
 bool                     multi_nozzle_ams_mode_enabled(const ConfigOptionResolver &config);
+double                   multi_nozzle_prime_tower_line_width(double nozzle_diameter, double preset_value);
+double                   effective_prime_volume_estimate(const ConfigOptionResolver &config, size_t filament_count = 0);
 // Diameters installed on the machine: per-slot list when authoritative, otherwise the per-extruder list.
 const std::vector<double>* configured_nozzle_diameters(const ConfigBase &config);
 // True when the mode is enabled and the machine really carries more than one nozzle diameter.
