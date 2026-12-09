@@ -1027,7 +1027,7 @@ TEST_CASE("WipeTower2 multi-head keeps dense infill only on layer 1 and uses spa
 {
     PrintConfig config                    = make_test_print_config({0.2, 0.4, 0.6}, false);
     config.filament_soluble.values        = {0, 0, 1};
-    config.filament_adhesiveness_category.values = {0, 0, 1};
+    config.filament_adhesiveness_category.values = {0, 0, 0};
     config.prime_tower_width.value        = 40.0;
     config.wipe_tower_bridging.value      = 10.0;
     config.filament_minimal_purge_on_wipe_tower.values = {0.0, 0.0, 0.0};
@@ -1043,7 +1043,7 @@ TEST_CASE("WipeTower2 multi-head keeps dense infill only on layer 1 and uses spa
     wt.set_foundation_required(true);
     wt.set_tower_grid_reference_nozzle(0.2f);
     wt.set_tower_grid_layer_height(0.1f);
-    wt.set_filament_categories({0, 0, 1});
+    wt.set_filament_categories({0, 0, 0});
 
     // Layer 0 (bed), Layer 1..4 (mixed TC / no-TC / soluble), Layer 5 (large purge at top so lower layers have headroom).
     wt.plan_toolchange(0.1f, 0.1f, 0, 0, 0.f);
@@ -1599,6 +1599,7 @@ TEST_CASE("WipeTower2 multi-head uses sparse priming skeleton on layers >= 2 whi
                 }
             }
             std::sort(ys.begin(), ys.end());
+            ys.erase(std::unique(ys.begin(), ys.end(), [](float a, float b) { return std::abs(a - b) < 1e-2f; }), ys.end());
             return ys;
         };
 
@@ -1682,6 +1683,7 @@ TEST_CASE("WipeTower2 multi-head tall tower stretches priming pitch uniformly up
         }
         assert_parallel_clearance(layer_segs, wt.width(), wt.get_depth());
         std::sort(ys.begin(), ys.end());
+        ys.erase(std::unique(ys.begin(), ys.end(), [](float a, float b) { return std::abs(a - b) < 1e-2f; }), ys.end());
         return std::make_pair(ys, vol);
     };
 
@@ -1825,8 +1827,9 @@ TEST_CASE("WipeTower2 extract_wipe_volumes, prime_tower_line_width, active nozzl
     SECTION("start inset early stop avoids extra wrap-around pass for tiny remainder")
     {
         PrintConfig cfg = make_test_print_config({0.4, 0.4}, false);
-        cfg.prime_tower_width.value = 40.0;
-        PrintRegionConfig rc        = make_test_region_config();
+        cfg.prime_tower_width.value       = 40.0;
+        cfg.prime_tower_skip_points.value = false;
+        PrintRegionConfig rc              = make_test_region_config();
 
         // Usable width is ~38 mm (40 - 2*1.0). For 0.4mm nozzle (w=0.5, h=0.2), cross-section ~0.0914 mm^2.
         // Request ~3.3 mm^3 -> ~36.1 mm wipe length: one line consumes ~34 mm leaving ~2.1 mm <= 4.0 mm inset,
@@ -1903,4 +1906,512 @@ TEST_CASE("WipeTower2 extract_wipe_volumes, prime_tower_line_width, active nozzl
         REQUIRE(bbx.min.y() <= first_layer_actual.min.y() + 0.1);
         REQUIRE(bbx.max.y() >= first_layer_actual.max.y() - 0.1);
     }
+}
+
+namespace {
+
+static bool outer_wall_has_gap_at(const std::vector<WipeTower::ToolChangeResult> &layer_tcrs,
+                                    float wall_x, float target_y, float tol_x = 0.05f, float tol_y = 0.1f)
+{
+    std::vector<std::pair<float, float>> y_spans;
+    for (const auto &tcr : layer_tcrs) {
+        for (const auto &seg : extract_tcr_segments(tcr)) {
+            if (seg.section != WtSection::Other || !seg.is_vertical())
+                continue;
+            if (std::abs(seg.a.x() - wall_x) > tol_x)
+                continue;
+            const float y_lo = std::min(seg.a.y(), seg.b.y());
+            const float y_hi = std::max(seg.a.y(), seg.b.y());
+            y_spans.emplace_back(y_lo, y_hi);
+            if (y_lo - tol_y <= target_y && target_y <= y_hi + tol_y)
+                return false;
+        }
+    }
+    return !y_spans.empty();
+}
+
+} // namespace
+
+TEST_CASE("WipeTower2 same-material multi-head has zero Contact/Solid regressions and closed wall without seam_overlap", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+    config.filament_type.values                   = {"PLA", "PLA"};
+    config.filament_adhesiveness_category.values  = {0, 0};
+    config.prime_tower_skip_points.value          = false;
+    config.enable_tower_interface_features.value  = true;
+    config.prime_tower_width.value                = 35.0;
+    PrintRegionConfig rc                          = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(false);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.2f);
+
+    for (int i = 1; i <= 8; ++i) {
+        const float z = 0.2f * float(i);
+        if (i == 4)
+            wt.plan_toolchange(z, 0.2f, 0, 1, 15.f);
+        else if (i == 8)
+            wt.plan_toolchange(z, 0.2f, 1, 0, 15.f);
+        else
+            wt.plan_toolchange(z, 0.2f, i >= 5 ? 1 : 0, i >= 5 ? 1 : 0, 0.f);
+    }
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 8);
+
+    for (size_t lid = 0; lid < res.size(); ++lid) {
+        double outer_len = 0.0;
+        for (const auto &tcr : res[lid]) {
+            REQUIRE_FALSE(tcr.is_contact);
+            REQUIRE(tcr.gcode.find("M109") == std::string::npos);
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (lid >= 1 && seg.section == WtSection::EmptyGrid && seg.is_horizontal())
+                    FAIL("Unexpected dense horizontal infill on same-material multi-head layer " << lid);
+                if (seg.section == WtSection::Other &&
+                    (std::abs(seg.a.x()) < 1e-2f || std::abs(seg.a.x() - wt.width()) < 1e-2f ||
+                     std::abs(seg.a.y()) < 1e-2f || std::abs(seg.a.y() - wt.get_depth()) < 1e-2f) &&
+                    (std::abs(seg.b.x()) < 1e-2f || std::abs(seg.b.x() - wt.width()) < 1e-2f ||
+                     std::abs(seg.b.y()) < 1e-2f || std::abs(seg.b.y() - wt.get_depth()) < 1e-2f)) {
+                    outer_len += seg.length();
+                }
+            }
+        }
+        // Closed perimeter with zero seam_overlap must match 2 * (width + depth).
+        REQUIRE(outer_len == Catch::Approx(2.0 * (double(wt.width()) + double(wt.get_depth()))).margin(0.1));
+    }
+}
+
+TEST_CASE("WipeTower2 mixed-material multi-head Contact portals, 4 Solid layers, outside-tower M109 slide-in, and 20mm/s speed", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+    config.filament_type.values                                 = {"PLA", "PETG"};
+    config.filament_adhesiveness_category.values                = {0, 1};
+    config.nozzle_temperature.values                            = {210, 240};
+    config.nozzle_temperature_initial_layer.values              = {210, 240};
+    config.filament_tower_interface_print_temp.values           = {225, 260};
+    config.filament_tower_interface_pre_extrusion_dist.values   = {10.0, 10.0};
+    config.filament_tower_interface_pre_extrusion_length.values = {5.0, 5.0};
+    config.filament_tower_interface_purge_volume.values         = {10.0, 10.0};
+    config.enable_tower_interface_features.value                = true;
+    config.prime_tower_skip_points.value                        = true;
+    config.prime_tower_width.value                              = 40.0;
+    config.prime_tower_brim_width.value                         = 2.0;
+    config.wipe_tower_x.values                                  = {60.0};
+    config.wipe_tower_y.values                                  = {60.0};
+    PrintRegionConfig rc = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(false);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.2f);
+
+    // Layers 0..5: PLA only -> layers 2..5 get 4 Solid support layers for PETG block.
+    // Layer 6: TC 0->1 (PETG Contact via tool_change_bambu).
+    // Layer 7: PETG only (PLA Contact via finish_block_solid_bambu + PETG Contact_UP).
+    // Layer 8: TC 1->0 (PLA Contact).
+    // Layer 9..10: PLA only (PETG Contact via finish_block_solid_bambu on layer 9).
+    for (int i = 1; i <= 11; ++i) {
+        const float z = 0.2f * float(i);
+        if (i == 7)
+            wt.plan_toolchange(z, 0.2f, 0, 1, 15.f);
+        else if (i == 9)
+            wt.plan_toolchange(z, 0.2f, 1, 0, 15.f);
+        else {
+            const unsigned int cur = (i == 8) ? 1u : 0u;
+            wt.plan_toolchange(z, 0.2f, cur, cur, 0.f);
+        }
+    }
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 11);
+
+    // 1. Layer 0 (first layer) outer wall must remain closed and keep Brim.
+    {
+        bool has_brim = false;
+        double l0_outer_len = 0.0;
+        for (const auto &tcr : res[0]) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::Brim)
+                    has_brim = true;
+                else if (seg.section == WtSection::Other &&
+                         (std::abs(seg.a.x()) < 1e-2f || std::abs(seg.a.x() - wt.width()) < 1e-2f ||
+                          std::abs(seg.a.y()) < 1e-2f || std::abs(seg.a.y() - wt.get_depth()) < 1e-2f))
+                    l0_outer_len += seg.length();
+            }
+        }
+        REQUIRE(has_brim);
+        REQUIRE(l0_outer_len == Catch::Approx(2.0 * (double(wt.width()) + double(wt.get_depth()))).margin(0.1));
+    }
+
+    // 2. Layers 2..5 (4 layers below layer 6 Contact) must have horizontal dense Solid infill.
+    for (size_t lid = 2; lid <= 5; ++lid) {
+        int horiz_grid = 0;
+        for (const auto &tcr : res[lid]) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::EmptyGrid && seg.is_horizontal())
+                    ++horiz_grid;
+            }
+        }
+        REQUIRE(horiz_grid > 0);
+    }
+
+    // 3. Verify Contact layers (both tool_change_bambu and finish_block_solid_bambu) run M109 & pre-extrusion strictly outside tower,
+    //    limit speed <= 1200 mm/min (20 mm/s), restore base temp with M104, and open 4-layer wall portals.
+    struct PortalCheck { size_t lid; float wall_x; float y; };
+    std::vector<PortalCheck> portals;
+    bool saw_tc_contact = false;
+    bool saw_solid_contact = false;
+
+    for (size_t lid = 1; lid < res.size(); ++lid) {
+        for (const auto &tcr : res[lid]) {
+            if (!tcr.is_contact)
+                continue;
+            const bool has_m109 = (tcr.gcode.find("M109") != std::string::npos);
+            if (!has_m109)
+                continue;
+            if (tcr.is_tool_change)
+                saw_tc_contact = true;
+            else
+                saw_solid_contact = true;
+
+            REQUIRE(tcr.gcode.find("M104") != std::string::npos);
+
+            std::istringstream iss(tcr.gcode);
+            std::string line;
+            Vec2f cur_pos = tcr.start_pos;
+            bool in_contact_section = false;
+            bool saw_contact_extrusion = false;
+            bool recorded_portal = false;
+            while (std::getline(iss, line)) {
+                if (line.find("; CP TOOLCHANGE END") != std::string::npos ||
+                    line.find("; CP EMPTY GRID END") != std::string::npos) {
+                    in_contact_section = false;
+                    continue;
+                }
+                if (line.rfind("M109", 0) == 0) {
+                    // M109 MUST occur strictly outside [0, wt.width()].
+                    REQUIRE((cur_pos.x() < -1e-2f || cur_pos.x() > wt.width() + 1e-2f));
+                    in_contact_section = true;
+                    if (!recorded_portal) {
+                        const float wall_x = (cur_pos.x() < 0.f) ? 0.f : wt.width();
+                        portals.push_back({lid, wall_x, cur_pos.y()});
+                        recorded_portal = true;
+                    }
+                    continue;
+                }
+                if (line.rfind("G1", 0) != 0)
+                    continue;
+                Vec2f next_pos = cur_pos;
+                float e_val = 0.f, f_val = 0.f;
+                bool has_xy = false;
+                std::istringstream ts(line);
+                std::string tok;
+                while (ts >> tok) {
+                    if (tok.size() < 2 || tok[0] == ';')
+                        break;
+                    if (tok[0] == 'X') { next_pos.x() = std::stof(tok.substr(1)); has_xy = true; }
+                    else if (tok[0] == 'Y') { next_pos.y() = std::stof(tok.substr(1)); has_xy = true; }
+                    else if (tok[0] == 'E') e_val = std::stof(tok.substr(1));
+                    else if (tok[0] == 'F') f_val = std::stof(tok.substr(1));
+                }
+                if (!has_xy && e_val > 0.f && std::abs(f_val - 100.f) < 1e-2f) {
+                    // Suspended pre-extrusion F100 MUST happen strictly outside tower.
+                    REQUIRE((cur_pos.x() < -1e-2f || cur_pos.x() > wt.width() + 1e-2f));
+                }
+                if (in_contact_section && has_xy && e_val > 0.f) {
+                    saw_contact_extrusion = true;
+                    if (f_val > 0.f)
+                        REQUIRE(f_val <= 1200.5f);
+                }
+                cur_pos = next_pos;
+            }
+            REQUIRE(recorded_portal);
+            REQUIRE(saw_contact_extrusion);
+        }
+    }
+
+    REQUIRE(saw_tc_contact);
+    REQUIRE(saw_solid_contact);
+    REQUIRE(!portals.empty());
+
+    for (const auto &p : portals) {
+        for (int j = 0; j < 4; ++j) {
+            if (int(p.lid) - j <= 0)
+                continue;
+            const size_t check_lid = size_t(int(p.lid) - j);
+            INFO("Checking 4-layer portal at contact lid=" << p.lid << " check_lid=" << check_lid
+                 << " wall_x=" << p.wall_x << " y=" << p.y);
+            REQUIRE(outer_wall_has_gap_at(res[check_lid], p.wall_x, p.y));
+        }
+    }
+}
+
+TEST_CASE("WipeTower2 outer-wall gaps handle simultaneous left/right portals, bed clipping, and rotation", "[WipeTower2]")
+{
+    SECTION("simultaneous left and right portals on the same layer keep bottom/top walls intact")
+    {
+        PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+        config.filament_type.values                                 = {"PLA", "PETG"};
+        config.filament_adhesiveness_category.values                = {0, 1};
+        config.nozzle_temperature.values                            = {210, 240};
+        config.filament_tower_interface_print_temp.values           = {225, 260};
+        config.filament_tower_interface_pre_extrusion_dist.values   = {10.0, 10.0};
+        config.filament_tower_interface_pre_extrusion_length.values = {4.0, 4.0};
+        config.enable_tower_interface_features.value                = true;
+        config.prime_tower_skip_points.value                        = true;
+        config.prime_tower_width.value                              = 40.0;
+        config.wipe_tower_x.values                                  = {60.0};
+        config.wipe_tower_y.values                                  = {60.0};
+        PrintRegionConfig rc = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_multi_diameter_print(false);
+        wt.set_foundation_required(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.2f);
+
+        // Layer 6 (lid=6, 6%4=2 -> right entry) gets PETG Contact;
+        // Layer 7 (lid=7, 7%4=3 -> left entry) gets PLA Contact whose 4-layer portal penetrates down to lid=6!
+        // Layer 8 (lid=8) switches back 1->0 so lid=7 has non-zero tower depth underneath it.
+        for (int i = 1; i <= 9; ++i) {
+            const float z = 0.2f * float(i);
+            if (i == 7)
+                wt.plan_toolchange(z, 0.2f, 0, 1, 15.f);
+            else if (i == 9)
+                wt.plan_toolchange(z, 0.2f, 1, 0, 15.f);
+            else {
+                const unsigned int cur = (i >= 8) ? 1u : 0u;
+                wt.plan_toolchange(z, 0.2f, cur, cur, 0.f);
+            }
+        }
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 9);
+
+        // Collect entry Y on lid=6 (right) and lid=7 (left) from Contact M109 positions, then check lid=6 has BOTH gaps.
+        float right_y = -1.f, left_y = -1.f;
+        for (size_t lid : {size_t(6), size_t(7)}) {
+            for (const auto &tcr : res[lid]) {
+                if (!tcr.is_contact || tcr.gcode.find("M109") == std::string::npos)
+                    continue;
+                std::istringstream iss(tcr.gcode);
+                std::string line;
+                Vec2f cur_pos = tcr.start_pos;
+                while (std::getline(iss, line)) {
+                    if (line.rfind("M109", 0) == 0) {
+                        if (cur_pos.x() > wt.width())
+                            right_y = cur_pos.y();
+                        else if (cur_pos.x() < 0.f)
+                            left_y = cur_pos.y();
+                        continue;
+                    }
+                    if (line.rfind("G1", 0) != 0)
+                        continue;
+                    std::istringstream ts(line);
+                    std::string tok;
+                    while (ts >> tok) {
+                        if (tok.size() < 2 || tok[0] == ';')
+                            break;
+                        if (tok[0] == 'X') cur_pos.x() = std::stof(tok.substr(1));
+                        else if (tok[0] == 'Y') cur_pos.y() = std::stof(tok.substr(1));
+                    }
+                }
+            }
+        }
+        REQUIRE(right_y > 0.f);
+        REQUIRE(left_y > 0.f);
+        REQUIRE(outer_wall_has_gap_at(res[6], 0.f, left_y));
+        REQUIRE(outer_wall_has_gap_at(res[6], wt.width(), right_y));
+    }
+
+    SECTION("bed boundary clipping prevents off-bed pre-extrusion and aborts in-tower M109 when flush against edge")
+    {
+        auto run_at_pos = [](double wt_x, double wt_y, double rot_deg) {
+            PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+            config.filament_type.values                                 = {"PLA", "PETG"};
+            config.filament_adhesiveness_category.values                = {0, 1};
+            config.nozzle_temperature.values                            = {210, 240};
+            config.filament_tower_interface_print_temp.values           = {225, 260};
+            config.filament_tower_interface_pre_extrusion_dist.values   = {10.0, 10.0};
+            config.filament_tower_interface_pre_extrusion_length.values = {5.0, 5.0};
+            config.enable_tower_interface_features.value                = true;
+            config.prime_tower_skip_points.value                        = true;
+            config.prime_tower_width.value                              = 40.0;
+            config.wipe_tower_x.values                                  = {wt_x};
+            config.wipe_tower_y.values                                  = {wt_y};
+            config.wipe_tower_rotation_angle.value                      = rot_deg;
+            config.printable_area.values                                = {{0., 0.}, {250., 0.}, {250., 250.}, {0., 250.}};
+            PrintRegionConfig rc = make_test_region_config();
+
+            WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+            wt.set_extruder(0, config);
+            wt.set_extruder(1, config);
+            wt.set_tower_nozzle_diameter(0.4f);
+            wt.set_use_bambu_blocks(true);
+            wt.set_multi_diameter_print(false);
+            wt.set_foundation_required(true);
+            wt.set_tower_grid_reference_nozzle(0.4f);
+            wt.set_tower_grid_layer_height(0.2f);
+
+            // lid=4 (4 % 4 == 0 -> left entry).
+            for (int i = 1; i <= 6; ++i) {
+                const float z = 0.2f * float(i);
+                if (i == 5)
+                    wt.plan_toolchange(z, 0.2f, 0, 1, 15.f);
+                else
+                    wt.plan_toolchange(z, 0.2f, i >= 6 ? 1 : 0, i >= 6 ? 1 : 0, 0.f);
+            }
+            std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+            wt.generate(res, lz_res);
+            return std::make_pair(res, wt.width());
+        };
+
+        // Case A: 4 mm clearance on the left -> clips pre-extrusion inside [0, 250]^2 while still outside tower.
+        {
+            const auto [res, width] = run_at_pos(4.0, 50.0, 0.0);
+            REQUIRE(res.size() == 6);
+            bool checked = false;
+            for (const auto &tcr : res[4]) {
+                if (tcr.is_contact && tcr.is_tool_change) {
+                    checked = true;
+                    const double bed_x = 4.0 + double(tcr.tool_change_start_pos.x());
+                    REQUIRE(bed_x >= -1e-3);
+                    REQUIRE(bed_x <= 250.0 + 1e-3);
+                    REQUIRE(tcr.tool_change_start_pos.x() < -3.0f);
+                    REQUIRE(tcr.tool_change_start_pos.x() > -4.05f);
+                    REQUIRE(tcr.gcode.find("M109") != std::string::npos);
+                }
+            }
+            REQUIRE(checked);
+        }
+
+        // Case B: flush against left bed edge (x = 0) -> cannot step outside tower, so no M109 drool inside tower.
+        {
+            const auto [res, width] = run_at_pos(0.0, 50.0, 0.0);
+            REQUIRE(res.size() == 6);
+            for (const auto &tcr : res[4]) {
+                if (tcr.is_contact) {
+                    REQUIRE(tcr.gcode.find("M109") == std::string::npos);
+                    const Vec2f entry = tcr.is_tool_change ? tcr.tool_change_start_pos : tcr.start_pos;
+                    REQUIRE(entry.x() >= -1e-3f);
+                }
+            }
+        }
+
+        // Case C: rotated 90 degrees near bottom edge (y = 4) -> local -x maps to bed -y, clipped to y >= 0.
+        {
+            const auto [res, width] = run_at_pos(60.0, 4.0, 90.0);
+            REQUIRE(res.size() == 6);
+            bool checked = false;
+            for (const auto &tcr : res[4]) {
+                if (tcr.is_contact && tcr.is_tool_change) {
+                    checked = true;
+                    const Vec2d rot = Eigen::Rotation2Dd(M_PI / 2.0) * tcr.tool_change_start_pos.cast<double>() + Vec2d(60.0, 4.0);
+                    REQUIRE(rot.x() >= -1e-3);
+                    REQUIRE(rot.y() >= -1e-3);
+                    REQUIRE(rot.y() <= 4.0 - 3.0 + 1e-2);
+                }
+            }
+            REQUIRE(checked);
+        }
+    }
+}
+
+TEST_CASE("WipeTower2 merged outer-wall slabs preserve 4-layer Contact portal across Z span", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.2, 0.6}, false);
+    config.multi_nozzle_diameter_mode.value                     = true;
+    config.filament_type.values                                 = {"PLA", "PETG"};
+    config.filament_adhesiveness_category.values                = {0, 1};
+    config.nozzle_temperature.values                            = {210, 240};
+    config.filament_tower_interface_print_temp.values           = {225, 260};
+    config.filament_tower_interface_pre_extrusion_dist.values   = {10.0, 10.0};
+    config.filament_tower_interface_pre_extrusion_length.values = {4.0, 4.0};
+    config.enable_tower_interface_features.value                = true;
+    config.prime_tower_skip_points.value                        = true;
+    config.prime_tower_width.value                              = 40.0;
+    config.wipe_tower_x.values                                  = {60.0};
+    config.wipe_tower_y.values                                  = {60.0};
+    PrintRegionConfig rc = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.2f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(true);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.2f);
+    wt.set_tower_grid_layer_height(0.1f);
+    wt.set_per_nozzle_tower_params(true);
+
+    // 10 grid layers @ 0.1 mm (z=0.1..1.0); outer wall merges 0.1mm grid steps into thicker slabs.
+    // PETG enters at layer 6 (z=0.7), triggering a 4 * 0.1 = 0.4 mm portal below z=0.7 ([0.3, 0.7]).
+    for (int i = 1; i <= 10; ++i) {
+        const float z = 0.1f * float(i);
+        if (i == 7)
+            wt.plan_toolchange(z, 0.1f, 0, 1, 15.f);
+        else
+            wt.plan_toolchange(z, 0.1f, i >= 8 ? 1 : 0, i >= 8 ? 1 : 0, 0.f);
+    }
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 10);
+
+    float contact_z = -1.f;
+    float portal_wall_x = -1.f;
+    float portal_y = -1.f;
+    for (const auto &tcr : res[6]) {
+        if (tcr.is_contact && tcr.is_tool_change && tcr.gcode.find("M109") != std::string::npos) {
+            contact_z     = tcr.print_z;
+            portal_wall_x = (tcr.tool_change_start_pos.x() < 0.f) ? 0.f : wt.width();
+            portal_y      = tcr.tool_change_start_pos.y();
+        }
+    }
+    REQUIRE(contact_z > 0.f);
+
+    const float portal_z_bot = std::max(0.f, contact_z - 4.f * 0.1f);
+    int         checked_wall_slabs = 0;
+    for (size_t lid = 1; lid < res.size(); ++lid) {
+        for (const auto &tcr : res[lid]) {
+            bool has_outer = false;
+            float z_top = 0.f, z_bot = 0.f;
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::Other && seg.is_vertical() &&
+                    std::abs(seg.a.x() - portal_wall_x) < 0.05f) {
+                    has_outer = true;
+                    z_top     = seg.z_top;
+                    z_bot     = seg.z_bot;
+                    break;
+                }
+            }
+            if (!has_outer || z_bot <= 1e-3f)
+                continue;
+            if (z_top > portal_z_bot + 1e-3f && z_bot < contact_z - 1e-3f) {
+                ++checked_wall_slabs;
+                INFO("Merged outer wall slab at lid=" << lid << " Z=[" << z_bot << "," << z_top << "] must have gap at y=" << portal_y);
+                REQUIRE(outer_wall_has_gap_at(res[lid], portal_wall_x, portal_y));
+            }
+        }
+    }
+    REQUIRE(checked_wall_slabs >= 2);
 }

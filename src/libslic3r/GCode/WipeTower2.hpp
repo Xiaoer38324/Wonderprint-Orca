@@ -266,6 +266,8 @@ private:
 	float  m_perimeter_speed    = 0.f;
     float  m_first_layer_speed  = 0.f;
     size_t m_first_layer_idx    = size_t(-1);
+    bool   m_use_gap_wall       = false;
+    bool   m_line_ironing       = false;
     bool   m_flat_ironing       = false;
     bool   m_enable_tower_interface_features = false;
     bool   m_enable_tower_interface_cooldown_during_tower = false;
@@ -369,6 +371,7 @@ private:
     std::vector<int>                           m_wall_filament;
     std::vector<float>                         m_wall_slab_height;
     std::vector<char>                          m_wall_reserved;
+    std::vector<std::vector<Vec2f>>            m_wall_skip_points;
 
 	float m_perimeter_width = 0.4f * Width_To_Nozzle_Ratio; // Width of an extrusion line, also a perimeter spacing for 100% infill.
 	// Smallest nozzle printing the tower. Mixed nozzle diameters share one tower wall width that every
@@ -639,6 +642,7 @@ private:
     // BambuStudio-style block tower helpers
     bool  tool_has_ramming(size_t tool) const;
     bool  is_tpu_filament(int filament_id) const;
+    bool  is_petg_filament(int filament_id) const;
     int   get_filament_category(int filament_id) const;
     int   get_block_key(int filament_id, int layer_id) const;
     int   get_gap_key(int filament_id) const { return get_block_key(filament_id, -1); }
@@ -695,6 +699,11 @@ private:
                                                          WipeTowerLayerType layer_type);
     WipeTower::ToolChangeResult merge_tcr_bambu(WipeTower::ToolChangeResult &first, WipeTower::ToolChangeResult &second, bool direct_to_outer_wall = false) const;
     Vec2f get_next_pos_bambu(size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box, float wipe_length, bool solid_toolchange) const;
+    Vec2f offset_pos_outside_tower(const Vec2f &pos, float pre_dist) const;
+    void  get_all_wall_skip_points(int wall_filament);
+    bool  compute_solid_block_grid(const WipeTowerBlock &block, int layer_id, int filament_id,
+                                   float cur_depth, float planned_depth, float &out_extrusion_height,
+                                   float &out_y_first, float &out_spacing, int &out_n) const;
     void  toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &cleaning_box, float wipe_length,
                                 bool solid_toolchange, bool interface_layer, float extra_extrusion_mm);
     void  emit_fill_box_grid_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &path_box,
