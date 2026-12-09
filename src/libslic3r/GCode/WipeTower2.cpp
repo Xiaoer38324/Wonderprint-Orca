@@ -6977,6 +6977,10 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
         m_y_shift           = 0.f;
 
         if (layer_is_skipped(layer_id)) {
+            if (!layer.tool_changes.empty())
+                m_current_tool = layer.tool_changes.back().new_tool;
+            else if (!layer.local_z_tool_changes.empty())
+                m_current_tool = layer.local_z_tool_changes.back().new_tool;
             for (WipeTowerBlock &block : m_wipe_tower_blocks)
                 block.finish_depth[m_cur_layer_id] = m_cur_layer_id > 0 ? block.finish_depth[m_cur_layer_id - 1] :
                                                                           block.start_depth + block.depth;
@@ -6986,6 +6990,10 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
         }
 
         if (m_layer_info->depth < m_perimeter_width - WT_EPSILON) {
+            if (!layer.tool_changes.empty())
+                m_current_tool = layer.tool_changes.back().new_tool;
+            else if (!layer.local_z_tool_changes.empty())
+                m_current_tool = layer.local_z_tool_changes.back().new_tool;
             result.emplace_back();
             local_z_result.emplace_back();
             continue;
@@ -7023,17 +7031,22 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
         }
 
         int insert_local_z_finish_layer_idx = -1;
-        for (const WipeTowerInfo::ToolChange &local_z_tc : layer.local_z_tool_changes) {
+        for (int j = 0; j < int(layer.local_z_tool_changes.size()); ++j) {
+            const WipeTowerInfo::ToolChange &local_z_tc = layer.local_z_tool_changes[j];
             if (m_current_tool != local_z_tc.old_tool)
                 m_current_tool = local_z_tc.old_tool;
-            const auto *blk = get_block_by_category(get_block_key(int(local_z_tc.new_tool), int(m_cur_layer_id)), false);
-            const bool solid_tc = blk && blk->layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact;
+            if (j == 0 && int(local_z_tc.old_tool) == wall_idx && !this->layer_finished())
+                finish_layer_tcr = finish_layer_bambu(extrude_outer_wall, false, false, wall_height, wall_reserved);
+
+            const auto *blk      = get_block_by_category(get_block_key(int(local_z_tc.new_tool), int(m_cur_layer_id)), false);
+            const bool  solid_tc = blk && blk->layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact;
             m_active_local_z_tool_change = &local_z_tc;
             local_z_layer_result.emplace_back(tool_change_bambu(local_z_tc.new_tool, solid_tc, false, &local_z_tc));
             m_active_local_z_tool_change = nullptr;
-            if (wall_idx != -1 && !this->layer_finished() && int(local_z_tc.new_tool) == wall_idx) {
-                finish_layer_tcr               = finish_layer_bambu(extrude_outer_wall, false, false, wall_height, wall_reserved);
-                insert_local_z_finish_layer_idx = int(local_z_layer_result.size()) - 1;
+            if (!(j == 0 && int(local_z_tc.old_tool) == wall_idx) && wall_idx != -1 && !this->layer_finished() &&
+                int(local_z_tc.new_tool) == wall_idx) {
+                finish_layer_tcr                = finish_layer_bambu(extrude_outer_wall, false, false, wall_height, wall_reserved);
+                insert_local_z_finish_layer_idx = j;
             }
         }
 
@@ -7042,7 +7055,7 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
             const auto &tc = layer.tool_changes[i];
             if (m_current_tool != tc.old_tool)
                 m_current_tool = tc.old_tool;
-            if (i == 0 && int(tc.old_tool) == wall_idx)
+            if (i == 0 && int(tc.old_tool) == wall_idx && !this->layer_finished())
                 finish_layer_tcr = finish_layer_bambu(extrude_outer_wall, false, false, wall_height, wall_reserved);
 
             const auto *blk      = get_block_by_category(get_block_key(int(tc.new_tool), int(m_cur_layer_id)), false);
@@ -7085,6 +7098,13 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                             finish_layer_filament = tcr.new_tool;
                             break;
                         }
+                    if (finish_layer_filament < 0) {
+                        for (const auto &tcr : local_z_layer_result)
+                            if (filament_can_print_height(tcr.new_tool, block.layer_heights[m_cur_layer_id])) {
+                                finish_layer_filament = tcr.new_tool;
+                                break;
+                            }
+                    }
                     if (finish_layer_filament < 0 && wall_idx >= 0)
                         finish_layer_filament = wall_idx;
                 }
@@ -7105,6 +7125,10 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                     if (std::any_of(local_z_layer_result.begin(), local_z_layer_result.end(),
                                     [filament_id](const WipeTower::ToolChangeResult &tcr) { return tcr.new_tool == filament_id; }))
                         return true;
+                    if ((block.last_filament_change_id == -1 || own_cat) &&
+                        std::any_of(local_z_layer_result.begin(), local_z_layer_result.end(),
+                                    [filament_id](const WipeTower::ToolChangeResult &tcr) { return tcr.initial_tool == filament_id; }))
+                        return true;
                     return this->layer_finished() && finish_layer_tcr.new_tool == filament_id;
                 };
                 if (!can_carry_band(finish_layer_filament)) {
@@ -7118,20 +7142,38 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                             fallback = tcr.new_tool;
                             break;
                         }
+                    if (fallback < 0) {
+                        for (const auto &tcr : local_z_layer_result)
+                            if (filament_can_print_height(tcr.new_tool, block.layer_heights[m_cur_layer_id]) && may_fill(tcr.new_tool)) {
+                                fallback = tcr.new_tool;
+                                break;
+                            }
+                    }
                     if (fallback < 0 && can_carry_band(wall_idx) && may_fill(wall_idx))
                         fallback = wall_idx;
                     if (fallback < 0 && !layer_result.empty() && may_fill(layer_result.back().new_tool))
                         fallback = layer_result.back().new_tool;
+                    if (fallback < 0 && !local_z_layer_result.empty() && may_fill(local_z_layer_result.back().new_tool))
+                        fallback = local_z_layer_result.back().new_tool;
                     if (fallback < 0) {
                         for (const auto &tcr : layer_result)
                             if (filament_can_print_height(tcr.new_tool, block.layer_heights[m_cur_layer_id])) {
                                 fallback = tcr.new_tool;
                                 break;
                             }
+                        if (fallback < 0) {
+                            for (const auto &tcr : local_z_layer_result)
+                                if (filament_can_print_height(tcr.new_tool, block.layer_heights[m_cur_layer_id])) {
+                                    fallback = tcr.new_tool;
+                                    break;
+                                }
+                        }
                         if (fallback < 0 && can_carry_band(wall_idx))
                             fallback = wall_idx;
                         if (fallback < 0 && !layer_result.empty())
                             fallback = layer_result.back().new_tool;
+                        if (fallback < 0 && !local_z_layer_result.empty())
+                            fallback = local_z_layer_result.back().new_tool;
                         if (fallback >= 0 && (m_semm || get_filament_category(fallback) != decode_block_category(block.block_key)))
                             block_solid = true;
                     }
@@ -7181,6 +7223,17 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                         has_inserted = true;
                     }
                 }
+                if ((block.last_filament_change_id == -1 || own_cat_fill) && !has_inserted) {
+                    auto lz_nc_iter = std::find_if(local_z_layer_result.begin(), local_z_layer_result.end(),
+                                                   [&](const WipeTower::ToolChangeResult &item) {
+                                                       return item.initial_tool == finish_layer_filament;
+                                                   });
+                    if (lz_nc_iter != local_z_layer_result.end()) {
+                        *lz_nc_iter              = merge_tcr_bambu(finish_block_tcr, *lz_nc_iter);
+                        lz_nc_iter->force_travel = true;
+                        has_inserted             = true;
+                    }
+                }
                 if (!has_inserted && is_valid_gcode(finish_block_tcr.gcode)) {
                     if (this->layer_finished() && finish_layer_tcr.new_tool == finish_layer_filament) {
                         if (finish_layer_tcr.extrusions.empty())
@@ -7199,10 +7252,14 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
             if (insert_finish_layer_idx >= 0 && insert_finish_layer_idx < int(layer_result.size())) {
                 layer_result[insert_finish_layer_idx] = merge_tcr_bambu(layer_result[insert_finish_layer_idx], finish_layer_tcr, true);
             } else if (insert_local_z_finish_layer_idx >= 0 && insert_local_z_finish_layer_idx < int(local_z_layer_result.size())) {
-                local_z_layer_result[insert_local_z_finish_layer_idx] = merge_tcr_bambu(local_z_layer_result[insert_local_z_finish_layer_idx], finish_layer_tcr, true);
-            } else if (layer_result.empty()) {
+                local_z_layer_result[insert_local_z_finish_layer_idx] =
+                    merge_tcr_bambu(local_z_layer_result[insert_local_z_finish_layer_idx], finish_layer_tcr, true);
+            } else if (layer_result.empty() && local_z_layer_result.empty()) {
                 layer_result.emplace_back(std::move(finish_layer_tcr));
-            } else if (layer_result[0].initial_tool == finish_layer_tcr.new_tool) {
+            } else if (!local_z_layer_result.empty() && local_z_layer_result[0].initial_tool == finish_layer_tcr.new_tool) {
+                local_z_layer_result[0]              = merge_tcr_bambu(finish_layer_tcr, local_z_layer_result[0]);
+                local_z_layer_result[0].force_travel = true;
+            } else if (!layer_result.empty() && layer_result[0].initial_tool == finish_layer_tcr.new_tool) {
                 layer_result[0]              = merge_tcr_bambu(finish_layer_tcr, layer_result[0]);
                 layer_result[0].force_travel = true;
             } else {
@@ -7212,9 +7269,13 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                     *it_tc = merge_tcr_bambu(*it_tc, finish_layer_tcr, true);
                 } else {
                     auto it_lz = std::find_if(local_z_layer_result.begin(), local_z_layer_result.end(),
-                                              [&](const WipeTower::ToolChangeResult &item) { return item.new_tool == finish_layer_tcr.new_tool; });
+                                              [&](const WipeTower::ToolChangeResult &item) {
+                                                  return item.new_tool == finish_layer_tcr.new_tool;
+                                              });
                     if (it_lz != local_z_layer_result.end()) {
                         *it_lz = merge_tcr_bambu(*it_lz, finish_layer_tcr, true);
+                    } else if (layer_result.empty() && finish_layer_tcr.new_tool == int(m_current_tool)) {
+                        layer_result.emplace_back(std::move(finish_layer_tcr));
                     } else {
                         BOOST_LOG_TRIVIAL(error) << "WipeTower2: no visit on layer " << m_cur_layer_id
                                                  << " matches outer wall tool " << finish_layer_tcr.new_tool;

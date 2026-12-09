@@ -2415,3 +2415,95 @@ TEST_CASE("WipeTower2 merged outer-wall slabs preserve 4-layer Contact portal ac
     }
     REQUIRE(checked_wall_slabs >= 2);
 }
+
+TEST_CASE("WipeTower2 local-Z toolchanges without nominal toolchanges attach outer wall cleanly", "[WipeTower2]")
+{
+    SECTION("local_z old_tool == wall_idx and nominal layer has no toolchanges")
+    {
+        // Reproduces Washington+Monument.3mf layer lt[693] (Z=69.4mm): tool 1 dominates the tower
+        // so wall_idx == 1, a local-Z pass switches 1->0, and the nominal layer only uses tool 0.
+        PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+        config.prime_tower_width.value = 24.0;
+        PrintRegionConfig rc = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 30.f), 1);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.2f);
+
+        // Layer 0..2 establish tool 1 as the dominant wall filament; layer 3 does only local-Z 1->0.
+        wt.plan_toolchange(0.2f, 0.2f, 1, 1, 0.f);
+        wt.plan_toolchange(0.4f, 0.2f, 1, 1, 0.f);
+        wt.plan_toolchange(0.6f, 0.2f, 1, 1, 0.f);
+        wt.plan_toolchange(0.8f, 0.2f, 1, 1, 0.f);
+        wt.plan_local_z_toolchange(0.8f, 0.2f, 1, 0, 30.f);
+        // Layer 4 stays on tool 0 with a switch back 0->1 at layer 5.
+        wt.plan_toolchange(1.0f, 0.2f, 0, 0, 0.f);
+        wt.plan_toolchange(1.2f, 0.2f, 0, 1, 30.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 6);
+        REQUIRE(lz_res.size() == 6);
+
+        // Layer 3 (idx 3) has no nominal toolchanges; finish_layer_tcr must be merged into lz_res[3][0]
+        // rather than emitted as a spurious (1->1) TCR in res[3].
+        REQUIRE(res[3].empty());
+        REQUIRE(lz_res[3].size() == 1);
+        const auto &lz_tcr = lz_res[3][0];
+        REQUIRE(lz_tcr.initial_tool == 1);
+        REQUIRE(lz_tcr.new_tool == 0);
+        REQUIRE(lz_tcr.is_finish_first);
+        REQUIRE(lz_tcr.force_travel);
+        REQUIRE(!lz_tcr.extrusions.empty());
+        bool has_outer_wall = false;
+        for (const auto &seg : extract_tcr_segments(lz_tcr)) {
+            if (seg.section == WtSection::Other && seg.is_vertical() &&
+                (std::abs(seg.a.x()) < 1e-2f || std::abs(seg.a.x() - wt.width()) < 1e-2f)) {
+                has_outer_wall = true;
+                break;
+            }
+        }
+        REQUIRE(has_outer_wall);
+    }
+
+    SECTION("local_z ends on wall_idx before nominal toolchange starting on wall_idx")
+    {
+        PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+        config.prime_tower_width.value = 24.0;
+        PrintRegionConfig rc = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 30.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.2f);
+
+        wt.plan_toolchange(0.2f, 0.2f, 0, 0, 0.f);
+        wt.plan_toolchange(0.4f, 0.2f, 0, 0, 0.f);
+        wt.plan_toolchange(0.6f, 0.2f, 0, 0, 0.f);
+        wt.plan_local_z_toolchange(0.6f, 0.2f, 0, 1, 30.f);
+        wt.plan_local_z_toolchange(0.6f, 0.2f, 1, 0, 30.f);
+        wt.plan_toolchange(0.6f, 0.2f, 0, 1, 30.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 3);
+        REQUIRE(lz_res.size() == 3);
+
+        REQUIRE(lz_res[2].size() == 2);
+        REQUIRE(lz_res[2][0].initial_tool == 0);
+        REQUIRE(lz_res[2][0].new_tool == 1);
+        REQUIRE(lz_res[2][1].initial_tool == 1);
+        REQUIRE(lz_res[2][1].new_tool == 0);
+
+        REQUIRE(res[2].size() == 1);
+        REQUIRE(res[2][0].initial_tool == 0);
+        REQUIRE(res[2][0].new_tool == 1);
+    }
+}
