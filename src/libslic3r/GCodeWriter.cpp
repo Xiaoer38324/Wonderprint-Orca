@@ -870,14 +870,40 @@ std::string GCodeWriter::_spiral_travel_to_z(double z, const Vec2d &ij_offset, c
     } else { // Orca: if arc fitting is enabled emit a G2/G3 command for the spiral lift
         output = std::string("G17") + (full_gcode_comment ? " ; XY plane for arc\n" : "\n");
 
-        GCodeG2G3Formatter w(true);
-        w.emit_z(z);
-        w.emit_ij(ij_offset);
-        w.emit_string(" P1 ");
-        w.emit_f(speed * 60.0);
-        w.emit_comment(GCodeWriter::full_gcode_comment, comment);
+        if (FLAVOR_IS(gcfKlipper)) {
+            // Klipper's [gcode_arcs] rejects the Marlin-only "P1" full-circle parameter and a full circle
+            // whose X/Y are omitted, so the helix is emitted as two 180 degree G3 halves instead.
+            const double px      = m_pos(0) - m_x_offset;
+            const double py      = m_pos(1) - m_y_offset;
+            const double z_start = m_pos(2);
+            const double z_mid   = 0.5 * (z_start + z);
+            const double mid_x   = px + 2.0 * ij_offset(0);
+            const double mid_y   = py + 2.0 * ij_offset(1);
 
-        output += w.string();
+            GCodeG2G3Formatter first_half(true);
+            first_half.emit_xy(Vec2d(mid_x, mid_y));
+            first_half.emit_z(z_mid);
+            first_half.emit_ij(ij_offset);
+            first_half.emit_f(speed * 60.0);
+            first_half.emit_comment(GCodeWriter::full_gcode_comment, comment);
+            output += first_half.string();
+
+            GCodeG2G3Formatter second_half(true);
+            second_half.emit_xy(Vec2d(px, py));
+            second_half.emit_z(z);
+            second_half.emit_ij(-ij_offset);
+            // The feedrate is modal: Klipper keeps the F emitted by the first half.
+            output += second_half.string();
+        } else {
+            GCodeG2G3Formatter w(true);
+            w.emit_z(z);
+            w.emit_ij(ij_offset);
+            w.emit_string(" P1 ");
+            w.emit_f(speed * 60.0);
+            w.emit_comment(GCodeWriter::full_gcode_comment, comment);
+
+            output += w.string();
+        }
     }
 
     m_pos(2) = z;

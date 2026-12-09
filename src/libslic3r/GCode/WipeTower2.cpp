@@ -401,11 +401,14 @@ static Polygon add_extra_point(const Polygon& polygon, int scale_range)
 }
 
 static Polylines remove_points_from_polygon(
-    const Polygon& polygon_ori, const std::vector<Vec2f>& skip_points, double range, float wt_width, Polygon& insert_skip_pg)
+    const Polygon& polygon_ori, const std::vector<WipeTower2::WallSkipPoint>& skip_points, float wt_width, Polygon& insert_skip_pg)
 {
     assert(polygon_ori.size() > 2);
     insert_skip_pg.points.clear();
-    Polygon polygon = add_extra_point(polygon_ori, int(scale_(range)));
+    float max_half_gap = 0.f;
+    for (const WipeTower2::WallSkipPoint& point : skip_points)
+        max_half_gap = std::max(max_half_gap, point.half_gap);
+    Polygon polygon = add_extra_point(polygon_ori, int(scale_(std::max(max_half_gap, 0.5f))));
     if (polygon.points.size() < 3) {
         insert_skip_pg = polygon_ori;
         return Polylines{to_polyline(polygon_ori)};
@@ -441,7 +444,11 @@ static Polylines remove_points_from_polygon(
 
     std::vector<std::pair<float, float>> raw_gaps;
     for (int i = 0; i < int(skip_points.size()); ++i) {
-        const bool  is_left = std::abs(skip_points[i].x()) < wt_width / 2.f;
+        const Vec2f& skip_pos = skip_points[i].pos;
+        const float  range    = skip_points[i].half_gap;
+        if (range <= float(EPSILON))
+            continue;
+        const bool  is_left = std::abs(skip_pos.x()) < wt_width / 2.f;
         const Vec2f ray     = is_left ? Vec2f(-1.f, 0.f) : Vec2f(1.f, 0.f);
         int         best_j  = -1;
         float       best_d2 = std::numeric_limits<float>::max();
@@ -449,9 +456,9 @@ static Polylines remove_points_from_polygon(
         for (int j = 0; j < M; ++j) {
             const Vec2f& p1            = points[j];
             const Vec2f& p2            = points[(j + 1) % M];
-            auto [is_inter, inter_pos] = ray_intersetion_line(skip_points[i], ray, p1, p2);
+            auto [is_inter, inter_pos] = ray_intersetion_line(skip_pos, ray, p1, p2);
             if (is_inter) {
-                const float d2 = (inter_pos - skip_points[i]).squaredNorm();
+                const float d2 = (inter_pos - skip_pos).squaredNorm();
                 if (d2 < best_d2) {
                     best_d2  = d2;
                     best_j   = j;
@@ -561,13 +568,13 @@ static Polylines remove_points_from_polygon(
 }
 
 static Polylines contrust_gap_for_skip_points(
-    const Polygon& polygon, const std::vector<Vec2f>& skip_points, float wt_width, float gap_length, Polygon& insert_skip_polygon)
+    const Polygon& polygon, const std::vector<WipeTower2::WallSkipPoint>& skip_points, float wt_width, Polygon& insert_skip_polygon)
 {
     if (skip_points.empty()) {
         insert_skip_polygon = polygon;
         return Polylines{to_polyline(polygon)};
     }
-    return remove_points_from_polygon(polygon, skip_points, gap_length, wt_width, insert_skip_polygon);
+    return remove_points_from_polygon(polygon, skip_points, wt_width, insert_skip_polygon);
 };
 
 static Polygon generate_rectange_polygon(const Vec2f& wt_box_min, const Vec2f& wt_box_max)
@@ -1297,6 +1304,12 @@ public:
                 pl.simplify(SCALED_WIPE_TOWER_RESOLUTION);
 
         } else {
+            // Without arc fitting the fillet arcs are emitted as G1 segments. Collapse the over-dense
+            // vertices of the rounded corners first, otherwise every corner contributes ~20 sub-0.2 mm
+            // segments that only slow down acceleration and bloat the G-code.
+            for (auto& pl : pls)
+                pl.simplify(SCALED_WIPE_TOWER_RESOLUTION);
+
             for (const auto& pl : pls) {
                 if (pl.points.size() < 2)
                     continue;
@@ -5540,60 +5553,270 @@ bool WipeTower2::compute_solid_block_grid(const WipeTowerBlock &block, int layer
     return true;
 }
 
+void WipeTower2::build_wall_layer_mapping()
+{
+    const int layer_count = int(m_plan.size());
+    m_wall_layer_step.assign(layer_count, -1);
+    m_layer_to_wall_layer.assign(layer_count, -1);
+    m_layer_printed_step.assign(layer_count, -1);
+
+    std::vector<int> wall_layers;
+    int              printed_step = 0;
+    int              wall_step    = 0;
+    for (int layer_id = 0; layer_id < layer_count; ++layer_id) {
+        if (layer_is_skipped(layer_id))
+            continue;
+        m_layer_printed_step[layer_id] = printed_step++;
+        if (size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id])
+            continue;
+        m_wall_layer_step[layer_id] = wall_step++;
+        wall_layers.push_back(layer_id);
+    }
+    if (wall_layers.empty())
+        return;
+
+    // Map every plan layer to the unique wall-printing layer whose slab covers its top Z. Several grid
+    // layers are swallowed by one merged wall slab, so the phase has to come from that wall layer, not
+    // from the fine grid index.
+    for (int layer_id = 0; layer_id < layer_count; ++layer_id) {
+        const float z_top  = m_plan[layer_id].z;
+        int         best   = -1;
+        float       best_d = std::numeric_limits<float>::max();
+        for (int w_lid : wall_layers) {
+            const float w_top = m_plan[w_lid].z;
+            const float w_h   = (size_t(w_lid) < m_wall_slab_height.size() && m_wall_slab_height[w_lid] > WT_EPSILON)
+                ? m_wall_slab_height[w_lid]
+                : layer_slab_height(w_lid, m_plan[w_lid].height);
+            if (w_top - w_h < z_top - WT_EPSILON && z_top <= w_top + WT_EPSILON) {
+                best = w_lid;
+                break;
+            }
+            const float dz = std::abs(w_top - z_top);
+            if (dz < best_d) {
+                best_d = dz;
+                best   = w_lid;
+            }
+        }
+        m_layer_to_wall_layer[layer_id] = best;
+    }
+}
+
+WipeTower2::WallEntryDir WipeTower2::get_wall_entry_dir(int layer_id) const
+{
+    int step = (layer_id >= 0 && layer_id < int(m_layer_printed_step.size())) ? m_layer_printed_step[layer_id] : -1;
+    if (m_merged_slabs_active && layer_id >= 0 && layer_id < int(m_layer_to_wall_layer.size())) {
+        const int w_lid = m_layer_to_wall_layer[layer_id];
+        if (w_lid >= 0 && w_lid < int(m_wall_layer_step.size()) && m_wall_layer_step[w_lid] >= 0)
+            step = m_wall_layer_step[w_lid];
+    }
+    if (step < 0)
+        step = std::max(0, layer_id);
+
+    // One open side per wall layer and alternating sides between adjacent layers, so every opened gap is
+    // bridged by a complete wall on the layer above/below instead of leaving a floating cantilever.
+    WallEntryDir dir;
+    switch (step % 4) {
+    case 0:  dir.is_left = true;  dir.from_top = false; break;
+    case 1:  dir.is_left = false; dir.from_top = true;  break;
+    case 2:  dir.is_left = true;  dir.from_top = true;  break;
+    default: dir.is_left = false; dir.from_top = false; break;
+    }
+    return dir;
+}
+
+bool WipeTower2::has_active_wall_gap(int layer_id, float y, bool is_left) const
+{
+    if (layer_id < 0)
+        return false;
+    int w_lid = layer_id;
+    if (m_merged_slabs_active && layer_id < int(m_layer_to_wall_layer.size()) && m_layer_to_wall_layer[layer_id] >= 0)
+        w_lid = m_layer_to_wall_layer[layer_id];
+    if (w_lid < 0 || w_lid >= int(m_wall_skip_points.size()))
+        return false;
+    for (const WallSkipPoint &point : m_wall_skip_points[w_lid]) {
+        if (point.half_gap <= WT_EPSILON)
+            continue;
+        if ((std::abs(point.pos.x()) < 0.5f * m_wipe_tower_width) != is_left)
+            continue;
+        if (std::abs(point.pos.y() - y) <= point.half_gap + WT_EPSILON)
+            return true;
+    }
+    return false;
+}
+
+void WipeTower2::build_toolchange_wall_timing(int wall_filament)
+{
+    m_tc_after_wall.assign(m_plan.size(), {});
+    int cur_tool = int(m_current_tool);
+    for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
+        const WipeTowerInfo &layer = m_plan[layer_id];
+        if (layer_is_skipped(layer_id) || layer.depth < m_perimeter_width - WT_EPSILON) {
+            // generate_bambu() carries the loaded filament of printing-less layers forward.
+            if (!layer.local_z_tool_changes.empty())
+                cur_tool = int(layer.local_z_tool_changes.back().new_tool);
+            else if (!layer.tool_changes.empty())
+                cur_tool = int(layer.tool_changes.back().new_tool);
+            continue;
+        }
+
+        std::vector<uint8_t> flags;
+        flags.reserve(layer.local_z_tool_changes.size() + layer.tool_changes.size());
+
+        // Same wall tool selection as generate_bambu().
+        const bool wall_reserved = size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id] != 0;
+        int        wall_idx      = -1;
+        bool       wall_emitted  = false;
+        if (!wall_reserved) {
+            wall_idx = get_wall_filament_for_layer(layer, layer_id, wall_filament);
+            if (wall_idx == -1) {
+                const bool need_solid =
+                    std::any_of(m_wipe_tower_blocks.begin(), m_wipe_tower_blocks.end(),
+                                [&](const WipeTowerBlock &b) { return b.layers_type[layer_id] != WipeTowerLayerType::Normal; });
+                if (need_solid)
+                    wall_idx = cur_tool;
+                else
+                    wall_emitted = true; // finish_layer (including the wall) runs before this layer's toolchanges.
+            }
+        }
+
+        // Mirrors the finish_layer_bambu() mounting order of generate_bambu(): a wall printed on the first
+        // toolchange's old tool comes before it, a wall mounted on a switching toolchange comes after it.
+        for (size_t j = 0; j < layer.local_z_tool_changes.size(); ++j) {
+            const WipeTowerInfo::ToolChange &tc = layer.local_z_tool_changes[j];
+            if (!wall_reserved && j == 0 && int(tc.old_tool) == wall_idx)
+                wall_emitted = true;
+            flags.push_back(wall_emitted ? 1 : 0);
+            if (!wall_reserved && !(j == 0 && int(tc.old_tool) == wall_idx) && int(tc.new_tool) == wall_idx)
+                wall_emitted = true;
+        }
+        for (size_t i = 0; i < layer.tool_changes.size(); ++i) {
+            const WipeTowerInfo::ToolChange &tc = layer.tool_changes[i];
+            if (!wall_reserved && i == 0 && int(tc.old_tool) == wall_idx)
+                wall_emitted = true;
+            flags.push_back(wall_emitted ? 1 : 0);
+            if (!wall_reserved && !(i == 0 && int(tc.old_tool) == wall_idx) && int(tc.new_tool) == wall_idx)
+                wall_emitted = true;
+        }
+
+        for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes,
+                          [&cur_tool](const WipeTowerInfo::ToolChange &tc) { cur_tool = int(tc.new_tool); });
+        m_tc_after_wall[layer_id] = std::move(flags);
+    }
+}
+
+bool WipeTower2::can_use_gap_edge_entry(int layer_id, size_t tc_seq, float y, bool is_left) const
+{
+    if (!m_merged_slabs_active)
+        return has_active_wall_gap(layer_id, y, is_left);
+    if (layer_id < 0 || layer_id >= int(m_plan.size()))
+        return false;
+    if (layer_is_skipped(layer_id))
+        return true;
+    // The wall of this layer is merged into an upper layer: there is no wall entity at this Z, the top of
+    // the previous slab is strictly below it.
+    if (size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id] != 0)
+        return true;
+    // The wall has not been printed yet when this toolchange runs.
+    if (!tc_after_wall(layer_id, tc_seq))
+        return true;
+    // The wall is already there: only cross it where a gap was really carved.
+    if (layer_id >= int(m_wall_skip_points.size()))
+        return false;
+    for (const WallSkipPoint &point : m_wall_skip_points[layer_id]) {
+        if ((std::abs(point.pos.x()) < 0.5f * m_wipe_tower_width) != is_left)
+            continue;
+        if (std::abs(point.pos.y() - y) <= 2.5f * plan_width() + WT_EPSILON)
+            return true;
+    }
+    return false;
+}
+
 void WipeTower2::get_all_wall_skip_points(int wall_filament)
 {
     m_wall_skip_points.assign(m_plan.size(), {});
     if (m_plan.empty())
         return;
 
+    build_toolchange_wall_timing(wall_filament);
+
     const size_t saved_cur_layer_id = m_cur_layer_id;
     const int    first_printed_lid  = first_printed_layer_idx();
 
-    auto push_unique_skip = [&](int w_lid, const Vec2f &pt) {
-        if (w_lid < 0 || w_lid >= int(m_wall_skip_points.size()))
-            return;
-        auto &vec = m_wall_skip_points[w_lid];
-        for (const Vec2f &q : vec) {
-            if ((q - pt).squaredNorm() < 0.05f * 0.05f)
-                return;
-        }
-        vec.push_back(pt);
+    // The gap only has to clear the nozzle that crosses the wall, never the (possibly much wider) nozzle
+    // that prints the wall itself.
+    auto skip_half_gap = [&](size_t tool, bool contact_portal) {
+        const float line_width = tool_line_width(tool);
+        return contact_portal ? std::clamp(2.f * line_width, 1.f, 2.f) : std::clamp(1.5f * line_width, 0.8f, 1.5f);
     };
 
-    auto add_wall_skip_point = [&](int layer_id, const Vec2f &pt, float slab_h, bool is_contact_portal) {
+    auto push_unique_skip = [&](int w_lid, const Vec2f &pt, float half_gap, bool contact_portal) {
+        if (w_lid < 0 || w_lid >= int(m_wall_skip_points.size()) || half_gap <= WT_EPSILON)
+            return;
+        auto &vec = m_wall_skip_points[w_lid];
+        for (WallSkipPoint &q : vec) {
+            if ((q.pos - pt).squaredNorm() < 0.05f * 0.05f) {
+                q.half_gap       = std::max(q.half_gap, half_gap);
+                q.contact_portal = q.contact_portal || contact_portal;
+                return;
+            }
+        }
+        vec.push_back(WallSkipPoint{pt, half_gap, contact_portal});
+    };
+
+    auto wall_slab_height = [&](int w_lid) {
+        return (size_t(w_lid) < m_wall_slab_height.size() && m_wall_slab_height[w_lid] > WT_EPSILON)
+            ? m_wall_slab_height[w_lid]
+            : layer_slab_height(w_lid, m_plan[w_lid].height);
+    };
+
+    auto add_wall_skip_point = [&](int layer_id, const Vec2f &pt, float slab_h, bool is_contact_portal, size_t tool,
+                                   bool after_wall) {
         constexpr int pre_access_layer = 4;
+        const float   half_gap         = skip_half_gap(tool, is_contact_portal);
         if (!m_merged_slabs_active) {
             if (!is_contact_portal) {
                 if (layer_id != first_printed_lid && !layer_is_skipped(layer_id) &&
                     !(size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id]))
-                    push_unique_skip(layer_id, pt);
+                    push_unique_skip(layer_id, pt, half_gap, false);
             } else {
                 for (int j = 0; j < pre_access_layer && layer_id - j >= 0; ++j) {
                     const int lid = layer_id - j;
                     if (lid != first_printed_lid && !layer_is_skipped(lid) &&
                         !(size_t(lid) < m_wall_reserved.size() && m_wall_reserved[lid]))
-                        push_unique_skip(lid, pt);
+                        push_unique_skip(lid, pt, half_gap, true);
                 }
             }
+        } else if (!is_contact_portal) {
+            // A merged-away wall layer prints no wall, and a wall that is only printed after this
+            // toolchange cannot block it either: neither case needs a gap.
+            if (size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id])
+                return;
+            if (!after_wall)
+                return;
+            if (layer_id == first_printed_lid || layer_is_skipped(layer_id))
+                return;
+            // Never punch the bed-contact wall layer.
+            if (std::abs(double(m_plan[layer_id].z - wall_slab_height(layer_id)) - tower_bed_z()) <= double(WT_EPSILON))
+                return;
+            // A wall layer keeps one closed side: never open the side that is not this layer's entry side.
+            const bool point_is_left = std::abs(pt.x()) < 0.5f * m_wipe_tower_width;
+            if (get_wall_entry_dir(layer_id).is_left != point_is_left)
+                return;
+            push_unique_skip(layer_id, pt, half_gap, false);
         } else {
             const float z_top  = m_plan[layer_id].z;
             const float base_h = (m_tower_grid_layer_height > WT_EPSILON) ? m_tower_grid_layer_height
                                                                            : std::max(0.05f, m_plan[layer_id].height);
-            const float portal_z_bot = is_contact_portal
-                ? std::max(float(tower_bed_z()), z_top - std::max(float(pre_access_layer) * base_h, slab_h))
-                : (z_top - std::max(slab_h, m_plan[layer_id].height));
+            const float portal_z_bot = std::max(float(tower_bed_z()), z_top - std::max(float(pre_access_layer) * base_h, slab_h));
             for (int w_lid = 0; w_lid < int(m_plan.size()); ++w_lid) {
                 if (layer_is_skipped(w_lid) || (size_t(w_lid) < m_wall_reserved.size() && m_wall_reserved[w_lid]))
                     continue;
                 const float w_top = m_plan[w_lid].z;
-                const float w_h   = (size_t(w_lid) < m_wall_slab_height.size() && m_wall_slab_height[w_lid] > WT_EPSILON)
-                    ? m_wall_slab_height[w_lid]
-                    : layer_slab_height(w_lid, m_plan[w_lid].height);
-                const float w_bot = w_top - w_h;
+                const float w_bot = w_top - wall_slab_height(w_lid);
                 if (std::abs(double(w_bot) - tower_bed_z()) <= double(WT_EPSILON))
                     continue;
                 if (w_top > portal_z_bot + WT_EPSILON && w_bot < z_top - WT_EPSILON)
-                    push_unique_skip(w_lid, pt);
+                    push_unique_skip(w_lid, pt, half_gap, true);
             }
         }
     };
@@ -5601,8 +5824,14 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
     int cur_tool = int(m_current_tool);
     for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
         const WipeTowerInfo &layer = m_plan[layer_id];
-        if (layer_is_skipped(layer_id) || layer.depth < m_perimeter_width - WT_EPSILON)
+        if (layer_is_skipped(layer_id) || layer.depth < m_perimeter_width - WT_EPSILON) {
+            // generate_bambu() carries the loaded filament of printing-less layers forward.
+            if (!layer.local_z_tool_changes.empty())
+                cur_tool = int(layer.local_z_tool_changes.back().new_tool);
+            else if (!layer.tool_changes.empty())
+                cur_tool = int(layer.tool_changes.back().new_tool);
             continue;
+        }
 
         m_cur_layer_id = size_t(layer_id);
         const float layer_fallback_h = (layer_id == first_printed_lid)
@@ -5613,8 +5842,10 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
         for (const WipeTowerBlock &blk : m_wipe_tower_blocks)
             cur_block_depth[blk.block_key] = blk.start_depth;
 
+        size_t tc_seq = 0;
         for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
-            cur_tool = int(tc.new_tool);
+            const size_t seq = tc_seq++;
+            cur_tool         = int(tc.new_tool);
             WipeTowerBlock *block = get_block_by_category(get_block_key(int(tc.new_tool), layer_id), false);
             if (!block)
                 return;
@@ -5643,11 +5874,13 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
                                                     std::max(1.f, m_wipe_tower_width - 2.f * wipe_inset_x),
                                                     wipe_box_h);
 
-            const Vec2f next_pos     = get_next_pos_bambu(tc.new_tool, slab_height, cleaning_box, wipe_len_new, solid_tc);
-            const bool  is_left_side = (layer_id % 4 == 0 || layer_id % 4 == 3);
-            const Vec2f res(is_left_side ? 0.f : m_wipe_tower_width, next_pos.y());
+            m_cur_tc_seq                = seq;
+            const Vec2f        next_pos = get_next_pos_bambu(tc.new_tool, slab_height, cleaning_box, wipe_len_new, solid_tc);
+            const WallEntryDir dir      = get_wall_entry_dir(layer_id);
+            const Vec2f        res(dir.is_left ? 0.f : m_wipe_tower_width, next_pos.y());
             if (!first_layer)
-                add_wall_skip_point(layer_id, res, slab_height, solid_tc && m_enable_tower_interface_features);
+                add_wall_skip_point(layer_id, res, slab_height, solid_tc && m_enable_tower_interface_features, tc.new_tool,
+                                    tc_after_wall(layer_id, seq));
 
             if (do_ramming)
                 cur_block_depth[old_block->block_key] += tc.ramming_depth;
@@ -5676,17 +5909,57 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
                 int   n = 1;
                 if (!compute_solid_block_grid(block, layer_id, fil_id, cur_d, planned_depth, ext_h, y_first, spacing, n))
                     continue;
-                const float grid_depth = spacing * float(n - 1);
-                Vec2f       res(0.f, y_first);
-                switch (layer_id % 4) {
-                case 0: res = Vec2f(0.f, y_first); break;
-                case 1: res = Vec2f(m_wipe_tower_width, y_first + grid_depth); break;
-                case 2: res = Vec2f(m_wipe_tower_width, y_first); break;
-                case 3: res = Vec2f(0.f, y_first + grid_depth); break;
-                default: break;
-                }
-                add_wall_skip_point(layer_id, res, ext_h, true);
+                const float        grid_depth = spacing * float(n - 1);
+                const WallEntryDir dir        = get_wall_entry_dir(layer_id);
+                const Vec2f        res(dir.is_left ? 0.f : m_wipe_tower_width, dir.from_top ? y_first + grid_depth : y_first);
+                add_wall_skip_point(layer_id, res, ext_h, true, size_t(std::max(0, fil_id)), true);
             }
+        }
+    }
+
+    // Safety cap: several tool changes projected into the same wall slab may merge their gaps into one
+    // opening that eats half of a side. Keep a single gap when it fits on its own, otherwise close the
+    // layer completely; a closed outer wall is always better than a wall with no bridging overlap.
+    if (m_merged_slabs_active) {
+        const float max_merged_gap = std::max(1.2f, std::min(4.5f, 0.40f * m_wipe_tower_depth));
+        for (auto &points : m_wall_skip_points) {
+            for (int side = 0; side < 2; ++side) {
+                const bool          side_is_left = (side == 0);
+                std::vector<size_t> order;
+                for (size_t i = 0; i < points.size(); ++i) {
+                    if (points[i].contact_portal)
+                        continue;
+                    if ((std::abs(points[i].pos.x()) < 0.5f * m_wipe_tower_width) == side_is_left)
+                        order.push_back(i);
+                }
+                std::sort(order.begin(), order.end(), [&points](size_t lhs, size_t rhs) {
+                    return points[lhs].pos.y() < points[rhs].pos.y();
+                });
+                size_t begin = 0;
+                while (begin < order.size()) {
+                    size_t end = begin;
+                    while (end + 1 < order.size()) {
+                        const WallSkipPoint &cur  = points[order[end]];
+                        const WallSkipPoint &next = points[order[end + 1]];
+                        if (next.pos.y() - cur.pos.y() > cur.half_gap + next.half_gap + WT_EPSILON)
+                            break;
+                        ++end;
+                    }
+                    const float merged_len = (points[order[end]].pos.y() + points[order[end]].half_gap) -
+                                             (points[order[begin]].pos.y() - points[order[begin]].half_gap);
+                    if (merged_len > max_merged_gap) {
+                        const bool keep_first = 2.f * points[order[begin]].half_gap <= max_merged_gap;
+                        for (size_t k = begin; k <= end; ++k) {
+                            if (k == begin && keep_first)
+                                continue;
+                            points[order[k]].half_gap = 0.f;
+                        }
+                    }
+                    begin = end + 1;
+                }
+            }
+            points.erase(std::remove_if(points.begin(), points.end(), [](const WallSkipPoint &p) { return p.half_gap <= 0.f; }),
+                         points.end());
         }
     }
 
@@ -5721,21 +5994,19 @@ Vec2f WipeTower2::get_next_pos_bambu(size_t tool, float slab_height, const WipeT
 
     const float y_bottom = y_min_c;
     const float y_top    = std::min(y_max_c, y_bottom + y_offset);
+    const WallEntryDir dir = get_wall_entry_dir(int(m_cur_layer_id));
     const bool  use_outside_entry = solid_toolchange && m_enable_tower_interface_features && !first_lay &&
                                     tool < m_filpar.size() && m_filpar[tool].tower_interface_pre_extrusion_dist > WT_EPSILON;
-    const bool  use_gap_edge_entry = !use_outside_entry && m_use_gap_wall && m_line_ironing && !first_lay && !solid_toolchange;
+    // Only start at the wall edge when this exact Z really has a gap; otherwise the wipe starts inside the
+    // strip and never crosses the closed outer wall. Kept identical to the do_line_iron condition below so
+    // the start position and the ironing move can never disagree.
+    const bool  use_gap_edge_entry = !use_outside_entry && m_semm && m_use_gap_wall && m_line_ironing && !first_lay && !solid_toolchange &&
+                                     can_use_gap_edge_entry(int(m_cur_layer_id), m_cur_tc_seq, dir.from_top ? y_top : y_bottom, dir.is_left);
     // Start inside the wipe strip when the outer wall is closed, or at the gap/outside entry when
     // pre-extruding or ironing at an outer-wall gap.
     const float x_left  = (use_outside_entry || use_gap_edge_entry) ? xl : std::clamp(xl + WT_BAMBU_WIPE_START_INSET, xl, xr);
     const float x_right = (use_outside_entry || use_gap_edge_entry) ? xr : std::clamp(xr - WT_BAMBU_WIPE_START_INSET, xl, xr);
-    Vec2f       res(x_left, y_bottom);
-    switch (m_cur_layer_id % 4) {
-    case 0: res = Vec2f(x_left, y_bottom); break;
-    case 1: res = Vec2f(x_right, y_top); break;
-    case 2: res = Vec2f(x_right, y_bottom); break;
-    case 3: res = Vec2f(x_left, y_top); break;
-    default: break;
-    }
+    Vec2f       res(dir.is_left ? x_left : x_right, dir.from_top ? y_top : y_bottom);
     if (use_outside_entry)
         res = offset_pos_outside_tower(res, m_filpar[tool].tower_interface_pre_extrusion_dist);
     return res;
@@ -5772,11 +6043,16 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
     float target_speed = calc_tower_feedrate_bambu(m_current_tool, eff_flow, first_layer, false);
     if (solid_toolchange)
         target_speed = std::min(target_speed, 20.f * 60.f);
-    float wipe_speed   = (m_semm ? 0.33f : 0.45f) * target_speed;
+    float wipe_speed   = (m_semm ? 0.33f : 0.50f) * target_speed;
 
-    m_left_to_right      = ((m_cur_layer_id + 3) % 4 >= 2);
-    const bool is_up     = (m_cur_layer_id % 2 == 1);
-    const bool do_line_iron = m_use_gap_wall && m_line_ironing && !first_layer && !solid_toolchange;
+    const WallEntryDir dir            = get_wall_entry_dir(int(m_cur_layer_id));
+    m_left_to_right                   = dir.is_left;
+    const bool is_up                  = dir.from_top;
+    // Line ironing pulls the nozzle out through the wall: only allowed where nothing blocks the crossing.
+    // Multi-head printers skip it entirely: the F600/F240 crawl back to the start costs far more than the
+    // wipe of the first line saves, so the strip is extruded straight from the start position instead.
+    const bool do_line_iron           = m_semm && m_use_gap_wall && m_line_ironing && !first_layer && !solid_toolchange &&
+                                        can_use_gap_edge_entry(int(m_cur_layer_id), m_cur_tc_seq, writer.y(), dir.is_left);
     const bool do_flat_iron = m_flat_ironing && (!interface_layer || !m_enable_tower_interface_features) && !solid_toolchange;
     const float iron_a      = (m_current_tool < m_filpar.size()) ? m_filpar[m_current_tool].tower_ironing_area : 0.f;
     const float retract_length = (m_current_tool < m_filpar.size() && m_filpar[m_current_tool].retract_length > WT_EPSILON)
@@ -5787,9 +6063,9 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
     for (int i = 0; true; ++i) {
         if (i != 0) {
             if (!m_semm) {
-                if      (wipe_speed < 0.46f * target_speed) wipe_speed = 0.65f * target_speed;
-                else if (wipe_speed < 0.66f * target_speed) wipe_speed = 0.90f * target_speed;
-                else wipe_speed = target_speed;
+                // Bambu-style purge: build the pressure on the first line, then run every following line at
+                // full tower feedrate (still bounded by calc_tower_feedrate_bambu / the flow limit).
+                wipe_speed = target_speed;
             } else {
                 if      (wipe_speed < 0.34f * target_speed) wipe_speed = 0.375f * target_speed;
                 else if (wipe_speed < 0.377f * target_speed) wipe_speed = 0.458f * target_speed;
@@ -5939,6 +6215,24 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
         return res;
     }
 
+    // Remember where this toolchange sits inside its layer (local-Z passes first). The outer wall may
+    // already be printed when it runs, which decides whether it can cross the wall without a gap.
+    m_cur_tc_seq = 0;
+    if (m_cur_layer_id < m_plan.size()) {
+        const WipeTowerInfo &layer = m_plan[m_cur_layer_id];
+        if (m_active_local_z_tool_change != nullptr) {
+            const auto it = std::find_if(layer.local_z_tool_changes.begin(), layer.local_z_tool_changes.end(),
+                                         [this](const WipeTowerInfo::ToolChange &tc) { return &tc == m_active_local_z_tool_change; });
+            if (it != layer.local_z_tool_changes.end())
+                m_cur_tc_seq = size_t(it - layer.local_z_tool_changes.begin());
+        } else if (tc_ptr != nullptr) {
+            const auto it = std::find_if(layer.tool_changes.begin(), layer.tool_changes.end(),
+                                         [tc_ptr](const WipeTowerInfo::ToolChange &tc) { return &tc == tc_ptr; });
+            if (it != layer.tool_changes.end())
+                m_cur_tc_seq = layer.local_z_tool_changes.size() + size_t(it - layer.tool_changes.begin());
+        }
+    }
+
     float wipe_volume   = 0.f;
     float ramming_depth = 0.f;
     float wiping_depth  = 0.f;
@@ -6083,7 +6377,7 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
     if (m_semm)
         toolchange_Load(writer, cleaning_box);
     writer.set_position(wipe_start_pos);
-    m_left_to_right = ((m_cur_layer_id + 3) % 4 >= 2);
+    m_left_to_right = get_wall_entry_dir(int(m_cur_layer_id)).is_left;
 
     const bool is_outside_tower = wipe_start_pos.x() < -WT_EPSILON || wipe_start_pos.x() > m_wipe_tower_width + WT_EPSILON;
     if (interface_layer && is_outside_tower) {
@@ -6718,17 +7012,10 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
 
     const bool  toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
     const float grid_depth           = spacing * float(n - 1);
-    Vec2f       initial_pos(fill_box.ld.x(), y_first);
-    bool        up_to_down = false;
-    {
-        switch (m_cur_layer_id % 4) {
-        case 0: initial_pos = Vec2f(fill_box.ld.x(), y_first); m_left_to_right = true; up_to_down = false; break;
-        case 1: initial_pos = Vec2f(fill_box.rd.x(), y_first + grid_depth); m_left_to_right = false; up_to_down = true; break;
-        case 2: initial_pos = Vec2f(fill_box.rd.x(), y_first); m_left_to_right = false; up_to_down = false; break;
-        case 3: initial_pos = Vec2f(fill_box.ld.x(), y_first + grid_depth); m_left_to_right = true; up_to_down = true; break;
-        default: break;
-        }
-    }
+    const WallEntryDir dir           = get_wall_entry_dir(int(m_cur_layer_id));
+    Vec2f       initial_pos(dir.is_left ? fill_box.ld.x() : fill_box.rd.x(), dir.from_top ? y_first + grid_depth : y_first);
+    m_left_to_right = dir.is_left;
+    bool up_to_down = dir.from_top;
 
     const float left  = fill_box.lu.x();
     const float right = fill_box.ru.x();
@@ -6921,6 +7208,7 @@ void WipeTower2::plan_tower_bambu()
     update_all_layer_depth(max_depth);
     plan_merged_block_fill();
     plan_merged_outer_wall();
+    build_wall_layer_mapping();
     audit_merged_slabs();
 
     const float diagonal = std::sqrt(m_wipe_tower_depth * m_wipe_tower_depth + m_wipe_tower_width * m_wipe_tower_width);
@@ -7499,8 +7787,7 @@ Polygon WipeTower2::generate_support_rib_wall(WipeTowerWriter2&                 
     const float wipe_dist = m_current_tool < m_filpar.size() ? m_filpar[m_current_tool].wipe_dist : 0.f;
     const bool  has_skip_points = skip_points && m_cur_layer_id < m_wall_skip_points.size() && !m_wall_skip_points[m_cur_layer_id].empty();
     if (has_skip_points) {
-        result_wall = contrust_gap_for_skip_points(wall_polygon, m_wall_skip_points[m_cur_layer_id], m_wipe_tower_width,
-                                                   2.5f * m_perimeter_width, insert_skip_polygon);
+        result_wall = contrust_gap_for_skip_points(wall_polygon, m_wall_skip_points[m_cur_layer_id], m_wipe_tower_width, insert_skip_polygon);
     } else {
         WipeTower::relocate_polygon_seam(wall_polygon, writer.pos(), wipe_dist);
         result_wall.push_back(to_polyline(wall_polygon));

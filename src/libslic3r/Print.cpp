@@ -3706,6 +3706,7 @@ void Print::_make_wipe_tower()
         // Wiping overrides are not Local-Z aware (the G-code generator disables
         // Local-Z passes in that case). Drop the plans so the normal tower
         // sequence and the object G-code stay consistent.
+        const bool wiping_into_model_enabled = m_config.purge_in_prime_tower && m_config.single_extruder_multi_material;
         bool wiping_overrides_active = false;
         for (auto &layer_tools : m_wipe_tower_data.tool_ordering.layer_tools()) {
             if (layer_tools.wiping_extrusions().is_anything_overridden()) {
@@ -3713,11 +3714,12 @@ void Print::_make_wipe_tower()
                 break;
             }
         }
-        if (!wiping_overrides_active && m_config.purge_in_prime_tower && m_config.single_extruder_multi_material) {
+        if (!wiping_overrides_active && wiping_into_model_enabled) {
             for (const PrintObject *object : m_objects) {
                 const PrintObjectConfig &object_config = object->config();
                 if (object_config.flush_into_infill.value || object_config.flush_into_objects.value ||
-                    (object_config.flush_into_support.value && object->has_support_material())) {
+                    (object_config.flush_into_support.value &&
+                     (object->has_support_material() || !object->support_layers().empty()))) {
                     wiping_overrides_active = true;
                     break;
                 }
@@ -3807,7 +3809,7 @@ void Print::_make_wipe_tower()
                             continue;
 
                         float volume_to_wipe = prime_volume_for_filament(local_z_extruder);
-                        if (m_config.purge_in_prime_tower && m_config.single_extruder_multi_material) {
+                        if (wiping_into_model_enabled) {
                             volume_to_wipe = wipe_volumes[current_extruder_id][local_z_extruder];
                             volume_to_wipe *= m_config.flush_multiplier.get_at(0);
                             volume_to_wipe = std::max(0.f, volume_to_wipe -
@@ -3824,7 +3826,7 @@ void Print::_make_wipe_tower()
                     if ((first_layer && extruder_id == m_wipe_tower_data.tool_ordering.all_extruders().back()) || extruder_id !=
                         current_extruder_id) {
                         float volume_to_wipe = prime_volume_for_filament(extruder_id);
-                        if (m_config.purge_in_prime_tower && m_config.single_extruder_multi_material) {
+                        if (wiping_into_model_enabled) {
                             volume_to_wipe = wipe_volumes[current_extruder_id][extruder_id]; // total volume to wipe after this toolchange
                             volume_to_wipe *= m_config.flush_multiplier.get_at(0);
                             // Not all of that can be used for infill purging:
@@ -3844,7 +3846,8 @@ void Print::_make_wipe_tower()
                         current_extruder_id = extruder_id;
                     }
                 }
-                layer_tools.wiping_extrusions().ensure_perimeters_infills_order(*this);
+                if (wiping_into_model_enabled)
+                    layer_tools.wiping_extrusions().ensure_perimeters_infills_order(*this);
                 if (&layer_tools == &m_wipe_tower_data.tool_ordering.back() || (&layer_tools + 1)->wipe_tower_partitions == 0)
                     break;
             }

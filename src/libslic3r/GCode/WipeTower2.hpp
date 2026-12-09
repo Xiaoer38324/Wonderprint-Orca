@@ -181,6 +181,16 @@ public:
     std::vector<std::pair<float, std::vector<float>>> get_used_filament_until_layer() const { return m_used_filament_length_until_layer; }
     int get_number_of_toolchanges() const { return m_num_tool_changes; }
 
+    // A point where the outer wall is opened for a wipe / interface entry.
+    // The gap half width follows the nozzle that actually crosses the wall, not the (possibly much wider)
+    // nozzle that prints the wall itself.
+    struct WallSkipPoint
+    {
+        Vec2f pos            = Vec2f::Zero();
+        float half_gap       = 0.f;
+        bool  contact_portal = false;
+    };
+
     struct FilamentParameters {
         std::string 	    material = "PLA";
         bool                is_soluble = false;
@@ -371,7 +381,18 @@ private:
     std::vector<int>                           m_wall_filament;
     std::vector<float>                         m_wall_slab_height;
     std::vector<char>                          m_wall_reserved;
-    std::vector<std::vector<Vec2f>>            m_wall_skip_points;
+    // Per plan layer: index of the wall-printing layer sequence (phase), -1 when the layer prints no wall.
+    std::vector<int>                           m_wall_layer_step;
+    // Per plan layer: the unique wall-printing layer whose slab covers this layer's top Z.
+    std::vector<int>                           m_layer_to_wall_layer;
+    // Per plan layer: index among the layers that are really printed (skipped layers excluded).
+    std::vector<int>                           m_layer_printed_step;
+    std::vector<std::vector<WallSkipPoint>>    m_wall_skip_points;
+    // Per layer, per toolchange (for_each_layer_tc order): 1 when the layer's outer wall has already been
+    // printed when this toolchange runs. Only those toolchanges can actually hit the wall.
+    std::vector<std::vector<uint8_t>>          m_tc_after_wall;
+    // Index of the toolchange currently being generated inside its layer.
+    size_t                                     m_cur_tc_seq = 0;
 
 	float m_perimeter_width = 0.4f * Width_To_Nozzle_Ratio; // Width of an extrusion line, also a perimeter spacing for 100% infill.
 	// Smallest nozzle printing the tower. Mixed nozzle diameters share one tower wall width that every
@@ -701,6 +722,22 @@ private:
     Vec2f get_next_pos_bambu(size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box, float wipe_length, bool solid_toolchange) const;
     Vec2f offset_pos_outside_tower(const Vec2f &pos, float pre_dist) const;
     void  get_all_wall_skip_points(int wall_filament);
+    // Outer-wall entry phase shared by gap carving, wipe start, line ironing and solid-block grids.
+    struct WallEntryDir
+    {
+        bool is_left  = true;   // wall entry on the X = 0 side, otherwise on X = m_wipe_tower_width
+        bool from_top = false;  // start the wipe at the top of the cleaning box and sweep down
+    };
+    void          build_wall_layer_mapping();
+    WallEntryDir  get_wall_entry_dir(int layer_id) const;
+    bool          has_active_wall_gap(int layer_id, float y, bool is_left) const;
+    // Mirrors the exact finish_layer_bambu() mounting order in generate_bambu().
+    void          build_toolchange_wall_timing(int wall_filament);
+    bool          tc_after_wall(int layer_id, size_t tc_seq) const {
+        return layer_id >= 0 && size_t(layer_id) < m_tc_after_wall.size() && tc_seq < m_tc_after_wall[layer_id].size() &&
+               m_tc_after_wall[layer_id][tc_seq] != 0;
+    }
+    bool          can_use_gap_edge_entry(int layer_id, size_t tc_seq, float y, bool is_left) const;
     bool  compute_solid_block_grid(const WipeTowerBlock &block, int layer_id, int filament_id,
                                    float cur_depth, float planned_depth, float &out_extrusion_height,
                                    float &out_y_first, float &out_spacing, int &out_n) const;
