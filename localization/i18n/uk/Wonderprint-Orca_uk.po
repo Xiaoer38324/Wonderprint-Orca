@@ -22005,6 +22005,58 @@ msgstr "Оцінка комбінацій філаментів: %u/%u"
 msgid "Set size"
 msgstr "Встановити розмір"
 
+msgid "Apply subdivision to infill"
+msgstr "Застосувати підрозділ до заповнення"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Якщо розбиття Local-Z активне, також розділіть заповнення всередині "
+"областей змішаного кольору. Вимкніть, щоб зберегти заповнення на нормальній "
+"висоті шару."
+
+msgid "Local-Z lower height bound"
+msgstr "Нижня межа висоти Local-Z"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Нижня межа, що використовується, коли локально-Z змішаного "
+"філаментного дизерингу обирає висоту підшарів для кожного кольору. Менші "
+"значення дозволяють Local-Z використовувати тонші підшари для кольору за "
+"потреби."
+
+msgid "Local-Z upper height bound"
+msgstr "Верхня межа висоти локально-Z"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Верхня межа використовується, коли розтушовування змішаної нитки "
+"Local-Z вибирає висоту підшару для кожного кольору. Більші значення "
+"дозволяють Local-Z використовувати більш товсті підшари для кольору, коли це "
+"необхідно."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Висота каденції змішування A Висота каденції змішування A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Додаткова товщина компонента A для одного проходу Local-Z. Установіть "
+"значення 0, щоб отримати товщину проходу зі змішаного співвідношення та меж "
+"висоти Local-Z."
+
+msgid "Dithering cadence height B"
+msgstr "Висота каденції змішування B"
+
+msgid "Dithering cadence height A"
+msgstr "Висота каденції дизерінгу A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Опціональна товщина компонента B для одного проходу Local-Z. "
+"Встановіть у 0, щоб вивести товщину проходу з змішаного співвідношення та меж "
+"висоти Local-Z."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Якщо ви хочете спробувати бета-версію Wonderprint-Orca, ви можете "

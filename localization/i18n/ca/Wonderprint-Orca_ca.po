@@ -23154,6 +23154,57 @@ msgstr "Avaluació de combinacions de filaments: %u/%u"
 msgid "Set size"
 msgstr "Estableix la mida"
 
+msgid "Apply subdivision to infill"
+msgstr "Aplicar subdivisió a l'emplenament"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Quan la divisió Local-Z estigui activa, també dividiu l'emplenament "
+"dins de les àrees de colors barrejats. Desactiva per mantenir el farciment a "
+"l'alçada normal de la capa."
+
+msgid "Local-Z lower height bound"
+msgstr "Límit d'altura inferior local-Z"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Límit inferior utilitzat quan el tramat de filament mixt Local-Z tria "
+"alçades de subcapa per color. Els valors més petits permeten a Local-Z "
+"utilitzar subcapes més fines per a un color quan calgui."
+
+msgid "Local-Z upper height bound"
+msgstr "Límit d'alçada superior local-Z"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Límit superior que s'utilitza quan el tramatge de filaments mixts "
+"Local-Z tria les altures de subcapa per color. Els valors més grans permeten "
+"que Local-Z utilitzi subcapes més gruixudes per obtenir un color quan sigui "
+"necessari."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Alçada de cadència de tramado AAlçada de cadència de tramada A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Gruix opcional del component A per a una passada Local-Z. Establiu a 0 "
+"per derivar el gruix de la passada a partir de la proporció mixta i els "
+"límits d'alçada Local-Z."
+
+msgid "Dithering cadence height B"
+msgstr "Alçada de cadència de tramado B"
+
+msgid "Dithering cadence height A"
+msgstr "Altura de cadència de tramado A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Gruix opcional del component B per a una passada Local-Z. Establiu a 0 "
+"per derivar el gruix de la passada a partir de la proporció mixta i els "
+"límits d'alçada Local-Z."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si voleu provar Wonderprint-Orca Beta, podeu fer clic a"
 

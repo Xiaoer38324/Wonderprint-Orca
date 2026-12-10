@@ -23471,6 +23471,58 @@ msgstr "Évaluation des combinaisons de filaments : %u/%u"
 msgid "Set size"
 msgstr "Définir la taille"
 
+msgid "Apply subdivision to infill"
+msgstr "Appliquer une subdivision au remplissage"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Lorsque la division Local-Z est active, divisez également le "
+"remplissage à l'intérieur des zones de couleurs mélangées. Désactivez pour "
+"conserver le remplissage à la hauteur normale de la couche."
+
+msgid "Local-Z lower height bound"
+msgstr "Limite de hauteur inférieure Local-Z"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "La limite inférieure utilisée lorsque le tramé Local-Z à filament "
+"mixte choisit les hauteurs de sous-couche par couleur. Des valeurs plus "
+"petites permettent à Local-Z d’utiliser des sous-couches plus fines pour une "
+"couleur lorsque nécessaire."
+
+msgid "Local-Z upper height bound"
+msgstr "Borne de hauteur supérieure local-Z"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Limite supérieure utilisée lorsque le tramage à filaments mixtes "
+"Local-Z choisit les hauteurs de sous-couche par couleur. Des valeurs plus "
+"élevées permettent à Local-Z d'utiliser des sous-couches plus épaisses pour "
+"une couleur si nécessaire."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Hauteur de cadence de tramage AHauteur de cadence de tramage A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Épaisseur facultative du composant A pour une passe Local-Z. Réglez "
+"sur 0 pour dériver l'épaisseur de passe à partir du rapport mixte et des "
+"limites de hauteur Local-Z."
+
+msgid "Dithering cadence height B"
+msgstr "Hauteur de cadence de tramage B"
+
+msgid "Dithering cadence height A"
+msgstr "Hauteur de cadence de tramage A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Épaisseur facultative du composant B pour une passe Local-Z. Réglez "
+"sur 0 pour dériver l'épaisseur de passe à partir du rapport mixte et des "
+"limites de hauteur Local-Z."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Si vous souhaitez essayer Wonderprint-Orca Beta, vous pouvez cliquer sur"

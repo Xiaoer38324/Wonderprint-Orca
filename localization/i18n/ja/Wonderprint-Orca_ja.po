@@ -18002,6 +18002,51 @@ msgstr "フィラメントの組み合わせの評価: %u/%u"
 msgid "Set size"
 msgstr "セットサイズ"
 
+msgid "Apply subdivision to infill"
+msgstr "塗りつぶしにサブディビジョンを適用する"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Local-Z 分割がアクティブな場合、混合色領域内の充填も分割します。無効にすると、充填材を通常のレイヤーの高さに保ちます。"
+
+msgid "Local-Z lower height bound"
+msgstr "ローカル Z の高さの下限"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Local-Z "
+"混合フィラメントディザリングが色ごとのサブレイヤーの高さを選択する場合に使用される下限値。値を小さくすると、必要に応じて色に対してより薄いサブレイヤーを使えます。"
+
+msgid "Local-Z upper height bound"
+msgstr "Local-Z 高さ上限"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Local-Z 混合フィラメント "
+"ディザリングがカラーごとのサブレイヤーの高さを選択するときに使用される上限。値を大きくすると、Local-Z "
+"は必要に応じてカラーに厚いサブレイヤーを使用できるようになります。"
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".ディザリング ケイデンス高さ Aディザリング ケイデンス高さ A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "1 回の Local-Z パスに対するコンポーネント A のオプションの厚さ。混合比とローカル Z "
+"の高さの境界からパスの厚さを導出するには、0 に設定します。"
+
+msgid "Dithering cadence height B"
+msgstr "ディザリングケイデンス高さB"
+
+msgid "Dithering cadence height A"
+msgstr "ディザリングケイデンス高さA"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "1 回の Local-Z パスに対するコンポーネント B のオプションの厚さ。混合比とローカル Z "
+"の高さの境界からパスの厚さを導出するには、0 に設定します。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orcaベータ版を試したい場合は、クリックして"
 

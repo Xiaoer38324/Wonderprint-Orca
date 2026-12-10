@@ -50,7 +50,6 @@
 #include "BedShapeDialog.hpp"
 #include "libslic3r/GCode/Thumbnails.hpp"
 #include "WipeTowerDialog.hpp"
-#include "MultiNozzleSettingsDialog.hpp"
 #include "NozzleConfig.hpp"
 
 #include "DeviceCore/DevManager.h"
@@ -2630,6 +2629,13 @@ void TabPrint::build()
         optgroup->append_single_option_line("solid_infill_filament", "multimaterial_settings_filament_for_features#solid-infill");
         optgroup->append_single_option_line("wipe_tower_filament", "multimaterial_settings_filament_for_features#wipe-tower");
 
+        optgroup = page->new_optgroup(L("Color Mixing"));
+        optgroup->append_single_option_line("dithering_local_z_infill");
+        optgroup->append_single_option_line("mixed_filament_height_lower_bound");
+        optgroup->append_single_option_line("mixed_filament_height_upper_bound");
+        optgroup->append_single_option_line("mixed_color_layer_height_a");
+        optgroup->append_single_option_line("mixed_color_layer_height_b");
+
         optgroup = page->new_optgroup(L("Ooze prevention"), L"param_ooze_prevention");
         optgroup->append_single_option_line("ooze_prevention", "multimaterial_settings_ooze_prevention");
         optgroup->append_single_option_line("standby_temperature_delta", "multimaterial_settings_ooze_prevention#temperature-variation");
@@ -4470,32 +4476,6 @@ void TabPrinter::build_fff()
         optgroup->append_single_option_line("auxiliary_fan", "printer_basic_information_accessory#auxiliary-part-cooling-fan");
         optgroup->append_single_option_line("support_chamber_temp_control", "printer_basic_information_accessory#support-controlling-chamber-temperature");
         optgroup->append_single_option_line("support_air_filtration", "printer_basic_information_accessory#support-air-filtration");
-
-        // Nozzle settings page. The same per-nozzle editor is embedded below the printer card in the sidebar;
-        // this entry keeps it reachable from the printer settings page as well.
-        optgroup = page->new_optgroup(L("Multi nozzle"), "param_extruder_size");
-        {
-            // A bare Line: the entry is a button only, it does not bind any configuration option (binding an
-            // option without a field would leave a key in the group's option map that no control owns).
-            Line line{_L("Nozzle size and flow of every extruder"),
-                      _L("Configure the size and flow type of the single nozzle each extruder carries.")};
-            // A widget-only line must be full width: OptionsGroup::activate_line() takes the first option of a
-            // regular line unconditionally, and this line intentionally binds no option.
-            line.full_width = 1;
-            line.widget = [this](wxWindow *parent) -> wxSizer * {
-                Button *btn = new Button(parent, _L("Configure..."));
-                btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
-                btn->SetToolTip(_L("Open the multi nozzle diameter settings."));
-                btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) {
-                    MultiNozzleSettingsDialog dlg(this);
-                    dlg.ShowModal();
-                });
-                auto *sizer = new wxBoxSizer(wxHORIZONTAL);
-                sizer->Add(btn);
-                return sizer;
-            };
-            optgroup->append_line(line);
-        }
 
         auto edit_custom_gcode_fn = [this](const t_config_option_key& opt_key) { edit_custom_gcode(opt_key); };
 

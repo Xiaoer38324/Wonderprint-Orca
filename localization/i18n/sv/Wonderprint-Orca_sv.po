@@ -22593,6 +22593,55 @@ msgstr "Utvärdera filamentkombinationer: %u/%u"
 msgid "Set size"
 msgstr "Ställ in storlek"
 
+msgid "Apply subdivision to infill"
+msgstr "Tillämpa indelning för infill"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "När Local-Z-delning är aktiv, dela även infill i områden med blandade "
+"färger. Inaktivera för att hålla fyllningen på normal lagerhöjd."
+
+msgid "Local-Z lower height bound"
+msgstr "Lokal-Z nedre höjdgräns"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Nedre gräns som används när Local-Z mixed-filament-dithering väljer "
+"sublagerhöjder per färg. Mindre värden gör att Local-Z kan använda tunnare "
+"underlager för en färg vid behov."
+
+msgid "Local-Z upper height bound"
+msgstr "Lokal-Z övre höjdgräns"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Övre gräns används när Local-Z mixed-filament dithering väljer höjder "
+"per färg underskikt. Större värden låter Local-Z använda tjockare underskikt "
+"för en färg när det behövs."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Dithering kadenshöjd ADithring kadenshöjd A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Valfri tjocklek på komponent A för en Local-Z-passage. Ställ in på 0 "
+"för att härleda passtjockleken från det blandade förhållandet och "
+"lokal-Z-höjdgränserna."
+
+msgid "Dithering cadence height B"
+msgstr "Rakande kadenshöjd B"
+
+msgid "Dithering cadence height A"
+msgstr "Vibrerande kadenshöjd A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Valfri tjocklek på komponent B för ett Local-Z-pass. Ställ in på 0 för "
+"att härleda passtjockleken från det blandade förhållandet och "
+"Local-Z-höjdgränserna."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

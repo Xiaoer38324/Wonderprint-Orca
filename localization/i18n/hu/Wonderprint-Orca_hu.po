@@ -22952,6 +22952,57 @@ msgstr "Filament kombinációk értékelése: %u/%u"
 msgid "Set size"
 msgstr "Állítsa be a méretet"
 
+msgid "Apply subdivision to infill"
+msgstr "Felosztás alkalmazása a kitöltéshez"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Ha a Helyi-Z felosztás aktív, ossza fel a kitöltést a vegyes színű "
+"területeken belül is. Tiltsa le, hogy a kitöltés a normál rétegmagasságon "
+"maradjon."
+
+msgid "Local-Z lower height bound"
+msgstr "Helyi-Z alsó magassági korlát"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Az alsó határ, amelyet a Local-Z kevert filament dithering használ, "
+"amikor a színenkénti alrétegmagasságokat választja. A kisebb értékek lehetővé "
+"teszik, hogy a Local-Z szükség esetén vékonyabb alrétegeket használjon "
+"színként."
+
+msgid "Local-Z upper height bound"
+msgstr "Lokális-Z felső magassághatár"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Felső korlát akkor használatos, ha a Local-Z vegyes szálas dithering "
+"színenkénti alrétegmagasságot választ. A nagyobb értékek lehetővé teszik, "
+"hogy a Local-Z vastagabb alrétegeket használjon egy színhez, ha szükséges."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Dithering pedálmagasság ADithering pedálmagasság A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Az A komponens opcionális vastagsága egy Local-Z menethez. Állítsa "
+"0-ra, hogy a keverési arányból és a helyi-Z magassághatárokból származtassa "
+"az áteresztési vastagságot."
+
+msgid "Dithering cadence height B"
+msgstr "Dithering pedálmagasság B"
+
+msgid "Dithering cadence height A"
+msgstr "Dithering pedálmagasság A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "A B komponens opcionális vastagsága egy Local-Z menethez. Állítsa "
+"0-ra, hogy a keverési arányból és a helyi-Z magassághatárokból származtassa "
+"az áteresztési vastagságot."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Ha kipróbálnád az Wonderprint-Orca Béta verzióját, kattints ide:"
 

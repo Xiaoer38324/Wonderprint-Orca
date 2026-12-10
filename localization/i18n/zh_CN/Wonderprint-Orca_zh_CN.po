@@ -20955,17 +20955,45 @@ msgstr "评估耗材组合：%u/%u"
 msgid "Set size"
 msgstr "设定尺寸"
 
-msgid "Filament prime volume"
-msgstr "材料清理量"
+msgid "Apply subdivision to infill"
+msgstr "应用细分来填充"
 
-msgid "The volume of material required to prime the extruder on the prime tower for this filament in multi-nozzle-diameter mode."
-msgstr "在多喷头尺寸模式下，该耗材在擦拭塔上建压/清理所需的材料体积。"
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "当局部 Z 分割处于活动状态时，还会分割混合颜色区域内的填充。禁用以将填充保持在正常层高。"
 
-msgid "Prime tower line width"
-msgstr "擦拭塔线宽"
+msgid "Local-Z lower height bound"
+msgstr "Local-Z 高度下限"
 
-msgid "Line width for prime tower normal wiping paths. 0 means auto-calculated from nozzle diameter."
-msgstr "擦拭塔常规擦拭路径的线宽。设为 0 表示按喷嘴直径自动计算。"
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "当 Local-Z 混合丝材抖动选择每个颜色子图层的高度时，所使用的下界。较小的数值使 Local-Z 在需要时使用更薄的子图层来表示颜色。"
+
+msgid "Local-Z upper height bound"
+msgstr "局部 Z 高度上限"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Local-Z 混合细丝抖动选择每种颜色子层高度时使用的上限。较大的值允许 Local-Z 在需要时使用较厚的颜色子层。"
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".抖动节奏高度 A 抖动节奏高度 A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "一次局部 Z 通道的组件 A 的可选厚度。设置为 0 可从混合比率和局部 Z 高度边界导出通道厚度。"
+
+msgid "Dithering cadence height B"
+msgstr "抖动节奏高度 B"
+
+msgid "Dithering cadence height A"
+msgstr "抖动节奏高度A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "单次 Local-Z 通道可选元件 B 厚度。设置为 0 以根据混合比和 Local-Z 高度界限推导出通路厚度。"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想尝试Wonderprint-Orca Beta，您可以点击"

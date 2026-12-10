@@ -22467,6 +22467,55 @@ msgstr "Hodnocení kombinací filamentů: %u/%u"
 msgid "Set size"
 msgstr "Nastavit velikost"
 
+msgid "Apply subdivision to infill"
+msgstr "Použít dělení na výplň"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Když je aktivní dělení Local-Z, rozdělte také výplň uvnitř oblastí se "
+"smíšenými barvami. Deaktivací ponecháte výplň v normální výšce vrstvy."
+
+msgid "Local-Z lower height bound"
+msgstr "Local-Z dolní výšková mez"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Dolní mez se používá, když Local-Z mixed-filament dithering volí výšky "
+"podvrstev pro každou barvu. Menší hodnoty umožňují Local-Z používat tenčí "
+"podvrstvy pro barvu, když je to potřeba."
+
+msgid "Local-Z upper height bound"
+msgstr "Horní hranice výšky Local-Z"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Horní hranice se používá, když rozklad smíšených vláken Local-Z volí "
+"výšky podvrstvy pro jednotlivé barvy. Větší hodnoty umožňují Local-Z v "
+"případě potřeby použít pro barvu silnější podvrstvy."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Výška kadence ditheringu AVýška kadence ditheringu A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Volitelná tloušťka komponenty A pro jeden průchod Local-Z. Nastavte na "
+"0, abyste odvodili tloušťku průchodu ze smíšeného poměru a hranic výšky "
+"Local-Z."
+
+msgid "Dithering cadence height B"
+msgstr "Výška kadence ditheringu B"
+
+msgid "Dithering cadence height A"
+msgstr "Výška kadence ditheringu A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Volitelná tloušťka komponenty B pro jeden průchod Local-Z. Nastavte na "
+"0, abyste odvodili tloušťku průchodu ze smíšeného poměru a hranic výšky "
+"Local-Z."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Pokud chcete vyzkoušet Wonderprint-Orca Beta, klikněte zde"
 

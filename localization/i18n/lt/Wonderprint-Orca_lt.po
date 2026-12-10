@@ -22811,6 +22811,54 @@ msgstr "Siūlų kombinacijų vertinimas: %u/%u"
 msgid "Set size"
 msgstr "Nustatykite dydį"
 
+msgid "Apply subdivision to infill"
+msgstr "Taikyti poskyrį užpildymui"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Kai aktyvus vietinis Z padalijimas, taip pat padalinkite užpildymą "
+"mišrių spalvų srityse. Išjungti, kad užpildymas liktų įprastame sluoksnio "
+"aukštyje."
+
+msgid "Local-Z lower height bound"
+msgstr "Vietinis-Z apatinis aukštis"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Apatinė riba, naudojama Local-Z mišrių siūlų ditheringo metu, parenka "
+"kiekvieno spalvos posluoksnio aukščius. Mažesnės reikšmės leidžia Local-Z "
+"naudoti plonesnius posluoksnius spalvai, kai to reikia."
+
+msgid "Local-Z upper height bound"
+msgstr "Lokal-Z viršutinė aukščio riba"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Viršutinė riba naudojama, kai Vietinis-Z mišraus gijų skaidymas "
+"pasirenka kiekvienos spalvos posluoksnio aukščius. Didesnės vertės leidžia "
+"„Local-Z“, kai reikia, naudoti storesnius posluoksnius spalvai."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Kadence aukštis A.Kedicijos aukštis A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Pasirenkamas komponento A storis vienam Local-Z praėjimui. Nustatykite "
+"0, kad gautumėte praėjimo storį iš mišraus santykio ir vietos-Z aukščio ribų."
+
+msgid "Dithering cadence height B"
+msgstr "Dingimo ritmo aukštis B"
+
+msgid "Dithering cadence height A"
+msgstr "Skirstymo ritmo aukštis A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Pasirenkamas komponento B storis vienam Local-Z praėjimui. Nustatykite "
+"0, kad gautumėte praėjimo storį iš mišraus santykio ir vietos-Z aukščio ribų."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Jei norite pabandyti Wonderprint-Orca Beta, turėtumėte spustelėti"
 

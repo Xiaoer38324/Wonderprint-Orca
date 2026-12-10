@@ -22059,6 +22059,58 @@ msgstr "Ocena kombinacji filamentów: %u/%u"
 msgid "Set size"
 msgstr "Ustaw rozmiar"
 
+msgid "Apply subdivision to infill"
+msgstr "Zastosuj podział do wypełnienia"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Kiedy podział Local-Z jest aktywny, podziel także wypełnienie w "
+"obszarach o mieszanych kolorach. Wyłącz, aby zachować wypełnienie na "
+"normalnej wysokości warstwy."
+
+msgid "Local-Z lower height bound"
+msgstr "Dolna granica wysokości Local-Z"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Dolne ograniczenie używane podczas mieszanego ditheringu filamentowego "
+"Local-Z wybiera wysokość podwarstwy dla każdego koloru. Mniejsze wartości "
+"pozwalają Local-Z używać cieńszych podwarstw dla koloru, gdy jest to "
+"potrzebne."
+
+msgid "Local-Z upper height bound"
+msgstr "Górne ograniczenie wysokości Local-Z"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Górna granica używana, gdy dithering mieszanych włókien Local-Z "
+"wybiera wysokość podwarstw według koloru. Większe wartości pozwalają Local-Z "
+"na użycie grubszych warstw podrzędnych dla koloru, jeśli zajdzie taka "
+"potrzeba."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Wysokość kadencji roztrząsania AWysokość kadencji roztrząsania A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Opcjonalna grubość komponentu A dla jednego przejścia Local-Z. Ustaw "
+"na 0, aby uzyskać grubość przejścia na podstawie proporcji mieszanych i "
+"granic wysokości Local-Z."
+
+msgid "Dithering cadence height B"
+msgstr "Wysokość kadencji ditheringu B"
+
+msgid "Dithering cadence height A"
+msgstr "Wysokość kadencji ditheringu A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Opcjonalna grubość komponentu B dla jednego przejścia Local-Z. Ustaw "
+"na 0, aby uzyskać grubość przejścia na podstawie proporcji mieszanych i "
+"granic wysokości Local-Z."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Jeśli chciałbyś wypróbować Wonderprint-Orca Beta, możesz kliknąć tutaj."

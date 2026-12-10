@@ -22787,6 +22787,58 @@ msgstr "Filament kombinasyonlarının değerlendirilmesi: %u/%u"
 msgid "Set size"
 msgstr "Boyutu ayarla"
 
+msgid "Apply subdivision to infill"
+msgstr "Doldurmaya alt bölüm uygula"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Yerel-Z bölme etkin olduğunda, karışık renkli alanların içindeki "
+"dolguyu da bölün. Dolguyu normal katman yüksekliğinde tutmak için devre dışı "
+"bırakın."
+
+msgid "Local-Z lower height bound"
+msgstr "Yerel-Z alt yükseklik sınırı"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Local-Z karışık filament dithering'de renk başına alt katman "
+"yükseklikleri seçildiğinde kullanılan alt sınır. Daha küçük değerler, "
+"Local-Z'nin gerektiğinde renk için daha ince alt katmanlar kullanmasına "
+"olanak tanır."
+
+msgid "Local-Z upper height bound"
+msgstr "Yerel-Z üst yükseklik sınırı"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Local-Z karışık filaman renk taklidi renk başına alt katman "
+"yüksekliğini seçtiğinde üst sınır kullanılır. Daha büyük değerler, "
+"Local-Z'nin gerektiğinde bir renk için daha kalın alt katmanlar kullanmasına "
+"olanak tanır."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Titreşim kadans yüksekliği ATitreşim kadans yüksekliği A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Bir Local-Z geçişi için A bileşeninin isteğe bağlı kalınlığı. Geçiş "
+"kalınlığını karma orandan ve Yerel-Z yükseklik sınırlarından elde etmek için "
+"0'a ayarlayın."
+
+msgid "Dithering cadence height B"
+msgstr "Titreme kadans yüksekliği B"
+
+msgid "Dithering cadence height A"
+msgstr "Titreme kadans yüksekliği A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Bir Local-Z geçişi için isteğe bağlı bileşen B kalınlığı. Karışık oran "
+"ve Yerel-Z yükseklik sınırlarından geçiş kalınlığını türetmek için 0 olarak "
+"ayarlanır."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta’yı denemek isterseniz tıklayabilirsiniz"
 

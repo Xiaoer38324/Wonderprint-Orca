@@ -21089,6 +21089,46 @@ msgstr "評估耗材組合：%u/%u"
 msgid "Set size"
 msgstr "設定尺寸"
 
+msgid "Apply subdivision to infill"
+msgstr "應用細分來填充"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "當局部 Z 分割處於活動狀態時，也會分割混合顏色區域內的填滿。停用以將填滿保持在正常層高。"
+
+msgid "Local-Z lower height bound"
+msgstr "Local-Z 高度下限"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "當 Local-Z 混合耗材抖動選擇每個顏色子層高度時所使用的下界。較小的數值讓 Local-Z 在需要時使用較薄的子圖層來設定顏色。"
+
+msgid "Local-Z upper height bound"
+msgstr "局部 Z 高度上限"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Local-Z 混合細絲抖動選擇每種顏色子層高度時所使用的上限。較大的值允許 Local-Z 在需要時使用較厚的顏色子層。"
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".抖動節奏高度 A 抖動節奏高度 A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "一次局部 Z 通道的組件 A 的可選厚度。設定為 0 可從混合比率和局部 Z 高度邊界導出通道厚度。"
+
+msgid "Dithering cadence height B"
+msgstr "抖動節奏高度 B"
+
+msgid "Dithering cadence height A"
+msgstr "抖動節奏高度A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "單次 Local-Z 通道可選元件 B 厚度。設為 0 以從混合比例與 Local-Z 高度界限推導出通路厚度。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
 

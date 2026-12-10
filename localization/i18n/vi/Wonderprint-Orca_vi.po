@@ -22356,6 +22356,54 @@ msgstr "Đánh giá các tổ hợp sợi tóc: %u/%u"
 msgid "Set size"
 msgstr "Đặt kích thước"
 
+msgid "Apply subdivision to infill"
+msgstr "Áp dụng phân khu để điền vào"
+
+msgid "When Local-Z splitting is active, also split infill inside mixed-color "
+"areas. Disable to keep infill at the normal layer height."
+msgstr "Khi tính năng tách Local-Z được kích hoạt, hãy chia tách cả các vùng "
+"có màu hỗn hợp. Tắt để giữ phần điền ở độ cao lớp bình thường."
+
+msgid "Local-Z lower height bound"
+msgstr "Giới hạn chiều cao thấp cục bộ-Z"
+
+msgid "Lower bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Smaller values let Local-Z use thinner sublayers "
+"for a color when needed."
+msgstr "Giới hạn dưới được sử dụng khi dithering sợi trộn Local-Z chọn chiều "
+"cao từng lớp con. Giá trị nhỏ hơn cho phép Local-Z sử dụng các lớp con mỏng "
+"hơn cho màu khi cần."
+
+msgid "Local-Z upper height bound"
+msgstr "Giới hạn chiều cao trên của Local-Z"
+
+msgid "Upper bound used when Local-Z mixed-filament dithering chooses "
+"per-color sublayer heights. Larger values let Local-Z use thicker sublayers "
+"for a color when needed."
+msgstr "Giới hạn trên được sử dụng khi phối màu sợi hỗn hợp Local-Z chọn độ "
+"cao của lớp con theo màu. Giá trị lớn hơn cho phép Local-Z sử dụng các lớp "
+"con dày hơn cho màu khi cần."
+
+msgid ".Dithering cadence height ADithering cadence height A"
+msgstr ".Phối độ cao nhịp nhịp ADithering nhịp độ cao A"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Độ dày tùy chọn của thành phần A cho một thẻ Local-Z. Đặt thành 0 để "
+"lấy độ dày đường chuyền từ tỷ lệ hỗn hợp và giới hạn chiều cao Local-Z."
+
+msgid "Dithering cadence height B"
+msgstr "Phối màu nhịp độ cao B"
+
+msgid "Dithering cadence height A"
+msgstr "Hòa sắc nhịp độ cao A"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio and the Local-Z height bounds."
+msgstr "Độ dày tùy chọn của thành phần B cho một lần đi Local-Z. Đặt thành 0 "
+"để xác định độ dày đường truyền từ tỷ lệ hỗn hợp và giới hạn chiều cao "
+"Local-Z."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Nếu bạn muốn dùng thử Wonderprint-Orca Beta, bạn có thể nhấp để"
 
