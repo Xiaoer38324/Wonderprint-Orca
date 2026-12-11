@@ -23003,6 +23003,15 @@ msgstr "A B komponens opcionális vastagsága egy Local-Z menethez. Állítsa "
 "0-ra, hogy a keverési arányból és a helyi-Z magassághatárokból származtassa "
 "az áteresztési vastagságot."
 
+msgid "Filament prime volume"
+msgstr "Izzószál főtérfogata"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Az az anyagmennyiség, amely ahhoz szükséges, hogy az extrudert a "
+"többfúvókás átmérőjű üzemmódban ennek az izzószálnak a feltöltőtornyon "
+"alapozza meg."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Ha kipróbálnád az Wonderprint-Orca Béta verzióját, kattints ide:"
 

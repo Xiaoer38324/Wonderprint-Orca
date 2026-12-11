@@ -20092,6 +20092,14 @@ msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 msgstr "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 "derive the pass thickness from the mixed ratio and the Local-Z height bounds."
 
+msgid "Filament prime volume"
+msgstr "Filament prime volume"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+
 #~ msgid "Wonderprint-Orca is based on OrcaSlicer, PrusaSlicer and BambuStudio"
 #~ msgstr ""
 #~ "Wonderprint-Orca is based on OrcaSlicer, PrusaSlicer and BambuStudio"

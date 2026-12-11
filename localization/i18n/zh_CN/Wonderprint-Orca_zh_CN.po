@@ -20995,6 +20995,13 @@ msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 "derive the pass thickness from the mixed ratio and the Local-Z height bounds."
 msgstr "单次 Local-Z 通道可选元件 B 厚度。设置为 0 以根据混合比和 Local-Z 高度界限推导出通路厚度。"
 
+msgid "Filament prime volume"
+msgstr "灯丝原体积"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "在多喷嘴直径模式下，为该长丝在灌注塔上灌注挤出机所需的材料量。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想尝试Wonderprint-Orca Beta，您可以点击"
 

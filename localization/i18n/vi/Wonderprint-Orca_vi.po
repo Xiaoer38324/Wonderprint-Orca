@@ -22404,6 +22404,14 @@ msgstr "Độ dày tùy chọn của thành phần B cho một lần đi Local-Z
 "để xác định độ dày đường truyền từ tỷ lệ hỗn hợp và giới hạn chiều cao "
 "Local-Z."
 
+msgid "Filament prime volume"
+msgstr "Khối lượng nguyên tố sợi"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Khối lượng vật liệu cần thiết để mồi máy đùn trên tháp chính cho dây "
+"tóc này ở chế độ đường kính nhiều vòi phun."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Nếu bạn muốn dùng thử Wonderprint-Orca Beta, bạn có thể nhấp để"
 

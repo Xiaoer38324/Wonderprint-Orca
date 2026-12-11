@@ -22057,6 +22057,14 @@ msgstr "Опціональна товщина компонента B для од
 "Встановіть у 0, щоб вивести товщину проходу з змішаного співвідношення та меж "
 "висоти Local-Z."
 
+msgid "Filament prime volume"
+msgstr "Основний об'єм нитки"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Об’єм матеріалу, необхідний для заповнення екструдера на башті "
+"заправки для цієї нитки в режимі з кількома діаметрами сопел."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Якщо ви хочете спробувати бета-версію Wonderprint-Orca, ви можете "

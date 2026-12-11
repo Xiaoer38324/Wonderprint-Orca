@@ -22859,6 +22859,14 @@ msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 msgstr "Pasirenkamas komponento B storis vienam Local-Z praėjimui. Nustatykite "
 "0, kad gautumėte praėjimo storį iš mišraus santykio ir vietos-Z aukščio ribų."
 
+msgid "Filament prime volume"
+msgstr "Pagrindinis siūlų tūris"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Medžiagos tūris, reikalingas ekstruderiui užtaisyti ant šio "
+"kaitinamojo siūlelio užpildymo bokšto kelių purkštukų skersmens režimu."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Jei norite pabandyti Wonderprint-Orca Beta, turėtumėte spustelėti"
 

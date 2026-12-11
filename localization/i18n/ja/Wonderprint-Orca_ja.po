@@ -18047,6 +18047,13 @@ msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 msgstr "1 回の Local-Z パスに対するコンポーネント B のオプションの厚さ。混合比とローカル Z "
 "の高さの境界からパスの厚さを導出するには、0 に設定します。"
 
+msgid "Filament prime volume"
+msgstr "フィラメントプライムボリューム"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "マルチノズル直径モードでこのフィラメントのプライムタワー上の押出機をプライミングするのに必要な材料の量。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orcaベータ版を試したい場合は、クリックして"
 

@@ -23313,6 +23313,15 @@ msgstr "Optionale Dicke der Komponente B für einen Local-Z-Durchgang. Auf 0 "
 "einstellen, um die Durchgangsdicke aus dem Mischverhältnis und den lokalen "
 "Z-Höhengrenzen abzuleiten."
 
+msgid "Filament prime volume"
+msgstr "Filament-Primärvolumen"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Das Materialvolumen, das erforderlich ist, um den Extruder am "
+"Vorbereitungsturm für dieses Filament im Modus mit mehreren Düsendurchmessern "
+"vorzubereiten."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Wenn Sie Wonderprint-Orca Beta ausprobieren möchten, können Sie hier "

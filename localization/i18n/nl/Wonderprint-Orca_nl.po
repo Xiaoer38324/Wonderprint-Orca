@@ -22861,6 +22861,14 @@ msgstr "Optionele dikte van component B voor één Local-Z-passage. Stel deze in
 "op 0 om de doorgangdikte af te leiden uit de gemengde verhouding en de "
 "Local-Z-hoogtegrenzen."
 
+msgid "Filament prime volume"
+msgstr "Filament prime-volume"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Het materiaalvolume dat nodig is om de extruder op de prime-toren te "
+"primen voor dit filament in de modus met meerdere spuitmondjes."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

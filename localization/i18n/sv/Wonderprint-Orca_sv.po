@@ -22642,6 +22642,14 @@ msgstr "Valfri tjocklek på komponent B för ett Local-Z-pass. Ställ in på 0 f
 "att härleda passtjockleken från det blandade förhållandet och "
 "Local-Z-höjdgränserna."
 
+msgid "Filament prime volume"
+msgstr "Filament prime volym"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Volymen material som krävs för att grunda extrudern på primertornet "
+"för denna filament i läge med flera munstycken."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

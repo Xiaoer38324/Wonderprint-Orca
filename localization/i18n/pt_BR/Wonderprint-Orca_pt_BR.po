@@ -23099,6 +23099,14 @@ msgstr "Espessura opcional do componente B para uma passagem Local-Z. Defina "
 "como 0 para derivar a espessura da passagem a partir da razão mista e dos "
 "limites de altura Local-Z."
 
+msgid "Filament prime volume"
+msgstr "Volume principal do filamento"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "O volume de material necessário para preparar a extrusora na torre "
+"principal para este filamento no modo de diâmetro de bocal múltiplo."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Se você gostaria de testar o Wonderprint-Orca Beta, clique para"
 

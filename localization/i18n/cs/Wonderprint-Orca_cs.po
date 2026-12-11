@@ -22516,6 +22516,14 @@ msgstr "Volitelná tloušťka komponenty B pro jeden průchod Local-Z. Nastavte 
 "0, abyste odvodili tloušťku průchodu ze smíšeného poměru a hranic výšky "
 "Local-Z."
 
+msgid "Filament prime volume"
+msgstr "Hlavní objem vlákna"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Objem materiálu potřebného k naplnění extrudéru na primární věži pro "
+"toto vlákno v režimu s více průměry trysek."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Pokud chcete vyzkoušet Wonderprint-Orca Beta, klikněte zde"
 

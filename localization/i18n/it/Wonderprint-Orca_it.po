@@ -23346,6 +23346,14 @@ msgstr "Spessore opzionale del componente B per una passata Local-Z. Impostare "
 "su 0 per derivare lo spessore del passaggio dal rapporto misto e dai limiti "
 "di altezza Local-Z."
 
+msgid "Filament prime volume"
+msgstr "Volume principale del filamento"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Il volume di materiale richiesto per adescare l'estrusore sulla torre "
+"di adescamento per questo filamento in modalità diametro ugello multiplo."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Se vuoi provare Wonderprint-Orca Beta, puoi cliccare su"
 

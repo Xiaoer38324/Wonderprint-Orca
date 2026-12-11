@@ -23726,6 +23726,14 @@ msgstr "Опциональная толщина компонента B для о
 "Установите в 0, чтобы определить толщину прохода из смешанного отношения и "
 "пределов высоты Local-Z."
 
+msgid "Filament prime volume"
+msgstr "Основной объем нити"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Объем материала, необходимый для заправки экструдера на заправочной "
+"башне для этой нити в режиме с несколькими диаметрами сопел."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Нажмите, если хотите попробовать бета-версию Wonderprint-Orca:"
 

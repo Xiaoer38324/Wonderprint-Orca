@@ -22111,6 +22111,14 @@ msgstr "Opcjonalna grubość komponentu B dla jednego przejścia Local-Z. Ustaw 
 "na 0, aby uzyskać grubość przejścia na podstawie proporcji mieszanych i "
 "granic wysokości Local-Z."
 
+msgid "Filament prime volume"
+msgstr "Objętość podstawowa włókna"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Objętość materiału wymagana do zasypania wytłaczarki na kolumnie "
+"zalewowej dla tego żarnika w trybie o średnicy wielu dysz."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Jeśli chciałbyś wypróbować Wonderprint-Orca Beta, możesz kliknąć tutaj."

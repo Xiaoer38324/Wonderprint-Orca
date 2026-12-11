@@ -22839,6 +22839,14 @@ msgstr "Bir Local-Z geçişi için isteğe bağlı bileşen B kalınlığı. Kar
 "ve Yerel-Z yükseklik sınırlarından geçiş kalınlığını türetmek için 0 olarak "
 "ayarlanır."
 
+msgid "Filament prime volume"
+msgstr "Filament prime hacmi"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "Çoklu meme çapı modunda bu filaman için hazırlama kulesindeki "
+"ekstruderin hazırlanması için gereken malzeme hacmi."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta’yı denemek isterseniz tıklayabilirsiniz"
 

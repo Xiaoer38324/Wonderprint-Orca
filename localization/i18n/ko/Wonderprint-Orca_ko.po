@@ -21478,6 +21478,13 @@ msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 msgstr "한 번의 Local-Z 패스에 대한 구성 요소 B의 선택적 두께입니다. 혼합 비율과 로컬-Z 높이 경계에서 패스 두께를 "
 "파생하려면 0으로 설정합니다."
 
+msgid "Filament prime volume"
+msgstr "필라멘트 프라임 볼륨"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "다중 노즐 직경 모드에서 이 필라멘트의 프라임 타워에 있는 압출기를 프라이밍하는 데 필요한 재료의 양입니다."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta를 사용해 보려면 다음을 클릭하세요"
 

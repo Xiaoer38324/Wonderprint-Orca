@@ -23205,6 +23205,14 @@ msgstr "Gruix opcional del component B per a una passada Local-Z. Establiu a 0 "
 "per derivar el gruix de la passada a partir de la proporció mixta i els "
 "límits d'alçada Local-Z."
 
+msgid "Filament prime volume"
+msgstr "Volum principal del filament"
+
+msgid "The volume of material required to prime the extruder on the prime "
+"tower for this filament in multi-nozzle-diameter mode."
+msgstr "El volum de material necessari per cebar l'extrusora a la torre "
+"principal d'aquest filament en mode de diàmetre de múltiples broquets."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si voleu provar Wonderprint-Orca Beta, podeu fer clic a"
 
