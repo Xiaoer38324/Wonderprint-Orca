@@ -3353,7 +3353,8 @@ WipeTower::ToolChangeResult WipeTower2::merge_tcr_bambu(WipeTower::ToolChangeRes
         const float deretract_l       = (already_retracted > WT_EPSILON) ? already_retracted : ret_l;
         const bool  flat_to_outer_wall = direct_to_outer_wall && !second_is_tc &&
             std::abs(first.print_z - second.print_z) <= WT_EPSILON &&
-            already_retracted <= WT_EPSILON;
+            already_retracted <= WT_EPSILON &&
+            (first.end_pos - second.start_pos).norm() <= 3.0f;
         if (flat_to_outer_wall) {
             out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(second.start_pos.x(), 3)
                        + " Y" + Slic3r::float_to_string_decimal_point(second.start_pos.y(), 3)
@@ -3505,7 +3506,8 @@ bool WipeTower2::tool_has_ramming(size_t tool) const
 
 bool WipeTower2::is_tpu_filament(int filament_id) const
 {
-    return filament_id >= 0 && size_t(filament_id) < m_filpar.size() && m_filpar[filament_id].material == "TPU";
+    return filament_id >= 0 && size_t(filament_id) < m_filpar.size() &&
+           boost::icontains(m_filpar[filament_id].material, "TPU");
 }
 
 bool WipeTower2::is_petg_filament(int filament_id) const
@@ -3514,24 +3516,127 @@ bool WipeTower2::is_petg_filament(int filament_id) const
            boost::icontains(m_filpar[filament_id].material, "PETG");
 }
 
-int WipeTower2::get_filament_category(int filament_id) const
+void WipeTower2::build_effective_filament_categories()
 {
-    if (filament_id < 0 || size_t(filament_id) >= m_filament_categories.size())
-        return 0;
-    return m_filament_categories[filament_id];
+    const size_t n = std::max(m_filpar.size(), m_filament_categories.size());
+    m_effective_filament_categories.assign(n, 0);
+
+    bool has_distinct_user_cats = false;
+    if (!m_filament_categories.empty()) {
+        const int first_cat = m_filament_categories.front();
+        for (size_t i = 1; i < m_filament_categories.size(); ++i) {
+            if (m_filament_categories[i] != first_cat) {
+                has_distinct_user_cats = true;
+                break;
+            }
+        }
+    }
+    if (has_distinct_user_cats) {
+        for (size_t i = 0; i < m_filament_categories.size(); ++i)
+            m_effective_filament_categories[i] = m_filament_categories[i];
+        return;
+    }
+
+    std::unordered_map<std::string, int> mat_to_cat;
+    int next_cat = 1;
+    for (size_t i = 0; i < m_filpar.size(); ++i) {
+        std::string mat = m_filpar[i].material;
+        boost::trim(mat);
+        boost::to_upper(mat);
+        if (mat.empty()) {
+            m_effective_filament_categories[i] = 0;
+            continue;
+        }
+        auto [it, inserted] = mat_to_cat.emplace(mat, next_cat);
+        if (inserted)
+            ++next_cat;
+        m_effective_filament_categories[i] = it->second;
+    }
 }
 
-int WipeTower2::get_block_key(int filament_id, int layer_id) const
+int WipeTower2::get_filament_category(int filament_id) const
 {
-    const int category = get_filament_category(filament_id);
-    const float diameter = tool_nozzle_diameter(size_t(std::max(0, filament_id)));
-    int lane = 0;
-    if (layer_id >= 0 && size_t(layer_id) < m_lane_assignment.size()) {
-        const auto iter = m_lane_assignment[layer_id].find(filament_id);
-        if (iter != m_lane_assignment[layer_id].end())
-            lane = iter->second;
+    const auto &cats = !m_effective_filament_categories.empty() ? m_effective_filament_categories : m_filament_categories;
+    if (filament_id < 0 || size_t(filament_id) >= cats.size())
+        return 0;
+    return cats[filament_id];
+}
+
+int WipeTower2::get_block_key(int filament_id, int /*layer_id*/) const
+{
+    const float d = tool_nozzle_diameter(size_t(std::max(0, filament_id)));
+    return encode_block_key(0, block_bucket_nozzle(d), 0);
+}
+
+float WipeTower2::bucket_max_nozzle_diameter(int block_key) const
+{
+    float max_d = 0.f;
+    if (!m_used_tools_in_plan.empty()) {
+        for (size_t t = 0; t < m_used_tools_in_plan.size(); ++t) {
+            if (m_used_tools_in_plan[t] && same_block_bucket(int(t), block_key))
+                max_d = std::max(max_d, tool_nozzle_diameter(t));
+        }
+    } else if (!m_plan.empty()) {
+        auto consider = [&](int fid) {
+            if (same_block_bucket(fid, block_key))
+                max_d = std::max(max_d, tool_nozzle_diameter(size_t(fid)));
+        };
+        consider(int(m_current_tool));
+        for (const auto &layer : m_plan) {
+            for (const auto &tc : layer.local_z_tool_changes) {
+                consider(int(tc.old_tool));
+                consider(int(tc.new_tool));
+            }
+            for (const auto &tc : layer.tool_changes) {
+                consider(int(tc.old_tool));
+                consider(int(tc.new_tool));
+            }
+        }
     }
-    return encode_block_key(category, diameter, lane);
+    if (max_d <= WT_EPSILON) {
+        for (int id = 0; id < int(m_filpar.size()); ++id) {
+            if (m_filpar[id].nozzle_diameter > WT_EPSILON && same_block_bucket(id, block_key))
+                max_d = std::max(max_d, m_filpar[id].nozzle_diameter);
+        }
+    }
+    return max_d > WT_EPSILON ? max_d : decode_block_nozzle(block_key);
+}
+
+float WipeTower2::bucket_min_nozzle_diameter(int block_key) const
+{
+    float min_d = 0.f;
+    auto consider_min = [&](int fid) {
+        if (!same_block_bucket(fid, block_key))
+            return;
+        const float d = tool_nozzle_diameter(size_t(fid));
+        if (d > WT_EPSILON)
+            min_d = (min_d <= WT_EPSILON) ? d : std::min(min_d, d);
+    };
+    if (!m_used_tools_in_plan.empty()) {
+        for (size_t t = 0; t < m_used_tools_in_plan.size(); ++t) {
+            if (m_used_tools_in_plan[t])
+                consider_min(int(t));
+        }
+    } else if (!m_plan.empty()) {
+        consider_min(int(m_current_tool));
+        for (const auto &layer : m_plan) {
+            for (const auto &tc : layer.local_z_tool_changes) {
+                consider_min(int(tc.old_tool));
+                consider_min(int(tc.new_tool));
+            }
+            for (const auto &tc : layer.tool_changes) {
+                consider_min(int(tc.old_tool));
+                consider_min(int(tc.new_tool));
+            }
+        }
+    }
+    if (min_d <= WT_EPSILON) {
+        for (int id = 0; id < int(m_filpar.size()); ++id) {
+            if (m_filpar[id].nozzle_diameter > WT_EPSILON && same_block_bucket(id, block_key))
+                min_d = (min_d <= WT_EPSILON) ? m_filpar[id].nozzle_diameter : std::min(min_d, m_filpar[id].nozzle_diameter);
+        }
+    }
+    return min_d > WT_EPSILON ? min_d : decode_block_nozzle(block_key);
 }
 
 WipeTower2::WipeTowerBlock *WipeTower2::get_block_by_category(int block_key, bool create)
@@ -4095,8 +4200,8 @@ void WipeTower2::plan_merged_slabs()
     const double bed_z = tower_bed_z();
 
     enum : unsigned char { CellFree = 0, CellPurge, CellReserved };
-    constexpr int max_lanes           = 4;
-    constexpr int max_encodable_lanes = 16;
+    constexpr int max_lanes           = 1;
+    constexpr int max_encodable_lanes = 1;
     constexpr int max_merge_layers    = 8;
     constexpr int unfillable          = std::numeric_limits<int>::max() / 2;
     const int     step_count          = int(printed.size());
@@ -4118,7 +4223,6 @@ void WipeTower2::plan_merged_slabs()
         float            base_depth = 0.f;
     };
     std::map<int, std::vector<GroupEvent>> group_events;
-    std::map<int, std::set<int>>           category_groups;
     for (int step = 0; step < step_count; ++step) {
         const int layer_id = printed[step];
         std::map<int, GroupEvent> on_layer;
@@ -4128,8 +4232,6 @@ void WipeTower2::plan_merged_slabs()
             GroupEvent &wipe   = on_layer[get_gap_key(new_tool)];
             wipe.filaments.push_back(new_tool);
             wipe.base_depth += std::max(0.f, tc.required_depth - tc.ramming_depth);
-            category_groups[get_filament_category(new_tool)].insert(get_gap_key(new_tool));
-            category_groups[get_filament_category(old_tool)].insert(get_gap_key(old_tool));
             if (tc.ramming_depth > EPSILON && tool_has_ramming(size_t(old_tool))) {
                 GroupEvent &ramming = on_layer[get_gap_key(old_tool)];
                 ramming.filaments.push_back(old_tool);
@@ -4157,27 +4259,61 @@ void WipeTower2::plan_merged_slabs()
     };
 
     auto plan_group = [&](int group_key, const std::vector<GroupEvent> &events, bool lanes_for_thinness) {
-        const int   filament         = events.front().filaments.front();
-        const float min_height       = min_layer_height_for_filament(filament);
-        const float max_height       = max_layer_height_for_filament(filament);
-        const float preferred_height = preferred_height_for_filament(filament);
-        const bool  own_nozzle_fill           = category_groups[decode_block_category(group_key)].size() <= 1;
-        const int   group_max_lanes           = max_lanes;
-        const int   group_max_encodable_lanes = max_encodable_lanes;
-        auto        is_thin                   = [&](float height) { return height + WT_EPSILON < preferred_height; };
-
         enum : char { NoFill = 0, SingleFill, MergedFill };
         std::vector<char> can_fill(step_count, NoFill);
+        std::vector<int>  bucket_filaments;
+        auto add_bucket_filament = [&](int fid) {
+            if (fid >= 0 && std::find(bucket_filaments.begin(), bucket_filaments.end(), fid) == bucket_filaments.end())
+                bucket_filaments.push_back(fid);
+        };
+        for (const GroupEvent &event : events)
+            for (int fid : event.filaments)
+                add_bucket_filament(fid);
+
         for (int step = 0; step < step_count; ++step) {
-            const WipeTowerInfo &layer = m_plan[printed[step]];
-            if (same_category_filler(layer, group_key) >= 0)
+            const WipeTowerInfo &layer  = m_plan[printed[step]];
+            const int            filler = same_category_filler(layer, group_key);
+            if (filler >= 0) {
                 can_fill[step] = MergedFill;
-            else if (layer.tool_changes.empty() && layer.local_z_tool_changes.empty()) {
+                add_bucket_filament(filler);
+            } else if (layer.tool_changes.empty() && layer.local_z_tool_changes.empty()) {
                 const int loaded = loaded_filament(printed[step]);
-                if (loaded >= 0 && get_filament_category(loaded) == decode_block_category(group_key))
+                if (loaded >= 0 &&
+                    is_fine_block_nozzle(tool_nozzle_diameter(size_t(loaded))) ==
+                        is_fine_block_nozzle(decode_block_nozzle(group_key))) {
                     can_fill[step] = SingleFill;
+                    add_bucket_filament(loaded);
+                }
             }
         }
+
+        float bucket_min_h        = std::numeric_limits<float>::max();
+        float bucket_max_h        = 0.f;
+        float bucket_pref_h       = 0.f;
+        float first_diam          = -1.f;
+        bool  bucket_multi_nozzle = false;
+        for (int fid : bucket_filaments) {
+            const float d = tool_nozzle_diameter(size_t(fid));
+            if (first_diam < 0.f)
+                first_diam = d;
+            else if (std::abs(d - first_diam) > WT_EPSILON)
+                bucket_multi_nozzle = true;
+            bucket_min_h  = std::min(bucket_min_h, min_layer_height_for_filament(fid));
+            bucket_max_h  = std::max(bucket_max_h, max_layer_height_for_filament(fid));
+            bucket_pref_h = std::max(bucket_pref_h, preferred_height_for_filament(fid));
+        }
+        if (bucket_filaments.empty()) {
+            const int filament = events.front().filaments.front();
+            bucket_min_h       = min_layer_height_for_filament(filament);
+            bucket_max_h       = max_layer_height_for_filament(filament);
+            bucket_pref_h      = preferred_height_for_filament(filament);
+        }
+        bucket_pref_h = std::clamp(bucket_pref_h, bucket_min_h, bucket_max_h);
+
+        const bool own_nozzle_fill           = !bucket_multi_nozzle;
+        const int  group_max_lanes           = max_lanes;
+        const int  group_max_encodable_lanes = max_encodable_lanes;
+        auto       is_thin                   = [&](float height) { return height + WT_EPSILON < bucket_pref_h; };
 
         auto fill_thin_layers = [&](int from, int to) {
             if (to <= from)
@@ -4200,9 +4336,9 @@ void WipeTower2::plan_merged_slabs()
                 const int lowest = (can_fill[t] == SingleFill) ? t - 1 : from;
                 for (int u = t - 1; u >= lowest; --u) {
                     const float height = top_z(t) - top_z(u);
-                    if (height > max_height + WT_EPSILON)
+                    if (height > bucket_max_h + WT_EPSILON)
                         break;
-                    if (height + WT_EPSILON < min_height || best[u - from] >= unfillable)
+                    if (height + WT_EPSILON < bucket_min_h || best[u - from] >= unfillable)
                         continue;
                     best[t - from] = std::min(best[t - from], best[u - from] + (is_thin(height) ? 1 : 0));
                 }
@@ -4236,9 +4372,17 @@ void WipeTower2::plan_merged_slabs()
         std::vector<std::vector<unsigned char>> lanes(1, std::vector<unsigned char>(step_count, CellFree));
         std::vector<float>                      lane_depth(1, 0.f);
         for (const GroupEvent &event : events) {
-            const float ev_min_h  = min_height;
-            const float ev_max_h  = max_height;
-            const float ev_pref_h = preferred_height;
+            float ev_min_h  = 0.f;
+            float ev_max_h  = std::numeric_limits<float>::max();
+            float ev_pref_h = 0.f;
+            for (int fid : event.filaments) {
+                ev_min_h  = std::max(ev_min_h, min_layer_height_for_filament(fid));
+                ev_max_h  = std::min(ev_max_h, max_layer_height_for_filament(fid));
+                ev_pref_h = std::max(ev_pref_h, preferred_height_for_filament(fid));
+            }
+            if (ev_min_h > ev_max_h)
+                ev_min_h = ev_max_h;
+            ev_pref_h = std::clamp(ev_pref_h, ev_min_h, ev_max_h);
             auto        ev_is_thin    = [&](float height) { return height + WT_EPSILON < ev_pref_h; };
             const int  step          = event.step;
             const int  max_available = std::min(step + 1, max_merge_layers);
@@ -4474,81 +4618,122 @@ void WipeTower2::generate_wipe_tower_blocks(bool add_solid_flag)
         }
     }
 
+    // Minimum block depth floor to eliminate suspended thin strips across shared/merged blocks.
+    for (auto &block : m_wipe_tower_blocks) {
+        if (block.depth <= WT_EPSILON)
+            continue;
+        const float min_block_depth = std::max(3.f * block_line_width(block.block_key), 2.0f);
+        float       max_d           = 0.f;
+        for (size_t layer_id = 0; layer_id < block.layer_depths.size(); ++layer_id) {
+            if (block.layer_depths[layer_id] > WT_EPSILON)
+                block.layer_depths[layer_id] = std::max(block.layer_depths[layer_id], min_block_depth);
+            max_d = std::max(max_d, block.layer_depths[layer_id]);
+        }
+        block.depth = max_d;
+    }
+    for (size_t layer_id = 0; layer_id < m_plan.size(); ++layer_id) {
+        float sum_depth = 0.f;
+        for (const auto &block : m_wipe_tower_blocks)
+            sum_depth += block.layer_depths[layer_id];
+        m_plan[layer_id].depth = sum_depth;
+    }
+
     if (add_solid_flag) {
         constexpr int solid_infill_layer_low = 4;
-        const bool merged_fill               = merged_fill_active();
-        std::vector<std::unordered_set<int>> layers_used_tools;
-        std::vector<std::unordered_set<int>> layers_used_categories;
+        const bool    merged_fill            = merged_fill_active();
 
-        int first_tool = int(m_current_tool);
+        std::unordered_map<int, std::vector<std::set<int>>> block_layer_cats;
+        for (const auto &block : m_wipe_tower_blocks)
+            block_layer_cats[block.block_key].resize(m_plan.size());
+
+        int cur_loaded = int(m_current_tool);
         for (const auto &layer : m_plan) {
-            if (!layer.local_z_tool_changes.empty()) { first_tool = int(layer.local_z_tool_changes.front().old_tool); break; }
-            if (!layer.tool_changes.empty()) { first_tool = int(layer.tool_changes.front().old_tool); break; }
+            if (!layer.local_z_tool_changes.empty()) { cur_loaded = int(layer.local_z_tool_changes.front().old_tool); break; }
+            if (!layer.tool_changes.empty()) { cur_loaded = int(layer.tool_changes.front().old_tool); break; }
         }
         for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
-            const auto &info = m_plan[layer_id];
-            std::unordered_set<int> used_tools;
-            if (info.tool_changes.empty() && info.local_z_tool_changes.empty()) {
-                used_tools.insert(get_block_key(first_tool, layer_id));
-            } else {
+            const auto &info   = m_plan[layer_id];
+            const bool  has_tc = !info.tool_changes.empty() || !info.local_z_tool_changes.empty();
+            if (has_tc) {
                 for_each_layer_tc(info.local_z_tool_changes, info.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
-                    used_tools.insert(get_block_key(int(tc.old_tool), layer_id));
-                    used_tools.insert(get_block_key(int(tc.new_tool), layer_id));
-                    first_tool = int(tc.new_tool);
+                    const int new_key = get_block_key(int(tc.new_tool), layer_id);
+                    block_layer_cats[new_key][layer_id].insert(get_filament_category(int(tc.new_tool)));
+                    if (tc.ramming_depth > WT_EPSILON && tool_has_ramming(tc.old_tool)) {
+                        const int old_key = get_block_key(int(tc.old_tool), layer_id);
+                        block_layer_cats[old_key][layer_id].insert(get_filament_category(int(tc.old_tool)));
+                    }
+                    cur_loaded = int(tc.new_tool);
                 });
             }
-            std::unordered_set<int> used_categories;
-            if (layer_id > 0 && merged_fill)
-                used_categories = layers_used_categories[layer_id - 1];
-            if (merged_fill && (!info.tool_changes.empty() || !info.local_z_tool_changes.empty())) {
-                std::unordered_set<int> kept;
-                for (int category : used_categories) {
-                    const bool column_continues = std::any_of(m_wipe_tower_blocks.begin(), m_wipe_tower_blocks.end(),
-                        [category, layer_id, this](const WipeTowerBlock &block) {
-                            return decode_block_category(block.block_key) == category &&
-                                   layer_id < int(block.layer_depths.size()) &&
-                                   block.layer_depths[layer_id] >= block_line_width(block.block_key) - WT_EPSILON;
-                        });
-                    if (column_continues)
-                        kept.insert(category);
+            for (const auto &block : m_wipe_tower_blocks) {
+                if (layer_id >= int(block.layer_depths.size()) || block.layer_depths[layer_id] <= WT_EPSILON)
+                    continue;
+                auto &cats = block_layer_cats[block.block_key][layer_id];
+                if (!cats.empty())
+                    continue;
+                if (!has_tc) {
+                    if (merged_fill && layer_id > 0 && !same_block_bucket(cur_loaded, block.block_key) &&
+                        !block_layer_cats[block.block_key][layer_id - 1].empty()) {
+                        cats = block_layer_cats[block.block_key][layer_id - 1];
+                    } else {
+                        cats.insert(get_filament_category(cur_loaded));
+                    }
+                } else if (layer_id > 0 && !block_layer_cats[block.block_key][layer_id - 1].empty()) {
+                    cats = block_layer_cats[block.block_key][layer_id - 1];
+                } else {
+                    cats.insert(get_filament_category(cur_loaded));
                 }
-                used_categories.swap(kept);
             }
-            for (int key : used_tools)
-                used_categories.insert(decode_block_category(key));
-            layers_used_tools.push_back(std::move(used_tools));
-            layers_used_categories.push_back(std::move(used_categories));
         }
 
+        auto sets_disjoint = [](const std::set<int> &a, const std::set<int> &b) {
+            for (int x : a)
+                if (b.count(x))
+                    return false;
+            return true;
+        };
+
         for (WipeTowerBlock &block : m_wipe_tower_blocks) {
-            const int block_category = decode_block_category(block.block_key);
-            auto      solid_has_band = [&](int layer_id) {
-                return layers_used_categories[layer_id].count(block_category) > 0;
-            };
-            for (int layer_id = 0; layer_id < int(all_layer_category_to_depth.size()); ++layer_id) {
-                auto &category_to_depth = all_layer_category_to_depth[layer_id];
-                auto  it_d              = category_to_depth.find(block.block_key);
-                const float cur_d       = (it_d != category_to_depth.end()) ? it_d->second : 0.f;
-                if (cur_d < block.layer_depths[layer_id] - block_line_width(block.block_key) + WT_EPSILON) {
-                    const bool cur_has_category = solid_has_band(layer_id);
-                    for (int layer_count = solid_infill_layer_low; layer_count > 0; --layer_count) {
-                        if (layer_id + layer_count >= int(all_layer_category_to_depth.size()))
-                            continue;
-                        const bool up_has_category = solid_has_band(layer_id + layer_count);
-                        if (cur_has_category != up_has_category) {
-                            block.layers_type[layer_id] = WipeTowerLayerType::Solid;
-                            break;
+            const auto &layer_cats = block_layer_cats[block.block_key];
+            std::set<int> block_all_cats;
+            for (const auto &s : layer_cats)
+                block_all_cats.insert(s.begin(), s.end());
+            const bool shared_multi_mat_block = block_all_cats.size() >= 2;
+            int        disjoint_transitions   = 0;
+            for (int lid = 1; lid < int(all_layer_category_to_depth.size()); ++lid) {
+                if (!layer_cats[lid].empty() && !layer_cats[lid - 1].empty() &&
+                    sets_disjoint(layer_cats[lid], layer_cats[lid - 1]))
+                    ++disjoint_transitions;
+            }
+            const bool allow_block_contact_paint = m_enable_tower_interface_features &&
+                ((!shared_multi_mat_block && m_semm) || disjoint_transitions <= 2);
+
+            if (allow_block_contact_paint) {
+                for (int layer_id = 0; layer_id < int(all_layer_category_to_depth.size()); ++layer_id) {
+                    auto       &category_to_depth = all_layer_category_to_depth[layer_id];
+                    auto        it_d              = category_to_depth.find(block.block_key);
+                    const float cur_d             = (it_d != category_to_depth.end()) ? it_d->second : 0.f;
+                    const auto &cur_cats          = layer_cats[layer_id];
+                    if (cur_d < block.layer_depths[layer_id] - block_line_width(block.block_key) + WT_EPSILON && !cur_cats.empty()) {
+                        for (int layer_count = solid_infill_layer_low; layer_count > 0; --layer_count) {
+                            const int up_lid = layer_id + layer_count;
+                            if (up_lid >= int(all_layer_category_to_depth.size()))
+                                continue;
+                            const auto &up_cats = layer_cats[up_lid];
+                            if (!up_cats.empty() && sets_disjoint(up_cats, cur_cats)) {
+                                block.layers_type[layer_id] = WipeTowerLayerType::Solid;
+                                break;
+                            }
                         }
                     }
-                }
-                if (layer_id > 0) {
-                    const bool cur_has_block_cat = layers_used_categories[layer_id].count(block_category) > 0;
-                    const bool pre_has_block_cat = layers_used_categories[layer_id - 1].count(block_category) > 0;
-                    if (cur_has_block_cat != pre_has_block_cat)
-                        block.layers_type[layer_id] = WipeTowerLayerType::Contact;
-                    if (block.layers_type[layer_id - 1] == WipeTowerLayerType::Contact &&
-                        block.layers_type[layer_id] != WipeTowerLayerType::Contact)
-                        block.layers_type[layer_id] = WipeTowerLayerType::Contact_UP;
+                    if (layer_id > 0) {
+                        const auto &prev_cats  = layer_cats[layer_id - 1];
+                        const bool  is_contact = !cur_cats.empty() && !prev_cats.empty() && sets_disjoint(cur_cats, prev_cats);
+                        if (is_contact)
+                            block.layers_type[layer_id] = WipeTowerLayerType::Contact;
+                        else if (block.layers_type[layer_id - 1] == WipeTowerLayerType::Contact)
+                            block.layers_type[layer_id] = WipeTowerLayerType::Contact_UP;
+                    }
                 }
             }
 
@@ -4652,21 +4837,22 @@ void WipeTower2::plan_merged_block_fill()
     };
 
     for (WipeTowerBlock &block : m_wipe_tower_blocks) {
-        const float block_nozzle_diameter = decode_block_nozzle(block.block_key);
+        const bool  block_is_fine         = is_fine_block_nozzle(decode_block_nozzle(block.block_key));
+        const float block_nozzle_diameter = block_is_fine ? 0.2f : bucket_max_nozzle_diameter(block.block_key);
+        const float block_min_nozzle      = block_is_fine ? 0.2f : bucket_min_nozzle_diameter(block.block_key);
         const float reference_nozzle      = m_tower_grid_reference_nozzle > 0.f ?
                                             m_tower_grid_reference_nozzle : m_tower_grid_nozzle_diameter;
-        const float preferred_block_height = block_nozzle_diameter > WT_EPSILON
-            ? float(adaptive_layer_band_size(block_nozzle_diameter, reference_nozzle, m_tower_grid_layer_height)) *
-              m_tower_grid_layer_height
-            : 0.f;
-        const int   block_category        = decode_block_category(block.block_key);
+        const float preferred_block_height = (!block_is_fine && block_nozzle_diameter > block_min_nozzle + WT_EPSILON)
+            ? 0.f
+            : (block_nozzle_diameter > WT_EPSILON
+                   ? float(adaptive_layer_band_size(block_nozzle_diameter, reference_nozzle, m_tower_grid_layer_height)) *
+                     m_tower_grid_layer_height
+                   : 0.f);
 
         float block_height_ceiling = 0.f;
         if (block_nozzle_diameter > WT_EPSILON) {
             for (int id = 0; id < int(m_filpar.size()); ++id) {
-                if (get_filament_category(id) != block_category)
-                    continue;
-                if (std::abs(m_filpar[id].nozzle_diameter - block_nozzle_diameter) > 0.026f)
+                if (is_fine_block_nozzle(tool_nozzle_diameter(size_t(id))) != block_is_fine)
                     continue;
                 block_height_ceiling = std::max(block_height_ceiling, max_layer_height_for_filament(id));
             }
@@ -4676,31 +4862,69 @@ void WipeTower2::plan_merged_block_fill()
 
         bool category_is_tpu = false;
         for (int id = 0; id < int(m_filpar.size()); ++id)
-            if (get_filament_category(id) == block_category && is_tpu_filament(id)) {
+            if (same_block_bucket(id, block.block_key) && is_tpu_filament(id)) {
                 category_is_tpu = true;
                 break;
             }
 
         bool band_has_tpu_ramming = false;
+        int  tpu_category         = -1;
         if (category_is_tpu) {
             for (int layer_id = 0; layer_id < int(m_plan.size()) && !band_has_tpu_ramming; ++layer_id) {
                 for_each_layer_tc(m_plan[layer_id].local_z_tool_changes, m_plan[layer_id].tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
                     const int old_tool = int(tc.old_tool);
                     if (tc.ramming_depth > EPSILON && tool_has_ramming(size_t(old_tool)) &&
-                        is_tpu_filament(old_tool) && get_block_key(old_tool, layer_id) == block.block_key)
+                        is_tpu_filament(old_tool) && get_block_key(old_tool, layer_id) == block.block_key) {
                         band_has_tpu_ramming = true;
+                        tpu_category         = get_filament_category(old_tool);
+                    }
                 });
             }
         }
         const bool prefer_max_fill = category_is_tpu && ((block.block_key & 0xF) > 0 || band_has_tpu_ramming);
         const bool prefer_own_fill = band_has_tpu_ramming;
 
+        const int skeleton_fil = get_skeleton_filament_for_block(block, wall_filament);
+        const int skeleton_cat = (skeleton_fil >= 0) ? get_filament_category(skeleton_fil) : -1;
         std::vector<std::vector<int>> block_visitors(n);
+        std::vector<std::vector<int>> full_bucket_visitors(n);
         for (int step = 0; step < n; ++step) {
-            const int layer_id = printed[step];
-            const int filler   = block_fill_filament_base(m_plan[layer_id], layer_id, block, wall_filament);
-            if (filler >= 0)
-                block_visitors[step].assign(1, filler);
+            const int            layer_id = printed[step];
+            const WipeTowerInfo &layer    = m_plan[layer_id];
+            std::vector<int>     arrivals;
+            auto add_arrival = [&](int fid) {
+                if (same_block_bucket(fid, block.block_key) &&
+                    std::find(arrivals.begin(), arrivals.end(), fid) == arrivals.end())
+                    arrivals.push_back(fid);
+            };
+            if (layer.tool_changes.empty() && layer.local_z_tool_changes.empty()) {
+                add_arrival(loaded_filament(layer_id));
+            } else {
+                add_arrival(int(layer.first_old_tool()));
+                for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
+                    add_arrival(int(tc.old_tool));
+                    add_arrival(int(tc.new_tool));
+                });
+            }
+            full_bucket_visitors[step] = arrivals;
+
+            std::vector<int> own_material;
+            if (skeleton_fil >= 0 && std::find(arrivals.begin(), arrivals.end(), skeleton_fil) != arrivals.end())
+                own_material.push_back(skeleton_fil);
+            for (int fid : arrivals) {
+                if (fid != skeleton_fil && skeleton_cat >= 0 && get_filament_category(fid) == skeleton_cat && !is_tpu_filament(fid))
+                    own_material.push_back(fid);
+            }
+            if (!own_material.empty()) {
+                block_visitors[step] = std::move(own_material);
+            } else {
+                std::vector<int> rigid_arrivals;
+                for (int fid : arrivals) {
+                    if (!is_tpu_filament(fid))
+                        rigid_arrivals.push_back(fid);
+                }
+                block_visitors[step] = !rigid_arrivals.empty() ? std::move(rigid_arrivals) : arrivals;
+            }
         }
 
         std::vector<char> fixed(n, 0);
@@ -4732,7 +4956,7 @@ void WipeTower2::plan_merged_block_fill()
                 auto             add = [&](int filament) {
                     if (filament < 0)
                         return;
-                    if (other_category_only && get_filament_category(filament) == decode_block_category(block.block_key))
+                    if (other_category_only && same_block_bucket(filament, block.block_key))
                         return;
                     if (std::find(visitors.begin(), visitors.end(), filament) == visitors.end())
                         visitors.push_back(filament);
@@ -4799,9 +5023,13 @@ void WipeTower2::plan_merged_block_fill()
                 const float capped_preferred = block_height_ceiling > WT_EPSILON ?
                                                std::min(preferred, block_height_ceiling) : preferred;
                 if (plan_band_merge_ladder(printed, begin, end, band_top_z, visitors, reservable, can_merge_top, groups,
-                                           capped_preferred, prefer_max_fill, block_height_ceiling))
+                                           capped_preferred, prefer_max_fill, block_height_ceiling)) {
                     apply_fill_groups(groups, foreign_support);
-                else if (block_height_ceiling > WT_EPSILON) {
+                } else if (!foreign_support &&
+                           plan_band_merge_ladder(printed, begin, end, band_top_z, full_bucket_visitors, reservable, can_merge_top,
+                                                  groups, 0.f, prefer_max_fill, block_height_ceiling)) {
+                    apply_fill_groups(groups, foreign_support);
+                } else if (block_height_ceiling > WT_EPSILON) {
                     // When only coarser nozzles visit a fine-nozzle band (e.g. 0.6/0.8 mm filling a 0.2 mm band),
                     // the band's own nozzle ceiling can sit below every visiting nozzle's minimum layer height.
                     // Retry without the band ceiling using all eligible visiting filaments so each slab stays
@@ -4809,7 +5037,7 @@ void WipeTower2::plan_merged_block_fill()
                     std::vector<std::vector<int>> relaxed_visitors = visitors;
                     for (int step = begin; step <= end; ++step) {
                         for (int fid : filaments_on_step(step, foreign_support)) {
-                            if (!foreign_support && get_filament_category(fid) != block_category)
+                            if (!foreign_support && !same_block_bucket(fid, block.block_key))
                                 continue;
                             if (std::find(relaxed_visitors[step].begin(), relaxed_visitors[step].end(), fid) ==
                                 relaxed_visitors[step].end())
@@ -4831,23 +5059,15 @@ void WipeTower2::plan_merged_block_fill()
                         out.push_back(filament);
                 return out;
             };
-            auto mark_fill_interface = [&](const std::vector<MergeLadderGroup> &groups, int category, int prev_category, bool meets_band) {
-                if (groups.empty())
-                    return;
-                const int first_layer = printed[groups.front().top_step];
-                const int last_layer  = printed[groups.back().top_step];
-                if (prev_category >= 0 && prev_category != category)
-                    block.layers_type[first_layer] = WipeTowerLayerType::Contact;
-                if (meets_band && category != block_category)
-                    block.layers_type[last_layer] = WipeTowerLayerType::Contact;
-            };
-
             if (prefer_max_fill) {
                 int prev_category = -1;
                 if (run_begin > 0) {
                     for (int step = run_begin - 1; step >= 0 && fixed[step]; --step) {
-                        if (m_block_slab_height[printed[step]].count(block.block_key)) {
-                            prev_category = block_category;
+                        const int lid = printed[step];
+                        if (m_block_slab_height[lid].count(block.block_key)) {
+                            const int prev_f = block_fill_filament_base(m_plan[lid], lid, block, wall_filament);
+                            if (prev_f >= 0)
+                                prev_category = get_filament_category(prev_f);
                             break;
                         }
                     }
@@ -4855,6 +5075,27 @@ void WipeTower2::plan_merged_block_fill()
                 const bool meets_band = next_run < n && fixed[next_run] &&
                                         (block.layer_reserved[printed[next_run]] ||
                                          m_block_slab_height[printed[next_run]].count(block.block_key));
+                int next_category = -1;
+                if (meets_band) {
+                    int band_step = next_run;
+                    while (band_step + 1 < n && block.layer_reserved[printed[band_step]] &&
+                           !m_block_slab_height[printed[band_step]].count(block.block_key))
+                        ++band_step;
+                    const int lid    = printed[band_step];
+                    const int next_f = block_fill_filament_base(m_plan[lid], lid, block, wall_filament);
+                    if (next_f >= 0)
+                        next_category = get_filament_category(next_f);
+                }
+                auto mark_fill_interface_real = [&](const std::vector<MergeLadderGroup> &groups, int category, int prev_cat, bool meets) {
+                    if (groups.empty())
+                        return;
+                    const int first_layer = printed[groups.front().top_step];
+                    const int last_layer  = printed[groups.back().top_step];
+                    if (prev_cat >= 0 && prev_cat != category)
+                        block.layers_type[first_layer] = WipeTowerLayerType::Contact;
+                    if (meets && next_category >= 0 && category != next_category)
+                        block.layers_type[last_layer] = WipeTowerLayerType::Contact;
+                };
                 for (int cursor = run_begin; cursor <= run_end;) {
                     std::vector<int> categories;
                     for (int step = cursor; step <= run_end; ++step)
@@ -4905,7 +5146,7 @@ void WipeTower2::plan_merged_block_fill()
                             surface = double(m_plan[printed[farthest]].z);
                             next    = farthest + 1;
                         }
-                        if (category == block_category && end >= cursor)
+                        if (tpu_category >= 0 && category == tpu_category && end >= cursor)
                             own_end = end;
                         if (end > best_end || (end == best_end && cat_max_h > best_max_h + WT_EPSILON)) {
                             best_end   = end;
@@ -4913,8 +5154,8 @@ void WipeTower2::plan_merged_block_fill()
                             best_max_h = cat_max_h;
                         }
                     }
-                    if (prefer_own_fill && own_end >= cursor) {
-                        best_cat = block_category;
+                    if (prefer_own_fill && tpu_category >= 0 && own_end >= cursor) {
+                        best_cat = tpu_category;
                         best_end = own_end;
                     }
                     if (best_cat < 0 || best_end < cursor) {
@@ -4932,7 +5173,7 @@ void WipeTower2::plan_merged_block_fill()
                     if (plan_band_merge_ladder(printed, cursor, best_end, band_top_z, visitors, reservable, can_merge_top, groups,
                                                0.f, true, block_height_ceiling)) {
                         apply_fill_groups(groups, true, true);
-                        mark_fill_interface(groups, best_cat, prev_category, best_end == run_end && meets_band);
+                        mark_fill_interface_real(groups, best_cat, prev_category, best_end == run_end && meets_band);
                     } else {
                         band_top_z = double(m_plan[printed[best_end]].z);
                     }
@@ -4960,49 +5201,55 @@ void WipeTower2::plan_merged_block_fill()
         }
     }
 
-    for (WipeTowerBlock &block : m_wipe_tower_blocks) {
-        struct PrintedSlab {
-            int   layer_id;
-            int   filament;
-            float top_z;
-            float bottom_z;
-        };
-        std::vector<PrintedSlab> slabs;
-        for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
-            if (layer_is_skipped(layer_id))
-                continue;
-            if (layer_id < int(block.layer_reserved.size()) && block.layer_reserved[layer_id])
-                continue;
-            if (band_fill_depth(block, layer_id) < block_line_width(block.block_key) - WT_EPSILON)
-                continue;
-            int filament = -1;
-            if (layer_id < int(block.layer_fill_filament.size()) && block.layer_fill_filament[layer_id] >= 0)
-                filament = block.layer_fill_filament[layer_id];
-            else
-                filament = block_fill_filament_base(m_plan[layer_id], layer_id, block, wall_filament);
-            if (filament < 0)
-                continue;
-            const float height = (layer_id < int(block.layer_heights.size()) && block.layer_heights[layer_id] > WT_EPSILON) ?
-                                 block.layer_heights[layer_id] : m_plan[layer_id].height;
-            if (height <= WT_EPSILON)
-                continue;
-            const float top_z = m_plan[layer_id].z;
-            slabs.push_back({layer_id, filament, top_z, top_z - height});
-        }
-        for (const PrintedSlab &upper : slabs) {
-            const PrintedSlab *support = nullptr;
-            for (const PrintedSlab &lower : slabs) {
-                if (lower.layer_id >= upper.layer_id || lower.top_z > upper.bottom_z + WT_EPSILON)
+    if (m_semm) {
+        for (WipeTowerBlock &block : m_wipe_tower_blocks) {
+            struct PrintedSlab {
+                int   layer_id;
+                int   filament;
+                float top_z;
+                float bottom_z;
+            };
+            std::vector<PrintedSlab> slabs;
+            std::set<int>            slab_cats;
+            for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
+                if (layer_is_skipped(layer_id))
                     continue;
-                if (support == nullptr || lower.top_z > support->top_z)
-                    support = &lower;
+                if (layer_id < int(block.layer_reserved.size()) && block.layer_reserved[layer_id])
+                    continue;
+                if (band_fill_depth(block, layer_id) < block_line_width(block.block_key) - WT_EPSILON)
+                    continue;
+                int filament = -1;
+                if (layer_id < int(block.layer_fill_filament.size()) && block.layer_fill_filament[layer_id] >= 0)
+                    filament = block.layer_fill_filament[layer_id];
+                else
+                    filament = block_fill_filament_base(m_plan[layer_id], layer_id, block, wall_filament);
+                if (filament < 0)
+                    continue;
+                const float height = (layer_id < int(block.layer_heights.size()) && block.layer_heights[layer_id] > WT_EPSILON) ?
+                                     block.layer_heights[layer_id] : m_plan[layer_id].height;
+                if (height <= WT_EPSILON)
+                    continue;
+                const float top_z = m_plan[layer_id].z;
+                slabs.push_back({layer_id, filament, top_z, top_z - height});
+                slab_cats.insert(get_filament_category(filament));
             }
-            if (support == nullptr || support->top_z + WT_EPSILON < upper.bottom_z)
+            if (slab_cats.size() >= 2 && !m_enable_tower_interface_features)
                 continue;
-            if (get_filament_category(support->filament) == get_filament_category(upper.filament))
-                continue;
-            block.layers_type[support->layer_id] = WipeTowerLayerType::Contact;
-            block.layers_type[upper.layer_id]    = WipeTowerLayerType::Contact;
+            for (const PrintedSlab &upper : slabs) {
+                const PrintedSlab *support = nullptr;
+                for (const PrintedSlab &lower : slabs) {
+                    if (lower.layer_id >= upper.layer_id || lower.top_z > upper.bottom_z + WT_EPSILON)
+                        continue;
+                    if (support == nullptr || lower.top_z > support->top_z)
+                        support = &lower;
+                }
+                if (support == nullptr || support->top_z + WT_EPSILON < upper.bottom_z)
+                    continue;
+                if (get_filament_category(support->filament) == get_filament_category(upper.filament))
+                    continue;
+                block.layers_type[support->layer_id] = WipeTowerLayerType::Contact;
+                block.layers_type[upper.layer_id]    = WipeTowerLayerType::Contact;
+            }
         }
     }
 }
@@ -5189,6 +5436,15 @@ int WipeTower2::get_wall_filament_for_all_layer() const
             category_counts[get_filament_category(entry.first)] += entry.second;
     }
 
+    if (std::any_of(filament_counts.begin(), filament_counts.end(),
+                    [this](const std::pair<const int, int> &entry) { return !is_tpu_filament(entry.first); })) {
+        for (auto iter = filament_counts.begin(); iter != filament_counts.end();)
+            iter = !is_tpu_filament(iter->first) ? std::next(iter) : filament_counts.erase(iter);
+        category_counts.clear();
+        for (const auto &entry : filament_counts)
+            category_counts[get_filament_category(entry.first)] += entry.second;
+    }
+
     int selected_category = -1;
     int selected_count    = 0;
     for (const auto &entry : category_counts) {
@@ -5261,58 +5517,147 @@ int WipeTower2::get_wall_filament_for_layer(const WipeTowerInfo &layer, int laye
     return chosen >= 0 ? chosen : fallback_id;
 }
 
+int WipeTower2::get_skeleton_filament_for_block(const WipeTowerBlock &block, int wall_filament) const
+{
+    if (wall_filament >= 0 && same_block_bucket(wall_filament, block.block_key) && !is_tpu_filament(wall_filament))
+        return wall_filament;
+
+    std::map<int, int> counts;
+    int                current_tool = int(m_current_tool);
+    for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
+        const auto             &layer = m_plan[layer_id];
+        std::unordered_set<int> layer_tools;
+        if (layer.tool_changes.empty() && layer.local_z_tool_changes.empty()) {
+            if (same_block_bucket(current_tool, block.block_key))
+                layer_tools.insert(current_tool);
+        } else {
+            for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
+                if (same_block_bucket(int(tc.old_tool), block.block_key))
+                    layer_tools.insert(int(tc.old_tool));
+                if (same_block_bucket(int(tc.new_tool), block.block_key))
+                    layer_tools.insert(int(tc.new_tool));
+                current_tool = int(tc.new_tool);
+            });
+        }
+        for (int fid : layer_tools)
+            counts[fid]++;
+    }
+
+    const bool has_rigid = std::any_of(counts.begin(), counts.end(),
+                                       [this](const auto &kv) { return !is_tpu_filament(kv.first); });
+    int        best_fid  = -1;
+    int        best_cnt  = -1;
+    for (const auto &kv : counts) {
+        if (has_rigid && is_tpu_filament(kv.first))
+            continue;
+        if (kv.second > best_cnt) {
+            best_cnt = kv.second;
+            best_fid = kv.first;
+        }
+    }
+    if (best_fid >= 0)
+        return best_fid;
+    return (wall_filament >= 0 && same_block_bucket(wall_filament, block.block_key)) ? wall_filament : -1;
+}
+
 int WipeTower2::same_category_filler(const WipeTowerInfo &layer, int block_key) const
 {
-    const int group_key      = block_key & ~0xF;
-    const int block_category = decode_block_category(block_key);
-    int       group_filler   = -1;
-    int       cat_filler     = -1;
+    const int group_key    = block_key & ~0xF;
+    int       group_filler = -1;
     auto consider = [&](int filament) {
-        if (filament < 0)
-            return;
-        if (get_gap_key(filament) == group_key)
+        if (filament >= 0 && get_gap_key(filament) == group_key)
             group_filler = filament;
-        else if (cat_filler < 0 && get_filament_category(filament) == block_category)
-            cat_filler = filament;
     };
     for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
         consider(int(tc.old_tool));
         consider(int(tc.new_tool));
     });
-    return group_filler != -1 ? group_filler : cat_filler;
+    return group_filler;
 }
 
-int WipeTower2::block_fill_filament_base(const WipeTowerInfo &layer, int layer_id, const WipeTowerBlock &block, int wall_filament) const
+int WipeTower2::block_fill_filament_base(const WipeTowerInfo &layer, int layer_id, const WipeTowerBlock &block, int wall_filament,
+                                         int prev_fill_cat) const
 {
+    std::vector<int> candidates;
+    auto             add_candidate = [&](int fid) {
+        if (fid >= 0 && same_block_bucket(fid, block.block_key) &&
+            std::find(candidates.begin(), candidates.end(), fid) == candidates.end())
+            candidates.push_back(fid);
+    };
+
     int last_fc = -1;
     int last_nc = -1;
-    for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
-        if (get_block_key(int(tc.new_tool), layer_id) == block.block_key)
-            last_fc = int(tc.new_tool);
-        if (tc.ramming_depth > EPSILON && tool_has_ramming(tc.old_tool) &&
-            get_block_key(int(tc.old_tool), layer_id) == block.block_key)
-            last_nc = int(tc.old_tool);
-    });
-
-    int fill_filament = (last_fc != -1) ? last_fc : last_nc;
-    if (fill_filament == -1 && (!layer.tool_changes.empty() || !layer.local_z_tool_changes.empty()) &&
-        get_block_key(int(layer.first_old_tool()), layer_id) == block.block_key)
-        fill_filament = int(layer.first_old_tool());
-    if (fill_filament == -1 && merged_fill_active()) {
-        fill_filament = same_category_filler(layer, block.block_key);
-        if (fill_filament == -1 && layer.tool_changes.empty() && layer.local_z_tool_changes.empty()) {
-            const int loaded = loaded_filament(layer_id);
-            if (loaded >= 0 && get_filament_category(loaded) == decode_block_category(block.block_key))
-                fill_filament = loaded;
-        }
-        return fill_filament;
+    if (layer.tool_changes.empty() && layer.local_z_tool_changes.empty()) {
+        add_candidate(loaded_filament(layer_id));
+    } else {
+        add_candidate(int(layer.first_old_tool()));
+        for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
+            if (same_block_bucket(int(tc.new_tool), block.block_key)) {
+                add_candidate(int(tc.new_tool));
+                last_fc = int(tc.new_tool);
+            }
+            if (same_block_bucket(int(tc.old_tool), block.block_key)) {
+                add_candidate(int(tc.old_tool));
+                if (tc.ramming_depth > EPSILON && tool_has_ramming(tc.old_tool))
+                    last_nc = int(tc.old_tool);
+            }
+        });
     }
-    if (fill_filament == -1)
-        fill_filament = wall_filament;
-    return fill_filament;
+
+    if (candidates.empty())
+        return merged_fill_active() ? -1 : wall_filament;
+
+    std::sort(candidates.begin(), candidates.end());
+    const float block_height = (layer_id >= 0 && layer_id < int(block.layer_heights.size()) && block.layer_heights[layer_id] > WT_EPSILON)
+        ? block.layer_heights[layer_id]
+        : layer_slab_height(layer_id, layer.height);
+    const int   skeleton_fil = get_skeleton_filament_for_block(block, wall_filament);
+    const int   skeleton_cat = (skeleton_fil >= 0) ? get_filament_category(skeleton_fil) : -1;
+
+    auto pick_candidate = [&](auto &&pred, bool require_height) -> int {
+        for (int fid : candidates) {
+            if ((!require_height || filament_can_print_height(fid, block_height)) && pred(fid))
+                return fid;
+        }
+        return -1;
+    };
+
+    for (bool req_h : { true, false }) {
+        if (skeleton_fil >= 0) {
+            const int c = pick_candidate([&](int fid) { return fid == skeleton_fil; }, req_h);
+            if (c >= 0)
+                return c;
+        }
+        if (skeleton_cat >= 0) {
+            const int c = pick_candidate([&](int fid) {
+                return get_filament_category(fid) == skeleton_cat && !is_tpu_filament(fid);
+            }, req_h);
+            if (c >= 0)
+                return c;
+        }
+        if (prev_fill_cat >= 0) {
+            const int c = pick_candidate([&](int fid) {
+                return get_filament_category(fid) == prev_fill_cat && !is_tpu_filament(fid);
+            }, req_h);
+            if (c >= 0)
+                return c;
+        }
+        {
+            const int c = pick_candidate([&](int fid) { return !is_tpu_filament(fid); }, req_h);
+            if (c >= 0)
+                return c;
+        }
+    }
+
+    if (last_fc != -1)
+        return last_fc;
+    if (last_nc != -1)
+        return last_nc;
+    return candidates.front();
 }
 
-int WipeTower2::get_block_fill_filament(const WipeTowerInfo &layer, int layer_id, const WipeTowerBlock &block, int wall_filament) const
+int WipeTower2::get_block_fill_filament(const WipeTowerInfo &layer, int layer_id, const WipeTowerBlock &block, int wall_filament,
+                                        int prev_fill_cat) const
 {
     if (layer_id >= 0 && layer_id < int(block.layer_fill_filament.size()) && block.layer_fill_filament[layer_id] >= 0) {
         const int   planned = block.layer_fill_filament[layer_id];
@@ -5334,27 +5679,40 @@ int WipeTower2::get_block_fill_filament(const WipeTowerInfo &layer, int layer_id
         return chosen >= 0 ? chosen : planned;
     }
 
-    const int fill_filament = block_fill_filament_base(layer, layer_id, block, wall_filament);
+    const int fill_filament = block_fill_filament_base(layer, layer_id, block, wall_filament, prev_fill_cat);
     if (fill_filament < 0)
         return -1;
 
     const float height = block.layer_heights[layer_id];
     if (!filament_can_print_height(fill_filament, height)) {
-        const bool same_category_only = merged_fill_active();
-        auto       can_take_over      = [&](int filament) {
-            return filament_can_print_height(filament, height) &&
-                   (!same_category_only || get_filament_category(filament) == decode_block_category(block.block_key));
+        const bool same_bucket_only = merged_fill_active();
+        const int  skeleton_fil     = get_skeleton_filament_for_block(block, wall_filament);
+        const int  skeleton_cat     = (skeleton_fil >= 0) ? get_filament_category(skeleton_fil) : -1;
+        std::vector<int> takeovers;
+        auto add_takeover = [&](int filament) {
+            if (filament_can_print_height(filament, height) &&
+                (!same_bucket_only || same_block_bucket(filament, block.block_key)) &&
+                std::find(takeovers.begin(), takeovers.end(), filament) == takeovers.end())
+                takeovers.push_back(filament);
         };
-        int chosen = -1;
         for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
-            if (chosen < 0 && can_take_over(int(tc.new_tool)))
-                chosen = int(tc.new_tool);
-            if (chosen < 0 && can_take_over(int(tc.old_tool)))
-                chosen = int(tc.old_tool);
+            add_takeover(int(tc.new_tool));
+            add_takeover(int(tc.old_tool));
         });
-        if (chosen >= 0)
-            return chosen;
-        if (!m_semm && (height <= max_layer_height_for_filament(fill_filament) + WT_EPSILON || same_category_only)) {
+        if (!takeovers.empty()) {
+            std::sort(takeovers.begin(), takeovers.end());
+            for (int fid : takeovers)
+                if (skeleton_cat >= 0 && get_filament_category(fid) == skeleton_cat && !is_tpu_filament(fid))
+                    return fid;
+            for (int fid : takeovers)
+                if (prev_fill_cat >= 0 && get_filament_category(fid) == prev_fill_cat && !is_tpu_filament(fid))
+                    return fid;
+            for (int fid : takeovers)
+                if (!is_tpu_filament(fid))
+                    return fid;
+            return takeovers.front();
+        }
+        if (!m_semm && (height <= max_layer_height_for_filament(fill_filament) + WT_EPSILON || same_bucket_only)) {
             BOOST_LOG_TRIVIAL(debug)
                 << "WipeTower2: band " << block.block_key << " on layer " << layer_id << " is planned " << height
                 << " mm high; deferring to layer fallback from filament " << fill_filament;
@@ -5447,6 +5805,40 @@ std::pair<float, float> WipeTower2::block_front_back_offsets() const
 {
     const float offset = outer_wall_half_width();
     return { offset, offset };
+}
+
+bool WipeTower2::is_dissimilar_material_tc(size_t old_tool, size_t new_tool) const
+{
+    if (old_tool == new_tool)
+        return false;
+    if (get_filament_category(int(old_tool)) != get_filament_category(int(new_tool)))
+        return true;
+    // Fallback: if filament_adhesiveness_category was not configured (all 0), compare material names case-insensitively.
+    if (old_tool < m_filpar.size() && new_tool < m_filpar.size() &&
+        !m_filpar[old_tool].material.empty() && !m_filpar[new_tool].material.empty() &&
+        !boost::iequals(m_filpar[old_tool].material, m_filpar[new_tool].material))
+        return true;
+    return false;
+}
+
+float WipeTower2::outside_entry_pre_dist(size_t tool) const
+{
+    if (tool >= m_filpar.size())
+        return 0.f;
+    const float cfg_dist = m_filpar[tool].tower_interface_pre_extrusion_dist;
+    return (cfg_dist > WT_EPSILON) ? cfg_dist : 5.0f;
+}
+
+bool WipeTower2::should_use_outside_entry(size_t old_tool, size_t new_tool,
+                                          bool solid_tc, bool first_layer) const
+{
+    if (first_layer)
+        return false;
+    if (!m_enable_tower_interface_features && !m_use_gap_wall)
+        return false;
+    if (is_dissimilar_material_tc(old_tool, new_tool))
+        return true;
+    return solid_tc && m_enable_tower_interface_features;
 }
 
 Vec2f WipeTower2::offset_pos_outside_tower(const Vec2f &pos, float pre_dist) const
@@ -5740,6 +6132,7 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
     build_toolchange_wall_timing(wall_filament);
 
     const size_t saved_cur_layer_id = m_cur_layer_id;
+    const float  saved_y_shift      = m_y_shift;
     const int    first_printed_lid  = first_printed_layer_idx();
 
     // The gap only has to clear the nozzle that crosses the wall, never the (possibly much wider) nozzle
@@ -5768,22 +6161,36 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
             ? m_wall_slab_height[w_lid]
             : layer_slab_height(w_lid, m_plan[w_lid].height);
     };
+    auto y_shift_for_layer = [&](int lid) {
+        if (lid < 0 || lid >= int(m_plan.size()))
+            return 0.f;
+        const float layer_total_depth = m_plan[lid].depth + 2.f * outer_wall_half_width();
+        if (m_wipe_tower_blocks.size() == 1 && m_wall_type != (int)wtwRib && !m_merged_slabs_active &&
+            layer_total_depth < m_wipe_tower_depth - WT_EPSILON)
+            return 0.5f * (m_wipe_tower_depth - layer_total_depth);
+        return 0.f;
+    };
 
     auto add_wall_skip_point = [&](int layer_id, const Vec2f &pt, float slab_h, bool is_contact_portal, size_t tool,
-                                   bool after_wall) {
-        constexpr int pre_access_layer = 4;
-        const float   half_gap         = skip_half_gap(tool, is_contact_portal);
+                                   bool after_wall, int portal_layers) {
+        const int   depth_layers = std::max(1, portal_layers);
+        const float half_gap     = skip_half_gap(tool, is_contact_portal);
         if (!m_merged_slabs_active) {
             if (!is_contact_portal) {
                 if (layer_id != first_printed_lid && !layer_is_skipped(layer_id) &&
                     !(size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id]))
                     push_unique_skip(layer_id, pt, half_gap, false);
             } else {
-                for (int j = 0; j < pre_access_layer && layer_id - j >= 0; ++j) {
+                const float src_y_shift = y_shift_for_layer(layer_id);
+                for (int j = 0; j < depth_layers && layer_id - j >= 0; ++j) {
                     const int lid = layer_id - j;
-                    if (lid != first_printed_lid && !layer_is_skipped(lid) &&
-                        !(size_t(lid) < m_wall_reserved.size() && m_wall_reserved[lid]))
-                        push_unique_skip(lid, pt, half_gap, true);
+                    if (lid == first_printed_lid || layer_is_skipped(lid) ||
+                        (size_t(lid) < m_wall_reserved.size() && m_wall_reserved[lid]))
+                        continue;
+                    if (std::abs(double(m_plan[lid].z - wall_slab_height(lid)) - tower_bed_z()) <= double(WT_EPSILON))
+                        continue;
+                    const Vec2f shifted_pt(pt.x(), pt.y() + src_y_shift - y_shift_for_layer(lid));
+                    push_unique_skip(lid, shifted_pt, half_gap, true);
                 }
             }
         } else if (!is_contact_portal) {
@@ -5804,10 +6211,10 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
                 return;
             push_unique_skip(layer_id, pt, half_gap, false);
         } else {
-            const float z_top  = m_plan[layer_id].z;
-            const float base_h = (m_tower_grid_layer_height > WT_EPSILON) ? m_tower_grid_layer_height
-                                                                           : std::max(0.05f, m_plan[layer_id].height);
-            const float portal_z_bot = std::max(float(tower_bed_z()), z_top - std::max(float(pre_access_layer) * base_h, slab_h));
+            const float z_top        = m_plan[layer_id].z;
+            const float base_h       = (m_tower_grid_layer_height > WT_EPSILON) ? m_tower_grid_layer_height
+                                                                                : std::max(0.05f, m_plan[layer_id].height);
+            const float portal_z_bot = std::max(float(tower_bed_z()), z_top - std::max(float(depth_layers) * base_h, slab_h));
             for (int w_lid = 0; w_lid < int(m_plan.size()); ++w_lid) {
                 if (layer_is_skipped(w_lid) || (size_t(w_lid) < m_wall_reserved.size() && m_wall_reserved[w_lid]))
                     continue;
@@ -5834,6 +6241,7 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
         }
 
         m_cur_layer_id = size_t(layer_id);
+        m_y_shift      = y_shift_for_layer(layer_id);
         const float layer_fallback_h = (layer_id == first_printed_lid)
             ? std::max(layer_slab_height(layer_id, layer.height), layer.z - float(tower_bed_z()))
             : layer_slab_height(layer_id, layer.height);
@@ -5855,7 +6263,8 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
             const float new_tool_width = tool_line_width(tc.new_tool);
             const float slab_height    = slab_height_for(int(tc.new_tool), layer_id, layer_fallback_h);
             const bool  first_layer    = is_first_layer_for_slab(slab_height);
-            const bool  solid_tc       = block->layers_type[layer_id] == WipeTowerLayerType::Contact;
+            const bool  solid_tc       = m_enable_tower_interface_features &&
+                                         block->layers_type[layer_id] == WipeTowerLayerType::Contact;
 
             float wipe_volume = tc.wipe_volume;
             if (solid_tc && m_enable_tower_interface_features && !first_layer && tc.new_tool < m_filpar.size()) {
@@ -5874,20 +6283,55 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
                                                     std::max(1.f, m_wipe_tower_width - 2.f * wipe_inset_x),
                                                     wipe_box_h);
 
-            m_cur_tc_seq                = seq;
-            const Vec2f        next_pos = get_next_pos_bambu(tc.new_tool, slab_height, cleaning_box, wipe_len_new, solid_tc);
-            const WallEntryDir dir      = get_wall_entry_dir(layer_id);
-            const Vec2f        res(dir.is_left ? 0.f : m_wipe_tower_width, next_pos.y());
-            if (!first_layer)
-                add_wall_skip_point(layer_id, res, slab_height, solid_tc && m_enable_tower_interface_features, tc.new_tool,
-                                    tc_after_wall(layer_id, seq));
+            m_cur_tc_seq                    = seq;
+            const bool           want_outside = should_use_outside_entry(tc.old_tool, tc.new_tool, solid_tc, first_layer);
+            const BambuWipeEntry entry        = resolve_bambu_wipe_entry(tc.new_tool, slab_height, cleaning_box, wipe_len_new, solid_tc, tc.old_tool);
+            const bool           outside_entry = entry.use_outside_entry && entry.is_outside_tower;
+            const Vec2f          res(entry.is_left ? 0.f : m_wipe_tower_width, entry.entry_y);
+            const bool           semm_line_iron_gap = !want_outside && m_semm && m_use_gap_wall && m_line_ironing && !solid_tc;
+            if (!first_layer && (outside_entry || semm_line_iron_gap)) {
+                const int portal_layers = (solid_tc && m_enable_tower_interface_features) ? 4 : 1;
+                add_wall_skip_point(layer_id, res, slab_height, outside_entry, tc.new_tool,
+                                    tc_after_wall(layer_id, seq), portal_layers);
+            }
 
             if (do_ramming)
                 cur_block_depth[old_block->block_key] += tc.ramming_depth;
             cur_block_depth[block->block_key] += wipe_box_h;
         });
 
-        if (m_enable_tower_interface_features) {
+        if (!m_planned_block_fills.empty() && layer_id < int(m_planned_block_fills.size())) {
+            for (const WipeTowerBlock &block : m_wipe_tower_blocks) {
+                if (layer_id < int(block.layer_reserved.size()) && block.layer_reserved[layer_id])
+                    continue;
+                const auto it_pf = m_planned_block_fills[layer_id].find(block.block_key);
+                if (it_pf == m_planned_block_fills[layer_id].end() || !it_pf->second.active || !it_pf->second.use_outside_entry)
+                    continue;
+                const PlannedBlockFill &pfill         = it_pf->second;
+                const int               fil_id        = pfill.filament_id >= 0 ? pfill.filament_id : cur_tool;
+                const float             cur_d         = cur_block_depth[block.block_key];
+                const float             planned_depth = block.start_depth + band_fill_depth(block, layer_id);
+                const float             slab_h        = (layer_id < int(block.layer_heights.size()) && block.layer_heights[layer_id] > WT_EPSILON)
+                                                            ? block.layer_heights[layer_id]
+                                                            : layer_fallback_h;
+                if (is_first_layer_for_slab(slab_h))
+                    continue;
+                float ext_h = 0.f, y_first = 0.f, spacing = 0.f;
+                int   n = 1;
+                if (!compute_solid_block_grid(block, layer_id, fil_id, cur_d, planned_depth, ext_h, y_first, spacing, n))
+                    continue;
+                const float          grid_depth  = spacing * float(n - 1);
+                const float          outer_w     = outer_wall_width_for_z_span(layer.z - ext_h, layer.z);
+                const float          fill_inset  = inner_box_x_inset(tool_line_width(size_t(std::max(0, fil_id))), outer_w);
+                const BambuWipeEntry solid_entry = resolve_bambu_solid_block_entry(
+                    size_t(std::max(0, fil_id)), fill_inset, std::max(fill_inset, m_wipe_tower_width - fill_inset),
+                    y_first, y_first + grid_depth, true);
+                if (solid_entry.is_outside_tower) {
+                    const Vec2f res(solid_entry.is_left ? 0.f : m_wipe_tower_width, solid_entry.entry_y);
+                    add_wall_skip_point(layer_id, res, ext_h, true, size_t(std::max(0, fil_id)), true, pfill.portal_layers);
+                }
+            }
+        } else if (m_enable_tower_interface_features) {
             int wall_idx = get_wall_filament_for_layer(layer, layer_id, wall_filament);
             if (wall_idx < 0)
                 wall_idx = cur_tool;
@@ -5909,10 +6353,16 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
                 int   n = 1;
                 if (!compute_solid_block_grid(block, layer_id, fil_id, cur_d, planned_depth, ext_h, y_first, spacing, n))
                     continue;
-                const float        grid_depth = spacing * float(n - 1);
-                const WallEntryDir dir        = get_wall_entry_dir(layer_id);
-                const Vec2f        res(dir.is_left ? 0.f : m_wipe_tower_width, dir.from_top ? y_first + grid_depth : y_first);
-                add_wall_skip_point(layer_id, res, ext_h, true, size_t(std::max(0, fil_id)), true);
+                const float          grid_depth  = spacing * float(n - 1);
+                const float          outer_w     = outer_wall_width_for_z_span(layer.z - ext_h, layer.z);
+                const float          fill_inset  = inner_box_x_inset(tool_line_width(size_t(std::max(0, fil_id))), outer_w);
+                const BambuWipeEntry solid_entry = resolve_bambu_solid_block_entry(
+                    size_t(std::max(0, fil_id)), fill_inset, std::max(fill_inset, m_wipe_tower_width - fill_inset),
+                    y_first, y_first + grid_depth, true);
+                if (solid_entry.is_outside_tower) {
+                    const Vec2f res(solid_entry.is_left ? 0.f : m_wipe_tower_width, solid_entry.entry_y);
+                    add_wall_skip_point(layer_id, res, ext_h, true, size_t(std::max(0, fil_id)), true, 4);
+                }
             }
         }
     }
@@ -5964,10 +6414,71 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
     }
 
     m_cur_layer_id = saved_cur_layer_id;
+    m_y_shift      = saved_y_shift;
 }
 
-Vec2f WipeTower2::get_next_pos_bambu(size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box,
-                                       float wipe_length, bool solid_toolchange) const
+float WipeTower2::effective_wall_depth_for_layer(int layer_id) const
+{
+    if (m_wipe_tower_blocks.size() == 1 && m_wall_type != (int)wtwRib && !m_merged_slabs_active &&
+        layer_id >= 0 && layer_id < int(m_plan.size())) {
+        return std::max(2.f * outer_wall_half_width(), m_plan[layer_id].depth + 2.f * outer_wall_half_width());
+    }
+    return m_wipe_tower_depth;
+}
+
+Polygon WipeTower2::build_reference_outer_wall_polygon(float wipe_tower_depth) const
+{
+    const WipeTower::box_coordinates wt_box(Vec2f(0.f, 0.f), m_wipe_tower_width, wipe_tower_depth);
+    const bool rib_wall = (m_wall_type == (int)wtwRib);
+    Polygon wall_polygon = rib_wall ? generate_rib_polygon(wt_box) : generate_rectange_polygon(wt_box.ld, wt_box.ru);
+    if (m_used_fillet) {
+        if (!rib_wall && m_y_shift > EPSILON) {
+            // Keep unfilleted when narrow single-block tower uses m_y_shift, matching generate_support_rib_wall().
+        } else {
+            wall_polygon           = rib_wall ? rounding_polygon(wall_polygon) : wall_polygon;
+            Polygon wt_box_polygon = generate_rectange_polygon(wt_box.ld, wt_box.ru);
+            Polygons united        = union_({wall_polygon, wt_box_polygon});
+            if (!united.empty())
+                wall_polygon = std::move(united.front());
+            else if (wall_polygon.empty())
+                wall_polygon = std::move(wt_box_polygon);
+        }
+    }
+    return wall_polygon;
+}
+
+float WipeTower2::outer_wall_x_at_y(float y, bool is_left, float wipe_tower_depth) const
+{
+    const float fallback_x = is_left ? 0.f : m_wipe_tower_width;
+    if (m_wall_type != (int)wtwRib)
+        return fallback_x;
+
+    const Polygon wall_poly = build_reference_outer_wall_polygon(wipe_tower_depth);
+    const size_t  n         = wall_poly.points.size();
+    if (n < 3)
+        return fallback_x;
+
+    const Vec2f origin(0.5f * m_wipe_tower_width, y);
+    const Vec2f ray(is_left ? -1.f : 1.f, 0.f);
+    bool        found  = false;
+    float       best_x = fallback_x;
+    for (size_t i = 0; i < n; ++i) {
+        const Vec2f p1 = unscaled<float>(wall_poly.points[i]);
+        const Vec2f p2 = unscaled<float>(wall_poly.points[(i + 1) % n]);
+        const auto [hit, inter_pos] = ray_intersetion_line(origin, ray, p1, p2);
+        if (!hit)
+            continue;
+        if (!found || (is_left ? (inter_pos.x() < best_x) : (inter_pos.x() > best_x))) {
+            best_x = inter_pos.x();
+            found  = true;
+        }
+    }
+    return found ? best_x : fallback_x;
+}
+
+WipeTower2::BambuWipeEntry WipeTower2::resolve_bambu_wipe_entry(
+    size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box,
+    float wipe_length, bool solid_toolchange, size_t old_tool) const
 {
     const float xl             = cleaning_box.ld.x();
     const float xr             = cleaning_box.rd.x();
@@ -5992,29 +6503,147 @@ Vec2f WipeTower2::get_next_pos_bambu(size_t tool, float slab_height, const WipeT
         y_offset             = std::min(float(line_count - 1) * dy, avail_c);
     }
 
-    const float y_bottom = y_min_c;
-    const float y_top    = std::min(y_max_c, y_bottom + y_offset);
-    const WallEntryDir dir = get_wall_entry_dir(int(m_cur_layer_id));
-    const bool  use_outside_entry = solid_toolchange && m_enable_tower_interface_features && !first_lay &&
-                                    tool < m_filpar.size() && m_filpar[tool].tower_interface_pre_extrusion_dist > WT_EPSILON;
-    // Only start at the wall edge when this exact Z really has a gap; otherwise the wipe starts inside the
-    // strip and never crosses the closed outer wall. Kept identical to the do_line_iron condition below so
-    // the start position and the ironing move can never disagree.
-    const bool  use_gap_edge_entry = !use_outside_entry && m_semm && m_use_gap_wall && m_line_ironing && !first_lay && !solid_toolchange &&
-                                     can_use_gap_edge_entry(int(m_cur_layer_id), m_cur_tc_seq, dir.from_top ? y_top : y_bottom, dir.is_left);
-    // Start inside the wipe strip when the outer wall is closed, or at the gap/outside entry when
-    // pre-extruding or ironing at an outer-wall gap.
-    const float x_left  = (use_outside_entry || use_gap_edge_entry) ? xl : std::clamp(xl + WT_BAMBU_WIPE_START_INSET, xl, xr);
-    const float x_right = (use_outside_entry || use_gap_edge_entry) ? xr : std::clamp(xr - WT_BAMBU_WIPE_START_INSET, xl, xr);
-    Vec2f       res(dir.is_left ? x_left : x_right, dir.from_top ? y_top : y_bottom);
-    if (use_outside_entry)
-        res = offset_pos_outside_tower(res, m_filpar[tool].tower_interface_pre_extrusion_dist);
-    return res;
+    const float        y_bottom     = y_min_c;
+    const float        y_top        = std::min(y_max_c, y_bottom + y_offset);
+    const WallEntryDir base_dir     = get_wall_entry_dir(int(m_cur_layer_id));
+    const size_t       eff_old_tool = (old_tool == size_t(-1)) ? tool : old_tool;
+    const float        pre_dist     = outside_entry_pre_dist(tool);
+    const bool         want_outside = should_use_outside_entry(eff_old_tool, tool, solid_toolchange, first_lay) && pre_dist > WT_EPSILON;
+    const float        tower_depth  = effective_wall_depth_for_layer(int(m_cur_layer_id));
+
+    if (want_outside) {
+        auto try_outside_side = [&](bool side_is_left, BambuWipeEntry &out) -> bool {
+            const float rect_x = side_is_left ? 0.f : m_wipe_tower_width;
+            bool        use_top = base_dir.from_top;
+            float       wx      = outer_wall_x_at_y(use_top ? y_top : y_bottom, side_is_left, tower_depth);
+            if (m_wall_type == (int)wtwRib && std::abs(y_top - y_bottom) > WT_EPSILON) {
+                const float wx_b   = outer_wall_x_at_y(y_bottom, side_is_left, tower_depth);
+                const float wx_t   = outer_wall_x_at_y(y_top, side_is_left, tower_depth);
+                const float prot_b = std::abs(wx_b - rect_x);
+                const float prot_t = std::abs(wx_t - rect_x);
+                if (std::abs(prot_b - prot_t) > 0.05f) {
+                    use_top = (prot_t < prot_b);
+                    wx      = use_top ? wx_t : wx_b;
+                } else {
+                    const float mid_y  = 0.5f * tower_depth;
+                    const float dist_b = std::abs(y_bottom - mid_y);
+                    const float dist_t = std::abs(y_top - mid_y);
+                    if (std::abs(dist_b - dist_t) > 0.05f) {
+                        use_top = (dist_t < dist_b);
+                        wx      = use_top ? wx_t : wx_b;
+                    }
+                }
+            }
+            const float chosen_y = use_top ? y_top : y_bottom;
+            const Vec2f out_pt   = offset_pos_outside_tower(Vec2f(wx, chosen_y), pre_dist);
+            const float actual_clearance = side_is_left ? (wx - out_pt.x()) : (out_pt.x() - wx);
+            if (actual_clearance < 1.5f - WT_EPSILON)
+                return false;
+
+            out.start_pos         = out_pt;
+            out.entry_y           = chosen_y;
+            out.wall_x            = wx;
+            out.is_left           = side_is_left;
+            out.from_top          = use_top;
+            out.use_outside_entry = true;
+            out.is_outside_tower  = side_is_left ? (out_pt.x() < wx - WT_EPSILON) : (out_pt.x() > wx + WT_EPSILON);
+            return true;
+        };
+
+        BambuWipeEntry entry;
+        if (try_outside_side(base_dir.is_left, entry) || try_outside_side(!base_dir.is_left, entry))
+            return entry;
+    }
+
+    const float chosen_y           = base_dir.from_top ? y_top : y_bottom;
+    const bool  use_gap_edge_entry = !want_outside && m_semm && m_use_gap_wall && m_line_ironing && !first_lay && !solid_toolchange &&
+                                     can_use_gap_edge_entry(int(m_cur_layer_id), m_cur_tc_seq, chosen_y, base_dir.is_left);
+    const float x_left  = use_gap_edge_entry ? xl : std::clamp(xl + WT_BAMBU_WIPE_START_INSET, xl, xr);
+    const float x_right = use_gap_edge_entry ? xr : std::clamp(xr - WT_BAMBU_WIPE_START_INSET, xl, xr);
+
+    BambuWipeEntry inside;
+    inside.start_pos         = Vec2f(base_dir.is_left ? x_left : x_right, chosen_y);
+    inside.entry_y           = chosen_y;
+    inside.wall_x            = outer_wall_x_at_y(chosen_y, base_dir.is_left, tower_depth);
+    inside.is_left           = base_dir.is_left;
+    inside.from_top          = base_dir.from_top;
+    inside.use_outside_entry = false;
+    inside.is_outside_tower  = false;
+    return inside;
+}
+
+WipeTower2::BambuWipeEntry WipeTower2::resolve_bambu_solid_block_entry(
+    size_t tool, float left_x, float right_x, float y_bot, float y_top, bool do_interface) const
+{
+    const WallEntryDir base_dir    = get_wall_entry_dir(int(m_cur_layer_id));
+    const float        pre_dist    = outside_entry_pre_dist(tool);
+    const float        tower_depth = effective_wall_depth_for_layer(int(m_cur_layer_id));
+
+    if (do_interface && pre_dist > WT_EPSILON) {
+        auto try_outside_side = [&](bool side_is_left, BambuWipeEntry &out) -> bool {
+            const float rect_x  = side_is_left ? 0.f : m_wipe_tower_width;
+            bool        use_top = base_dir.from_top;
+            float       wx      = outer_wall_x_at_y(use_top ? y_top : y_bot, side_is_left, tower_depth);
+            if (m_wall_type == (int)wtwRib && std::abs(y_top - y_bot) > WT_EPSILON) {
+                const float wx_b   = outer_wall_x_at_y(y_bot, side_is_left, tower_depth);
+                const float wx_t   = outer_wall_x_at_y(y_top, side_is_left, tower_depth);
+                const float prot_b = std::abs(wx_b - rect_x);
+                const float prot_t = std::abs(wx_t - rect_x);
+                if (std::abs(prot_b - prot_t) > 0.05f) {
+                    use_top = (prot_t < prot_b);
+                    wx      = use_top ? wx_t : wx_b;
+                } else {
+                    const float mid_y  = 0.5f * tower_depth;
+                    const float dist_b = std::abs(y_bot - mid_y);
+                    const float dist_t = std::abs(y_top - mid_y);
+                    if (std::abs(dist_b - dist_t) > 0.05f) {
+                        use_top = (dist_t < dist_b);
+                        wx      = use_top ? wx_t : wx_b;
+                    }
+                }
+            }
+            const float chosen_y         = use_top ? y_top : y_bot;
+            const Vec2f out_pt           = offset_pos_outside_tower(Vec2f(wx, chosen_y), pre_dist);
+            const float actual_clearance = side_is_left ? (wx - out_pt.x()) : (out_pt.x() - wx);
+            if (actual_clearance < 1.5f - WT_EPSILON)
+                return false;
+
+            out.start_pos         = out_pt;
+            out.entry_y           = chosen_y;
+            out.wall_x            = wx;
+            out.is_left           = side_is_left;
+            out.from_top          = use_top;
+            out.use_outside_entry = true;
+            out.is_outside_tower  = side_is_left ? (out_pt.x() < wx - WT_EPSILON) : (out_pt.x() > wx + WT_EPSILON);
+            return true;
+        };
+
+        BambuWipeEntry entry;
+        if (try_outside_side(base_dir.is_left, entry) || try_outside_side(!base_dir.is_left, entry))
+            return entry;
+    }
+
+    const float chosen_y = base_dir.from_top ? y_top : y_bot;
+    BambuWipeEntry inside;
+    inside.start_pos         = Vec2f(base_dir.is_left ? left_x : right_x, chosen_y);
+    inside.entry_y           = chosen_y;
+    inside.wall_x            = outer_wall_x_at_y(chosen_y, base_dir.is_left, tower_depth);
+    inside.is_left           = base_dir.is_left;
+    inside.from_top          = base_dir.from_top;
+    inside.use_outside_entry = false;
+    inside.is_outside_tower  = false;
+    return inside;
+}
+
+Vec2f WipeTower2::get_next_pos_bambu(size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box,
+                                       float wipe_length, bool solid_toolchange, size_t old_tool) const
+{
+    return resolve_bambu_wipe_entry(tool, slab_height, cleaning_box, wipe_length, solid_toolchange, old_tool).start_pos;
 }
 
 void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &cleaning_box,
                                        float wipe_length, bool solid_toolchange, bool interface_layer,
-                                       float extra_extrusion_mm)
+                                       float extra_extrusion_mm, const BambuWipeEntry *entry_ptr)
 {
     const float tool_width  = tool_line_width(m_current_tool);
     const float slab_height = slab_height_for(int(m_current_tool), int(m_cur_layer_id), m_layer_height);
@@ -6031,7 +6660,7 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
     const float xr          = cleaning_box.rd.x();
     const float extra_space = (m_cur_layer_id < m_plan.size()) ? m_plan[m_cur_layer_id].extra_spacing : 1.f;
     const float dy          = wipe_y_spacing_bambu(m_current_tool, slab_height, first_layer, solid_toolchange, extra_space);
-    float       x_to_wipe   = solid_toolchange ? std::numeric_limits<float>::max() : wipe_length;
+    float       x_to_wipe   = (solid_toolchange && interface_layer) ? std::numeric_limits<float>::max() : wipe_length;
     float       y_limit_bot = cleaning_box.ld.y() + 0.5f * line_width;
     float       y_limit_top = cleaning_box.lu.y() - 0.5f * line_width;
     if (y_limit_bot > y_limit_top) {
@@ -6041,18 +6670,22 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
     }
 
     float target_speed = calc_tower_feedrate_bambu(m_current_tool, eff_flow, first_layer, false);
-    if (solid_toolchange)
+    if (solid_toolchange && interface_layer)
         target_speed = std::min(target_speed, 20.f * 60.f);
     float wipe_speed   = (m_semm ? 0.33f : 0.50f) * target_speed;
 
-    const WallEntryDir dir            = get_wall_entry_dir(int(m_cur_layer_id));
-    m_left_to_right                   = dir.is_left;
-    const bool is_up                  = dir.from_top;
+    const BambuWipeEntry entry = entry_ptr ? *entry_ptr :
+        resolve_bambu_wipe_entry(m_current_tool, slab_height, cleaning_box, wipe_length, solid_toolchange);
+    m_left_to_right                  = entry.is_left;
+    const bool is_up                 = entry.from_top;
+    const bool entering_from_outside = entry.is_left ? (writer.x() < entry.wall_x - WT_EPSILON)
+                                                     : (writer.x() > entry.wall_x + WT_EPSILON);
     // Line ironing pulls the nozzle out through the wall: only allowed where nothing blocks the crossing.
     // Multi-head printers skip it entirely: the F600/F240 crawl back to the start costs far more than the
     // wipe of the first line saves, so the strip is extruded straight from the start position instead.
     const bool do_line_iron           = m_semm && m_use_gap_wall && m_line_ironing && !first_layer && !solid_toolchange &&
-                                        can_use_gap_edge_entry(int(m_cur_layer_id), m_cur_tc_seq, writer.y(), dir.is_left);
+                                        can_use_gap_edge_entry(int(m_cur_layer_id), m_cur_tc_seq, writer.y(), entry.is_left) &&
+                                        !entering_from_outside;
     const bool do_flat_iron = m_flat_ironing && (!interface_layer || !m_enable_tower_interface_features) && !solid_toolchange;
     const float iron_a      = (m_current_tool < m_filpar.size()) ? m_filpar[m_current_tool].tower_ironing_area : 0.f;
     const float retract_length = (m_current_tool < m_filpar.size() && m_filpar[m_current_tool].retract_length > WT_EPSILON)
@@ -6077,8 +6710,16 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
         // The first line starts inside the strip (or at the wall gap / outside tower); bill only the
         // distance actually extruded so the wipe length stays accurate.
         const float prev_x   = writer.x();
+        const float entry_x  = m_left_to_right ? xl : xr;
         const float target_x = m_left_to_right ? xr : xl;
-        if (i == 0 && do_line_iron) {
+        if (i == 0 && entering_from_outside) {
+            // Slow entry (<= 20 mm/s) from outside through the outer-wall portal onto the tower edge.
+            const float entry_speed = std::min(wipe_speed, 20.f * 60.f);
+            writer.extrude(entry_x, writer.y(), entry_speed);
+            const float inside_start_x = writer.x();
+            writer.extrude(target_x, writer.y(), wipe_speed);
+            x_to_wipe -= std::abs(writer.x() - inside_start_x);
+        } else if (i == 0 && do_line_iron) {
             const float sign           = m_left_to_right ? 1.f : -1.f;
             const float ironing_length = std::min(3.f, std::abs(target_x - prev_x));
             if (ironing_length > WT_EPSILON) {
@@ -6097,10 +6738,11 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
                 writer.retract(-retract_length, retract_speed);
             }
             writer.extrude(target_x, writer.y(), wipe_speed);
+            x_to_wipe -= std::abs(writer.x() - prev_x);
         } else {
             writer.extrude(target_x, writer.y(), wipe_speed);
+            x_to_wipe -= std::abs(writer.x() - prev_x);
         }
-        x_to_wipe -= std::abs(writer.x() - prev_x);
 
         if (i == 0 && extra_extrusion_mm > 0.f) {
             const Vec2f end  = writer.pos();
@@ -6117,7 +6759,7 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
         if (is_up && (writer.y() - dy < y_limit_bot - WT_EPSILON))
             break;
 
-        if (x_to_wipe < WT_EPSILON || (!solid_toolchange && !do_line_iron && x_to_wipe <= WT_BAMBU_WIPE_START_INSET))
+        if (x_to_wipe < WT_EPSILON || (!solid_toolchange && !do_line_iron && !entering_from_outside && x_to_wipe <= WT_BAMBU_WIPE_START_INSET))
             break;
 
         writer.extrude(writer.x(), writer.y() + (is_up ? -dy : dy), wipe_speed);
@@ -6303,8 +6945,9 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
                                             std::max(1.f, m_wipe_tower_width - 2.f * wipe_inset_x),
                                             wipe_box_h);
 
-    const Vec2f wipe_start_pos = get_next_pos_bambu(new_tool, slab_height, cleaning_box, wipe_len_new, solid_tc);
-    Vec2f       initial_position = wipe_start_pos;
+    const BambuWipeEntry wipe_entry       = resolve_bambu_wipe_entry(new_tool, slab_height, cleaning_box, wipe_len_new, solid_tc, old_tool);
+    const Vec2f          wipe_start_pos   = wipe_entry.start_pos;
+    Vec2f                initial_position = wipe_start_pos;
     WipeTower::box_coordinates cleaning_box_old(Vec2f::Zero(), 0.f, 0.f);
     if (do_ramming) {
         // Must be identical to toolchange_Unload(): it rams with ramming_line_width(), i.e.
@@ -6374,24 +7017,43 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
           .change_analyzer_layer_height(slab_height)
           .change_analyzer_line_width(new_tool_width);
 
-    if (m_semm)
+    const bool outside_entry    = wipe_entry.use_outside_entry;
+    const bool is_outside_tower = wipe_entry.is_left ? (wipe_start_pos.x() < wipe_entry.wall_x - WT_EPSILON)
+                                                     : (wipe_start_pos.x() > wipe_entry.wall_x + WT_EPSILON);
+    if (m_semm && is_outside_tower) {
+        // Complete SEMM loading stationary outside the tower so we never cross the closed outer wall.
+        if (m_enable_filament_ramming && (m_parking_pos_retraction != 0.f || m_extra_loading_move != 0.f) &&
+            m_current_tool < m_filpar.size()) {
+            const float edist = m_parking_pos_retraction + m_extra_loading_move;
+            writer.append("; CP TOOLCHANGE LOAD\n")
+                  .suppress_preview()
+                  .load(0.2f * edist, 60.f * m_filpar[m_current_tool].loading_speed_start)
+                  .load(0.7f * edist, 60.f * m_filpar[m_current_tool].loading_speed)
+                  .load(0.1f * edist, 6.f * m_filpar[m_current_tool].loading_speed)
+                  .resume_preview();
+            if (m_set_extruder_trimpot)
+                writer.set_extruder_trimpot(550);
+        }
+    } else if (m_semm) {
         toolchange_Load(writer, cleaning_box);
+    }
     writer.set_position(wipe_start_pos);
-    m_left_to_right = get_wall_entry_dir(int(m_cur_layer_id)).is_left;
+    m_left_to_right = wipe_entry.is_left;
 
-    const bool is_outside_tower = wipe_start_pos.x() < -WT_EPSILON || wipe_start_pos.x() > m_wipe_tower_width + WT_EPSILON;
     if (interface_layer && is_outside_tower) {
         const int interface_temp = m_filpar[new_tool].interface_print_temperature;
         if (interface_temp > 0 && interface_temp != new_temp)
             writer.set_extruder_temp(interface_temp, true);
         if (m_enable_tower_interface_cooldown_during_tower && interface_temp > 0 && interface_temp != new_temp)
             writer.set_extruder_temp(new_temp, false);
+    }
+    if (outside_entry && is_outside_tower) {
         const float pre_len = m_filpar[new_tool].tower_interface_pre_extrusion_length;
         if (pre_len > 0.f)
             writer.retract(-pre_len, 100.f);
     }
 
-    toolchange_wipe_bambu(writer, cleaning_box, wipe_len_new, solid_tc, interface_layer, first_wipe_extra);
+    toolchange_wipe_bambu(writer, cleaning_box, wipe_len_new, solid_tc, interface_layer, first_wipe_extra, &wipe_entry);
 
     if (interface_layer && is_outside_tower) {
         const int interface_temp = m_filpar[new_tool].interface_print_temperature;
@@ -6673,15 +7335,18 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimete
                 const float block_feed  = calc_tower_feedrate_bambu(m_current_tool, block_flow, block_first, false);
                 const bool  item_solid  = base_solid_infill || (block_first && m_adhesion);
                 const float active_w    = (!item_solid && !block_first && capped_w + WT_EPSILON < wall_width) ? capped_w : wall_width;
-                const float outer_w     = outer_wall_width_for_z_span(m_z_pos - block_h, m_z_pos);
+                const float outer_w      = outer_wall_width_for_z_span(m_z_pos - block_h, m_z_pos);
                 const float fill_inset_x = inner_box_x_inset(active_w, outer_w);
-                const float block_nozzle = decode_block_nozzle(block.block_key);
+                const bool  block_is_fine = is_fine_block_nozzle(decode_block_nozzle(block.block_key));
+                const float block_nozzle  = block_is_fine
+                    ? 0.2f
+                    : std::max(bucket_max_nozzle_diameter(block.block_key), tool_nozzle_diameter(m_current_tool));
                 fill_items.push_back({
                     WipeTower::box_coordinates(Vec2f(fill_inset_x, block.start_depth + 0.5f * wall_width),
                                                std::max(1.f, m_wipe_tower_width - 2.f * fill_inset_x),
                                                std::max(0.f, avail_h - wall_width)),
                     block_h, block_flow, block_feed,
-                    block_nozzle > WT_EPSILON ? block_nozzle : tool_nozzle_diameter(m_current_tool),
+                    block_nozzle,
                     block_first, item_solid
                 });
             }
@@ -6769,7 +7434,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimete
     } else {
         outer_wall = generate_support_rib_wall(writer, wt_box, wall_feedrate, wall_first_layer,
                                                m_wall_type == (int)wtwRib, extrude_perimeter,
-                                               m_use_gap_wall && !wall_first_layer, snap_wall_start);
+                                               (m_use_gap_wall || m_enable_tower_interface_features) && !wall_first_layer, snap_wall_start);
     }
     if (cap_outer_wall) {
         writer.set_extrusion_flow(perimeter_flow)
@@ -6851,10 +7516,13 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer_bambu(bool extrude_perimete
     return result;
 }
 
-WipeTower::ToolChangeResult WipeTower2::finish_block_bambu(const WipeTowerBlock &block, int filament_id, bool extrude_fill)
+WipeTower::ToolChangeResult WipeTower2::finish_block_bambu(const WipeTowerBlock &block, int filament_id, bool extrude_fill,
+                                                             float fill_height_override)
 {
     const float fill_width      = tool_line_width(size_t(filament_id));
-    const float slab_height     = block.layer_heights.empty() ? m_layer_height : block.layer_heights[m_cur_layer_id];
+    const float slab_height     = (fill_height_override > WT_EPSILON)
+        ? fill_height_override
+        : (block.layer_heights.empty() ? m_layer_height : block.layer_heights[m_cur_layer_id]);
     const float filament_e_flow = extrusion_flow_for(size_t(filament_id), slab_height, fill_width);
     const bool  first_layer     = is_first_layer_for_slab(slab_height);
 
@@ -6921,8 +7589,10 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_bambu(const WipeTowerBlock 
     const bool toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
     std::vector<Vec2f> finish_rect_wipe_path;
 
-    const float raw_block_d    = decode_block_nozzle(block.block_key);
-    const float block_nozzle_d = raw_block_d > WT_EPSILON ? raw_block_d : tool_nozzle_diameter(size_t(filament_id));
+    const bool  block_is_fine  = is_fine_block_nozzle(decode_block_nozzle(block.block_key));
+    const float block_nozzle_d = block_is_fine
+        ? 0.2f
+        : std::max(bucket_max_nozzle_diameter(block.block_key), tool_nozzle_diameter(size_t(filament_id)));
     emit_fill_box_grid_bambu(writer, fill_box, fill_width, capped_width, block_nozzle_d, slab_height, feedrate, first_layer,
                              true, extrude_fill, solid_infill,
                              retract_length, retract_speed, travel_speed, finish_rect_wipe_path);
@@ -6952,7 +7622,8 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_bambu(const WipeTowerBlock 
 }
 
 WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTowerBlock &block, int filament_id,
-                                                                   bool /*extrude_fill*/, WipeTowerLayerType layer_type)
+                                                                   bool /*extrude_fill*/, WipeTowerLayerType layer_type,
+                                                                   bool force_outside_entry, bool force_slow)
 {
     const float fill_width  = tool_line_width(size_t(filament_id));
     const float slab_height = block.layer_heights.empty() ? m_layer_height : block.layer_heights[m_cur_layer_id];
@@ -6986,7 +7657,8 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
     writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Tower_Start) + "\n");
 
     float feedrate = calc_tower_feedrate_bambu(size_t(filament_id), e_flow, first_layer, false);
-    if (layer_type == WipeTowerLayerType::Contact || layer_type == WipeTowerLayerType::Contact_UP)
+    if (layer_type == WipeTowerLayerType::Contact || layer_type == WipeTowerLayerType::Contact_UP ||
+        force_outside_entry || force_slow)
         feedrate = std::min(feedrate, 20.f * 60.f);
 
     const float avail_h = env_y1 - env_y0;
@@ -7012,40 +7684,41 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
 
     const bool  toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
     const float grid_depth           = spacing * float(n - 1);
-    const WallEntryDir dir           = get_wall_entry_dir(int(m_cur_layer_id));
-    Vec2f       initial_pos(dir.is_left ? fill_box.ld.x() : fill_box.rd.x(), dir.from_top ? y_first + grid_depth : y_first);
-    m_left_to_right = dir.is_left;
-    bool up_to_down = dir.from_top;
-
-    const float left  = fill_box.lu.x();
-    const float right = fill_box.ru.x();
+    const float left                 = fill_box.lu.x();
+    const float right                = fill_box.ru.x();
     writer.append(";--------------------\n"
                   "; CP EMPTY GRID START\n")
           .comment_with_value(" layer #", m_num_layer_changes + 1);
 
-    const bool is_full_block = std::abs(block.cur_depth - block.start_depth) < EPSILON;
-    const bool do_interface  = is_full_block && layer_type == WipeTowerLayerType::Contact &&
-                               m_enable_tower_interface_features && !first_layer;
-    if (do_interface) {
-        const float pre_dist = m_filpar[m_current_tool].tower_interface_pre_extrusion_dist;
-        if (pre_dist > WT_EPSILON)
-            initial_pos = offset_pos_outside_tower(initial_pos, pre_dist);
-    }
+    const bool do_outside_entry = !first_layer &&
+        (force_outside_entry || (layer_type == WipeTowerLayerType::Contact && m_enable_tower_interface_features));
+    const bool do_interface_temp = !first_layer && m_enable_tower_interface_features &&
+        layer_type == WipeTowerLayerType::Contact;
+    const BambuWipeEntry solid_entry = resolve_bambu_solid_block_entry(
+        m_current_tool, left, right, y_first, y_first + grid_depth, do_outside_entry);
+    Vec2f initial_pos = solid_entry.start_pos;
+    m_left_to_right   = solid_entry.is_left;
+    bool up_to_down   = solid_entry.from_top;
 
     // Position the nozzle outside the tower before M109 and suspended pre-extrusion so we never drool onto the tower.
     writer.set_initial_position(initial_pos, m_wipe_tower_width, m_wipe_tower_depth, m_internal_rotation);
 
-    const bool is_outside_tower = initial_pos.x() < -WT_EPSILON || initial_pos.x() > m_wipe_tower_width + WT_EPSILON;
+    const bool is_outside_tower = solid_entry.is_left ? (initial_pos.x() < solid_entry.wall_x - WT_EPSILON)
+                                                      : (initial_pos.x() > solid_entry.wall_x + WT_EPSILON);
     const int  base_temp        = first_layer ? m_filpar[m_current_tool].first_layer_temperature
                                               : m_filpar[m_current_tool].temperature;
     const int  interface_temp   = m_filpar[m_current_tool].interface_print_temperature;
-    if (do_interface && is_outside_tower) {
+    if (do_interface_temp && is_outside_tower) {
         if (interface_temp > 0 && interface_temp != base_temp) {
             writer.set_extruder_temp(interface_temp, true);
             if (m_enable_tower_interface_cooldown_during_tower)
                 writer.set_extruder_temp(base_temp, false);
         }
-        writer.retract(-(m_filpar[m_current_tool].tower_interface_pre_extrusion_length + 2.f), 100.f);
+    }
+    if (do_outside_entry && is_outside_tower && m_current_tool < m_filpar.size()) {
+        const float pre_len = m_filpar[m_current_tool].tower_interface_pre_extrusion_length;
+        if (pre_len > 0.f)
+            writer.retract(-pre_len, 100.f);
     }
 
     for (int i = 0; i < n; ++i) {
@@ -7057,7 +7730,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
         m_left_to_right = !m_left_to_right;
         writer.extrude(writer.x(), writer.y() + spacing * (up_to_down ? -1.f : 1.f), feedrate);
     }
-    if (do_interface && is_outside_tower && !m_enable_tower_interface_cooldown_during_tower &&
+    if (do_interface_temp && is_outside_tower && !m_enable_tower_interface_cooldown_during_tower &&
         interface_temp > 0 && interface_temp != base_temp) {
         writer.set_extruder_temp(base_temp, false);
     }
@@ -7083,12 +7756,392 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
     return result;
 }
 
+void WipeTower2::plan_bambu_block_fills(int wall_filament)
+{
+    m_planned_block_fills.assign(m_plan.size(), {});
+    if (m_plan.empty())
+        return;
+
+    const size_t saved_cur_layer_id = m_cur_layer_id;
+    const int    first_printed_lid  = first_printed_layer_idx();
+
+    auto is_dissimilar_fill = [&](int prev_cat, int prev_tool, int cur_fid) {
+        if (cur_fid < 0)
+            return false;
+        if (prev_cat >= 0 && get_filament_category(cur_fid) != prev_cat)
+            return true;
+        if (prev_tool >= 0 && prev_tool != cur_fid &&
+            size_t(prev_tool) < m_filpar.size() && size_t(cur_fid) < m_filpar.size() &&
+            !m_filpar[prev_tool].material.empty() && !m_filpar[cur_fid].material.empty() &&
+            !boost::iequals(m_filpar[prev_tool].material, m_filpar[cur_fid].material))
+            return true;
+        return false;
+    };
+
+    struct LayerSim
+    {
+        bool                           active = false;
+        float                          layer_fallback_h = 0.f;
+        int                            cur_tool_end = 0;
+        int                            wall_idx_base = -1;
+        std::unordered_map<int, float> cur_block_depth;
+        std::unordered_map<int, char>  block_had_tc;
+        std::unordered_map<int, int>   last_tc_tool_in_block;
+        std::unordered_map<int, int>   cur_layer_block_cat;
+    };
+
+    std::vector<LayerSim> sims(m_plan.size());
+    int cur_tool_scan = int(m_current_tool);
+    for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
+        const WipeTowerInfo &layer = m_plan[layer_id];
+        LayerSim            &sim   = sims[layer_id];
+        if (layer_is_skipped(layer_id) || layer.depth < m_perimeter_width - WT_EPSILON) {
+            if (!layer.tool_changes.empty())
+                cur_tool_scan = int(layer.tool_changes.back().new_tool);
+            else if (!layer.local_z_tool_changes.empty())
+                cur_tool_scan = int(layer.local_z_tool_changes.back().new_tool);
+            sim.cur_tool_end = cur_tool_scan;
+            continue;
+        }
+
+        sim.active           = true;
+        m_cur_layer_id       = size_t(layer_id);
+        sim.layer_fallback_h = (layer_id == first_printed_lid)
+            ? std::max(layer_slab_height(layer_id, layer.height), layer.z - float(tower_bed_z()))
+            : layer_slab_height(layer_id, layer.height);
+        for (const WipeTowerBlock &blk : m_wipe_tower_blocks)
+            sim.cur_block_depth[blk.block_key] = blk.start_depth;
+
+        for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
+            cur_tool_scan = int(tc.new_tool);
+            WipeTowerBlock *block = get_block_by_category(get_block_key(int(tc.new_tool), layer_id), false);
+            if (!block)
+                return;
+            WipeTowerBlock *old_block    = get_block_by_category(get_block_key(int(tc.old_tool), layer_id), false);
+            const bool      do_ramming   = (tc.ramming_depth > WT_EPSILON) && tool_has_ramming(tc.old_tool) && (old_block != nullptr);
+            const float     slab_height  = slab_height_for(int(tc.new_tool), layer_id, sim.layer_fallback_h);
+            const bool      first_layer  = is_first_layer_for_slab(slab_height);
+            const float     wipe_eff_w   = bambu_wipe_eff_width(tc.new_tool, first_layer);
+            const float     wiping_depth = tc.required_depth - tc.ramming_depth;
+            const float     wipe_box_h   = std::max(wipe_eff_w, wiping_depth);
+            if (do_ramming)
+                sim.cur_block_depth[old_block->block_key] += tc.ramming_depth;
+            sim.cur_block_depth[block->block_key]      += wipe_box_h;
+            sim.block_had_tc[block->block_key]          = 1;
+            sim.last_tc_tool_in_block[block->block_key] = int(tc.new_tool);
+            sim.cur_layer_block_cat[block->block_key]   = get_filament_category(int(tc.new_tool));
+        });
+        sim.cur_tool_end  = cur_tool_scan;
+        sim.wall_idx_base = get_wall_filament_for_layer(layer, layer_id, wall_filament);
+    }
+
+    std::unordered_map<int, int>   block_last_printed_cat;
+    std::unordered_map<int, int>   block_last_fill_cat;
+    std::unordered_map<int, int>   block_last_fill_tool;
+    std::unordered_map<int, float> block_last_fill_z;
+    for (const WipeTowerBlock &blk : m_wipe_tower_blocks)
+        block_last_fill_z[blk.block_key] = float(tower_bed_z());
+
+    for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
+        const WipeTowerInfo &layer = m_plan[layer_id];
+        const LayerSim      &sim   = sims[layer_id];
+        if (!sim.active)
+            continue;
+
+        m_cur_layer_id = size_t(layer_id);
+        const int   cur_tool         = sim.cur_tool_end;
+        const float layer_fallback_h = sim.layer_fallback_h;
+        int         wall_idx         = sim.wall_idx_base;
+
+        if (wall_idx == -1) {
+            bool need_solid = std::any_of(m_wipe_tower_blocks.begin(), m_wipe_tower_blocks.end(),
+                                          [layer_id](const WipeTowerBlock &b) {
+                                              return b.layers_type[layer_id] != WipeTowerLayerType::Normal;
+                                          });
+            if (!need_solid) {
+                for (const WipeTowerBlock &block : m_wipe_tower_blocks) {
+                    if (layer_id < int(block.layer_reserved.size()) && block.layer_reserved[layer_id])
+                        continue;
+                    const float slab_h      = block.layer_heights.empty() ? layer_fallback_h : block.layer_heights[layer_id];
+                    const bool  first_layer = is_first_layer_for_slab(slab_h);
+                    const float planned_d   = block.start_depth + band_fill_depth(block, layer_id);
+                    const auto  it_cd       = sim.cur_block_depth.find(block.block_key);
+                    const float cur_d       = (it_cd != sim.cur_block_depth.end()) ? it_cd->second : block.start_depth;
+                    if (planned_d - cur_d < tool_line_width(size_t(std::max(0, cur_tool))) - WT_EPSILON)
+                        continue;
+                    const auto it_prev_cat  = block_last_fill_cat.find(block.block_key);
+                    const auto it_prev_tool = block_last_fill_tool.find(block.block_key);
+                    const int  prev_cat     = (it_prev_cat != block_last_fill_cat.end()) ? it_prev_cat->second : -1;
+                    const int  prev_tool    = (it_prev_tool != block_last_fill_tool.end()) ? it_prev_tool->second : -1;
+                    if (!first_layer && (prev_cat >= 0 || prev_tool >= 0) && is_dissimilar_fill(prev_cat, prev_tool, cur_tool)) {
+                        need_solid = true;
+                        break;
+                    }
+                }
+            }
+            if (need_solid) {
+                wall_idx = cur_tool;
+            } else {
+                for (const WipeTowerBlock &block : m_wipe_tower_blocks) {
+                    if (layer_id < int(block.layer_reserved.size()) && block.layer_reserved[layer_id])
+                        continue;
+                    const int cur_cat = get_filament_category(cur_tool);
+                    block_last_printed_cat[block.block_key] = cur_cat;
+                    block_last_fill_cat[block.block_key]    = cur_cat;
+                    block_last_fill_tool[block.block_key]   = cur_tool;
+                    block_last_fill_z[block.block_key]      = layer.z;
+                }
+                continue;
+            }
+        }
+
+        auto can_carry_band = [&](int filament_id, const WipeTowerBlock &blk, int probe_lid, int probe_wall_idx) {
+            if (filament_id < 0)
+                return false;
+            const auto &psim       = sims[probe_lid];
+            const auto &player     = m_plan[probe_lid];
+            const bool  own_bucket = same_block_bucket(filament_id, blk.block_key);
+            const bool  had_tc     = psim.block_had_tc.count(blk.block_key) != 0;
+            bool        found      = false;
+            for_each_layer_tc(player.local_z_tool_changes, player.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
+                if (int(tc.new_tool) == filament_id)
+                    found = true;
+                else if ((!had_tc || own_bucket) && int(tc.old_tool) == filament_id)
+                    found = true;
+            });
+            if (found)
+                return true;
+            return filament_id == probe_wall_idx;
+        };
+
+        auto can_defer_rear_fill = [&](const WipeTowerBlock &block, float cur_d, int prev_cat, int prev_tool, float last_z) -> bool {
+            if (cur_d <= block.start_depth + WT_EPSILON || (prev_cat < 0 && prev_tool < 0))
+                return false;
+            float max_cur_d_along_span = cur_d;
+            for (int next_lid = layer_id + 1; next_lid < int(m_plan.size()) && next_lid <= layer_id + 4; ++next_lid) {
+                const LayerSim &nsim = sims[next_lid];
+                if (!nsim.active)
+                    continue;
+                if (next_lid < int(block.layer_reserved.size()) && block.layer_reserved[next_lid])
+                    continue;
+                const auto  it_ncd       = nsim.cur_block_depth.find(block.block_key);
+                const float n_cur_d      = (it_ncd != nsim.cur_block_depth.end()) ? it_ncd->second : block.start_depth;
+                const float n_planned_d  = block.start_depth + band_fill_depth(block, next_lid);
+                if (n_planned_d - n_cur_d < m_perimeter_width - WT_EPSILON)
+                    return false;
+                if (max_cur_d_along_span > n_cur_d + WT_EPSILON)
+                    return false;
+
+                const float span_h = m_plan[next_lid].z - last_z;
+                if (span_h <= WT_EPSILON)
+                    return false;
+
+                const auto &nlayer = m_plan[next_lid];
+                int         n_wall = (nsim.wall_idx_base != -1) ? nsim.wall_idx_base : nsim.cur_tool_end;
+                std::vector<int> ncands;
+                auto add_ncand = [&](int fid) {
+                    if (fid >= 0 && same_block_bucket(fid, block.block_key) &&
+                        std::find(ncands.begin(), ncands.end(), fid) == ncands.end())
+                        ncands.push_back(fid);
+                };
+                if (nlayer.tool_changes.empty() && nlayer.local_z_tool_changes.empty()) {
+                    add_ncand(nsim.cur_tool_end);
+                } else {
+                    add_ncand(int(nlayer.first_old_tool()));
+                    for_each_layer_tc(nlayer.local_z_tool_changes, nlayer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
+                        add_ncand(int(tc.old_tool));
+                        add_ncand(int(tc.new_tool));
+                    });
+                }
+                for (int cid : ncands) {
+                    if (is_tpu_filament(cid) || is_dissimilar_fill(prev_cat, prev_tool, cid))
+                        continue;
+                    if (!can_carry_band(cid, block, next_lid, n_wall))
+                        continue;
+                    if (!filament_can_print_height(cid, span_h))
+                        continue;
+                    if (n_planned_d - n_cur_d < tool_line_width(size_t(cid)) - WT_EPSILON)
+                        continue;
+                    return true;
+                }
+                max_cur_d_along_span = std::max(max_cur_d_along_span, n_cur_d);
+            }
+            return false;
+        };
+
+        for (const WipeTowerBlock &block : m_wipe_tower_blocks) {
+            if (layer_id < int(block.layer_reserved.size()) && block.layer_reserved[layer_id])
+                continue;
+            const auto  it_cd         = sim.cur_block_depth.find(block.block_key);
+            const float cur_d         = (it_cd != sim.cur_block_depth.end()) ? it_cd->second : block.start_depth;
+            const float planned_depth = block.start_depth + band_fill_depth(block, layer_id);
+            if (planned_depth - cur_d < m_perimeter_width - WT_EPSILON) {
+                if (const auto it_tc = sim.last_tc_tool_in_block.find(block.block_key); it_tc != sim.last_tc_tool_in_block.end()) {
+                    block_last_fill_cat[block.block_key]  = get_filament_category(it_tc->second);
+                    block_last_fill_tool[block.block_key] = it_tc->second;
+                }
+                block_last_fill_z[block.block_key] = layer.z;
+                continue;
+            }
+
+            const auto it_prev_cat  = block_last_fill_cat.find(block.block_key);
+            const auto it_prev_tool = block_last_fill_tool.find(block.block_key);
+            const int  prev_cat     = (it_prev_cat != block_last_fill_cat.end()) ? it_prev_cat->second : -1;
+            const int  prev_tool    = (it_prev_tool != block_last_fill_tool.end()) ? it_prev_tool->second : -1;
+
+            bool block_solid = block.layers_type[layer_id] == WipeTowerLayerType::Contact ||
+                               block.layers_type[layer_id] == WipeTowerLayerType::Contact_UP ||
+                               block.layers_type[layer_id] == WipeTowerLayerType::Solid;
+            int finish_layer_filament = get_block_fill_filament(layer, layer_id, block, wall_idx, prev_cat);
+            const float blk_h = (layer_id < int(block.layer_heights.size()) && block.layer_heights[layer_id] > WT_EPSILON)
+                ? block.layer_heights[layer_id] : layer_fallback_h;
+            if (finish_layer_filament < 0) {
+                for_each_layer_tc(layer.local_z_tool_changes, layer.tool_changes, [&](const WipeTowerInfo::ToolChange &tc) {
+                    if (finish_layer_filament < 0 && filament_can_print_height(int(tc.new_tool), blk_h))
+                        finish_layer_filament = int(tc.new_tool);
+                });
+                if (finish_layer_filament < 0 && wall_idx >= 0)
+                    finish_layer_filament = wall_idx;
+            }
+            if (finish_layer_filament < 0)
+                continue;
+
+            if (!can_carry_band(finish_layer_filament, block, layer_id, wall_idx)) {
+                const bool same_bucket_only = merged_fill_active();
+                auto       may_fill         = [&](int fid) {
+                    return !same_bucket_only || same_block_bucket(fid, block.block_key);
+                };
+                int fallback = -1;
+                for (const auto &tc : layer.tool_changes)
+                    if (filament_can_print_height(int(tc.new_tool), blk_h) && may_fill(int(tc.new_tool))) {
+                        fallback = int(tc.new_tool);
+                        break;
+                    }
+                if (fallback < 0) {
+                    for (const auto &tc : layer.local_z_tool_changes)
+                        if (filament_can_print_height(int(tc.new_tool), blk_h) && may_fill(int(tc.new_tool))) {
+                            fallback = int(tc.new_tool);
+                            break;
+                        }
+                }
+                if (fallback < 0 && can_carry_band(wall_idx, block, layer_id, wall_idx) && may_fill(wall_idx))
+                    fallback = wall_idx;
+                if (fallback < 0 && !layer.tool_changes.empty() && may_fill(int(layer.tool_changes.back().new_tool)))
+                    fallback = int(layer.tool_changes.back().new_tool);
+                if (fallback < 0 && !layer.local_z_tool_changes.empty() && may_fill(int(layer.local_z_tool_changes.back().new_tool)))
+                    fallback = int(layer.local_z_tool_changes.back().new_tool);
+                if (fallback < 0) {
+                    for (const auto &tc : layer.tool_changes)
+                        if (filament_can_print_height(int(tc.new_tool), blk_h)) {
+                            fallback = int(tc.new_tool);
+                            break;
+                        }
+                    if (fallback < 0) {
+                        for (const auto &tc : layer.local_z_tool_changes)
+                            if (filament_can_print_height(int(tc.new_tool), blk_h)) {
+                                fallback = int(tc.new_tool);
+                                break;
+                            }
+                    }
+                    if (fallback < 0 && can_carry_band(wall_idx, block, layer_id, wall_idx))
+                        fallback = wall_idx;
+                    if (fallback < 0 && !layer.tool_changes.empty())
+                        fallback = int(layer.tool_changes.back().new_tool);
+                    if (fallback < 0 && !layer.local_z_tool_changes.empty())
+                        fallback = int(layer.local_z_tool_changes.back().new_tool);
+                    if (fallback >= 0) {
+                        const auto it_support_cat     = block_last_printed_cat.find(block.block_key);
+                        const bool dissimilar_support = (it_support_cat != block_last_printed_cat.end())
+                            ? (get_filament_category(fallback) != it_support_cat->second)
+                            : !same_block_bucket(fallback, block.block_key);
+                        if (m_semm || dissimilar_support)
+                            block_solid = true;
+                    }
+                }
+                if (fallback < 0)
+                    continue;
+                finish_layer_filament = fallback;
+            }
+
+            if (planned_depth - cur_d < tool_line_width(size_t(finish_layer_filament)) - WT_EPSILON) {
+                if (const auto it_tc = sim.last_tc_tool_in_block.find(block.block_key); it_tc != sim.last_tc_tool_in_block.end()) {
+                    block_last_fill_cat[block.block_key]  = get_filament_category(it_tc->second);
+                    block_last_fill_tool[block.block_key] = it_tc->second;
+                }
+                block_last_fill_z[block.block_key] = layer.z;
+                continue;
+            }
+
+            const bool first_layer          = is_first_layer_for_slab(blk_h);
+            const bool dissimilar_rear_fill = !first_layer && (prev_cat >= 0 || prev_tool >= 0) &&
+                                              is_dissimilar_fill(prev_cat, prev_tool, finish_layer_filament);
+            if (dissimilar_rear_fill &&
+                can_defer_rear_fill(block, cur_d, prev_cat, prev_tool, block_last_fill_z[block.block_key])) {
+                PlannedBlockFill deferred_fill;
+                deferred_fill.active   = false;
+                deferred_fill.deferred = true;
+                m_planned_block_fills[layer_id][block.block_key] = deferred_fill;
+                continue;
+            }
+
+            if (dissimilar_rear_fill)
+                block_solid = true;
+
+            const bool allow_portals = (m_use_gap_wall || m_enable_tower_interface_features);
+            const bool is_contact    = (block.layers_type[layer_id] == WipeTowerLayerType::Contact);
+            bool       use_outside   = false;
+            int        portal_layers = 1;
+            if (!first_layer && allow_portals) {
+                if (is_contact && m_enable_tower_interface_features) {
+                    use_outside   = true;
+                    portal_layers = 4;
+                } else if (dissimilar_rear_fill) {
+                    use_outside   = true;
+                    portal_layers = 1;
+                }
+            }
+
+            float fill_h_override = 0.f;
+            if (!first_layer) {
+                const float span_h = layer.z - block_last_fill_z[block.block_key];
+                if (span_h > blk_h + WT_EPSILON && filament_can_print_height(finish_layer_filament, span_h))
+                    fill_h_override = span_h;
+            }
+
+            PlannedBlockFill pfill;
+            pfill.filament_id       = finish_layer_filament;
+            pfill.active            = true;
+            pfill.use_solid         = block_solid;
+            pfill.slow_solid        = dissimilar_rear_fill || is_contact ||
+                                      (block.layers_type[layer_id] == WipeTowerLayerType::Contact_UP);
+            pfill.use_outside_entry = use_outside;
+            pfill.portal_layers     = portal_layers;
+            pfill.fill_height       = fill_h_override;
+            m_planned_block_fills[layer_id][block.block_key] = pfill;
+
+            block_last_fill_cat[block.block_key]  = get_filament_category(finish_layer_filament);
+            block_last_fill_tool[block.block_key] = finish_layer_filament;
+            block_last_fill_z[block.block_key]    = layer.z;
+        }
+
+        for (const auto &kv : sim.cur_layer_block_cat)
+            block_last_printed_cat[kv.first] = kv.second;
+        for (const auto &kv : m_planned_block_fills[layer_id]) {
+            if (kv.second.active && sim.cur_layer_block_cat.find(kv.first) == sim.cur_layer_block_cat.end())
+                block_last_printed_cat[kv.first] = get_filament_category(kv.second.filament_id);
+        }
+    }
+
+    m_cur_layer_id = saved_cur_layer_id;
+}
+
 void WipeTower2::plan_tower_bambu()
 {
     m_internal_rotation = 0.f;
     m_y_shift           = 0.f;
     m_extra_spacing     = 1.f;
     m_wipe_tower_height = m_plan.empty() ? 0.f : m_plan.back().z;
+    build_effective_filament_categories();
 
     // Recompute active nozzle extremes and planning perimeter width strictly from tools actually used
     // in m_plan (so an unused 0.8 mm extruder slot never over-insets usable wipe width).
@@ -7128,6 +8181,7 @@ void WipeTower2::plan_tower_bambu()
             m_plan_perimeter_width = used_max_w;
             m_mixed_diameter       = used_max_d > used_min_d + WT_EPSILON;
         }
+        m_used_tools_in_plan = std::move(used_tools);
     }
 
     if (m_min_nozzle_diameter > 0.f)
@@ -7251,11 +8305,14 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
     m_old_temperature = -1;
 
     const int wall_filament = get_wall_filament_for_all_layer();
+    plan_bambu_block_fills(wall_filament);
     m_wall_skip_points.clear();
-    if (m_use_gap_wall)
+    if (m_use_gap_wall || m_enable_tower_interface_features)
         get_all_wall_skip_points(wall_filament);
 
+    std::unordered_map<int, int> block_last_printed_cat;
     for (int layer_id = 0; layer_id < int(m_plan.size()); ++layer_id) {
+        std::unordered_map<int, int> cur_layer_block_cat;
         m_layer_info = m_plan.begin() + ptrdiff_t(layer_id);
         const WipeTowerInfo &layer = m_plan[layer_id];
         reset_block_status();
@@ -7304,8 +8361,13 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                                         m_wall_slab_height[layer_id] : m_layer_height;
 
         if (wall_idx == -1) {
-            const bool need_solid = std::any_of(m_wipe_tower_blocks.begin(), m_wipe_tower_blocks.end(),
-                                                [&](const WipeTowerBlock &b) { return b.layers_type[m_cur_layer_id] != WipeTowerLayerType::Normal; });
+            bool need_solid = std::any_of(m_wipe_tower_blocks.begin(), m_wipe_tower_blocks.end(),
+                                          [&](const WipeTowerBlock &b) { return b.layers_type[m_cur_layer_id] != WipeTowerLayerType::Normal; });
+            if (!need_solid && m_cur_layer_id < m_planned_block_fills.size()) {
+                need_solid = std::any_of(m_planned_block_fills[m_cur_layer_id].begin(),
+                                         m_planned_block_fills[m_cur_layer_id].end(),
+                                         [](const auto &kv) { return kv.second.active && kv.second.use_solid; });
+            }
             if (need_solid) {
                 wall_idx = int(m_current_tool);
             } else {
@@ -7314,6 +8376,8 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                 for (WipeTowerBlock &block : m_wipe_tower_blocks) {
                     block.finish_depth[m_cur_layer_id] = (!dense_fill || block.layer_reserved[m_cur_layer_id])
                         ? block.start_depth : block.start_depth + band_fill_depth(block, int(m_cur_layer_id));
+                    if (!block.layer_reserved[m_cur_layer_id])
+                        cur_layer_block_cat[block.block_key] = get_filament_category(int(m_current_tool));
                 }
             }
         }
@@ -7327,10 +8391,13 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                 finish_layer_tcr = finish_layer_bambu(extrude_outer_wall, false, false, wall_height, wall_reserved);
 
             const auto *blk      = get_block_by_category(get_block_key(int(local_z_tc.new_tool), int(m_cur_layer_id)), false);
-            const bool  solid_tc = blk && blk->layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact;
+            const bool  solid_tc = m_enable_tower_interface_features && blk &&
+                                   blk->layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact;
             m_active_local_z_tool_change = &local_z_tc;
             local_z_layer_result.emplace_back(tool_change_bambu(local_z_tc.new_tool, solid_tc, false, &local_z_tc));
             m_active_local_z_tool_change = nullptr;
+            if (blk)
+                cur_layer_block_cat[blk->block_key] = get_filament_category(int(local_z_tc.new_tool));
             if (!(j == 0 && int(local_z_tc.old_tool) == wall_idx) && wall_idx != -1 && !this->layer_finished() &&
                 int(local_z_tc.new_tool) == wall_idx) {
                 finish_layer_tcr                = finish_layer_bambu(extrude_outer_wall, false, false, wall_height, wall_reserved);
@@ -7347,8 +8414,11 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                 finish_layer_tcr = finish_layer_bambu(extrude_outer_wall, false, false, wall_height, wall_reserved);
 
             const auto *blk      = get_block_by_category(get_block_key(int(tc.new_tool), int(m_cur_layer_id)), false);
-            const bool  solid_tc = blk && blk->layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact;
+            const bool  solid_tc = m_enable_tower_interface_features && blk &&
+                                   blk->layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact;
             layer_result.emplace_back(tool_change_bambu(tc.new_tool, solid_tc, false, &tc));
+            if (blk)
+                cur_layer_block_cat[blk->block_key] = get_filament_category(int(tc.new_tool));
 
             if (!(i == 0 && int(tc.old_tool) == wall_idx) && !this->layer_finished() && int(tc.new_tool) == wall_idx) {
                 finish_layer_tcr        = finish_layer_bambu(extrude_outer_wall, false, false, wall_height, wall_reserved);
@@ -7379,7 +8449,26 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                 bool block_solid = block.layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact ||
                                    block.layers_type[m_cur_layer_id] == WipeTowerLayerType::Contact_UP ||
                                    block.layers_type[m_cur_layer_id] == WipeTowerLayerType::Solid;
-                int finish_layer_filament = get_block_fill_filament(layer, int(m_cur_layer_id), block, wall_idx);
+                bool  block_force_outside = false;
+                bool  block_force_slow    = false;
+                float block_fill_height   = 0.f;
+                int   finish_layer_filament = -1;
+                if (m_cur_layer_id < m_planned_block_fills.size()) {
+                    const auto it_pf = m_planned_block_fills[m_cur_layer_id].find(block.block_key);
+                    if (it_pf != m_planned_block_fills[m_cur_layer_id].end()) {
+                        if (it_pf->second.deferred)
+                            continue;
+                        if (it_pf->second.active) {
+                            finish_layer_filament = it_pf->second.filament_id;
+                            block_solid           = it_pf->second.use_solid;
+                            block_force_outside   = it_pf->second.use_outside_entry;
+                            block_force_slow      = it_pf->second.slow_solid;
+                            block_fill_height     = it_pf->second.fill_height;
+                        }
+                    }
+                }
+                if (finish_layer_filament < 0)
+                    finish_layer_filament = get_block_fill_filament(layer, int(m_cur_layer_id), block, wall_idx);
                 if (finish_layer_filament < 0) {
                     for (const auto &tcr : layer_result)
                         if (filament_can_print_height(tcr.new_tool, block.layer_heights[m_cur_layer_id])) {
@@ -7405,24 +8494,24 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                     if (std::any_of(layer_result.begin(), layer_result.end(),
                                     [filament_id](const WipeTower::ToolChangeResult &tcr) { return tcr.new_tool == filament_id; }))
                         return true;
-                    const bool own_cat = get_filament_category(filament_id) == decode_block_category(block.block_key);
-                    if ((block.last_filament_change_id == -1 || own_cat) &&
+                    const bool own_bucket = same_block_bucket(filament_id, block.block_key);
+                    if ((block.last_filament_change_id == -1 || own_bucket) &&
                         std::any_of(layer_result.begin(), layer_result.end(),
                                     [filament_id](const WipeTower::ToolChangeResult &tcr) { return tcr.initial_tool == filament_id; }))
                         return true;
                     if (std::any_of(local_z_layer_result.begin(), local_z_layer_result.end(),
                                     [filament_id](const WipeTower::ToolChangeResult &tcr) { return tcr.new_tool == filament_id; }))
                         return true;
-                    if ((block.last_filament_change_id == -1 || own_cat) &&
+                    if ((block.last_filament_change_id == -1 || own_bucket) &&
                         std::any_of(local_z_layer_result.begin(), local_z_layer_result.end(),
                                     [filament_id](const WipeTower::ToolChangeResult &tcr) { return tcr.initial_tool == filament_id; }))
                         return true;
                     return this->layer_finished() && finish_layer_tcr.new_tool == filament_id;
                 };
                 if (!can_carry_band(finish_layer_filament)) {
-                    const bool same_cat_only = merged_fill_active();
-                    auto       may_fill      = [&](int fid) {
-                        return !same_cat_only || get_filament_category(fid) == decode_block_category(block.block_key);
+                    const bool same_bucket_only = merged_fill_active();
+                    auto       may_fill         = [&](int fid) {
+                        return !same_bucket_only || same_block_bucket(fid, block.block_key);
                     };
                     int fallback = -1;
                     for (const auto &tcr : layer_result)
@@ -7462,8 +8551,14 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                             fallback = layer_result.back().new_tool;
                         if (fallback < 0 && !local_z_layer_result.empty())
                             fallback = local_z_layer_result.back().new_tool;
-                        if (fallback >= 0 && (m_semm || get_filament_category(fallback) != decode_block_category(block.block_key)))
-                            block_solid = true;
+                        if (fallback >= 0) {
+                            const auto it_support_cat = block_last_printed_cat.find(block.block_key);
+                            const bool dissimilar_support = (it_support_cat != block_last_printed_cat.end())
+                                ? (get_filament_category(fallback) != it_support_cat->second)
+                                : !same_block_bucket(fallback, block.block_key);
+                            if (m_semm || dissimilar_support)
+                                block_solid = true;
+                        }
                     }
                     if (fallback < 0)
                         continue;
@@ -7474,8 +8569,11 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                     continue;
 
                 WipeTower::ToolChangeResult finish_block_tcr = block_solid
-                    ? finish_block_solid_bambu(block, finish_layer_filament, layer.extruder_fill, block.layers_type[m_cur_layer_id])
-                    : finish_block_bambu(block, finish_layer_filament, layer.extruder_fill);
+                    ? finish_block_solid_bambu(block, finish_layer_filament, layer.extruder_fill, block.layers_type[m_cur_layer_id],
+                                               block_force_outside, block_force_slow)
+                    : finish_block_bambu(block, finish_layer_filament, layer.extruder_fill, block_fill_height);
+                if (cur_layer_block_cat.find(block.block_key) == cur_layer_block_cat.end())
+                    cur_layer_block_cat[block.block_key] = get_filament_category(finish_layer_filament);
 
                 if (m_merged_slabs_active) {
                     const bool dense_fill = block_solid || (m_adhesion && is_first_layer_for_slab(block.layer_heights[m_cur_layer_id]));
@@ -7493,8 +8591,8 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                         has_inserted = true;
                     }
                 }
-                const bool own_cat_fill = get_filament_category(finish_layer_filament) == decode_block_category(block.block_key);
-                if ((block.last_filament_change_id == -1 || own_cat_fill) && !has_inserted) {
+                const bool own_bucket_fill = same_block_bucket(finish_layer_filament, block.block_key);
+                if ((block.last_filament_change_id == -1 || own_bucket_fill) && !has_inserted) {
                     auto nc_iter = std::find_if(layer_result.begin(), layer_result.end(),
                                                 [&](const WipeTower::ToolChangeResult &item) { return item.initial_tool == finish_layer_filament; });
                     if (nc_iter != layer_result.end()) {
@@ -7511,7 +8609,7 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
                         has_inserted = true;
                     }
                 }
-                if ((block.last_filament_change_id == -1 || own_cat_fill) && !has_inserted) {
+                if ((block.last_filament_change_id == -1 || own_bucket_fill) && !has_inserted) {
                     auto lz_nc_iter = std::find_if(local_z_layer_result.begin(), local_z_layer_result.end(),
                                                    [&](const WipeTower::ToolChangeResult &item) {
                                                        return item.initial_tool == finish_layer_filament;
@@ -7574,6 +8672,9 @@ void WipeTower2::generate_bambu(std::vector<std::vector<WipeTower::ToolChangeRes
 
         if (!layer_result.empty() || !local_z_layer_result.empty())
             m_first_tower_layer = false;
+
+        for (const auto &kv : cur_layer_block_cat)
+            block_last_printed_cat[kv.first] = kv.second;
 
         result.emplace_back(std::move(layer_result));
         local_z_result.emplace_back(std::move(local_z_layer_result));
@@ -7724,7 +8825,7 @@ std::vector<std::pair<float, float>> WipeTower2::get_z_and_depth_pairs() const
 }
 
 
-Polygon WipeTower2::generate_rib_polygon(const WipeTower::box_coordinates& wt_box)
+Polygon WipeTower2::generate_rib_polygon(const WipeTower::box_coordinates& wt_box) const
 {
     coord_t diagonal_width = scaled(m_rib_width) / 2;
     float   a = this->m_wipe_tower_width, b = this->m_wipe_tower_depth;

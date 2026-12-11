@@ -349,6 +349,26 @@ private:
         float height{0.f};
     };
 
+    struct PlannedBlockFill
+    {
+        int   filament_id       = -1;
+        bool  active            = false;
+        bool  deferred          = false;
+        bool  use_solid         = false;
+        bool  slow_solid        = false;
+        bool  use_outside_entry = false;
+        int   portal_layers     = 1;
+        float fill_height       = 0.f;
+    };
+
+    static inline bool is_fine_block_nozzle(float diameter)
+    {
+        return diameter > 0.f && diameter <= 0.25f;
+    }
+    static inline float block_bucket_nozzle(float diameter)
+    {
+        return is_fine_block_nozzle(diameter) ? 0.2f : 0.4f;
+    }
     static int encode_block_key(int category, float nozzle_diameter, int lane)
     {
         const int diam_units = std::min(0x3F, int(nozzle_diameter / 0.05f + 0.5f));
@@ -368,6 +388,7 @@ private:
     float m_first_layer_flow_ratio{1.f};
     float m_extra_spacing{1.f};
     std::vector<int> m_filament_categories;
+    std::vector<int> m_effective_filament_categories;
 
     std::vector<std::vector<BlockDepthInfo>>   m_all_layers_depth;
     std::vector<WipeTowerBlock>                m_wipe_tower_blocks;
@@ -388,6 +409,7 @@ private:
     // Per plan layer: index among the layers that are really printed (skipped layers excluded).
     std::vector<int>                           m_layer_printed_step;
     std::vector<std::vector<WallSkipPoint>>    m_wall_skip_points;
+    std::vector<std::unordered_map<int, PlannedBlockFill>> m_planned_block_fills;
     // Per layer, per toolchange (for_each_layer_tc order): 1 when the layer's outer wall has already been
     // printed when this toolchange runs. Only those toolchanges can actually hit the wall.
     std::vector<std::vector<uint8_t>>          m_tc_after_wall;
@@ -421,6 +443,7 @@ private:
     // First appearance of a tool on the tower: toolchangers do not run a filament load (no E10), so the
     // first wipe line gets a small extra extrusion to fill the cavity left by oozing during preheat.
     std::vector<unsigned char>      m_tool_appeared;
+    std::vector<unsigned char>      m_used_tools_in_plan;
 
     // -- Multi nozzle diameter tool helpers ------------------------------------------------
     float tool_nozzle_diameter(size_t tool) const
@@ -460,9 +483,11 @@ private:
     float outer_wall_half_width() const { return 0.5f * plan_width(); }
     float outer_wall_width_for_plan_layer(int layer_id, float slab_h) const;
     float outer_wall_width_for_z_span(float z_bot, float z_top) const;
+    float bucket_max_nozzle_diameter(int block_key) const;
+    float bucket_min_nozzle_diameter(int block_key) const;
     float block_line_width(int block_key) const
     {
-        const float diam = decode_block_nozzle(block_key);
+        const float diam = bucket_max_nozzle_diameter(block_key);
         return diam > WT_EPSILON ? tower_line_width_for_diameter(diam) : m_perimeter_width;
     }
     float bambu_wipe_eff_width(size_t tool, bool first_layer) const
@@ -665,8 +690,17 @@ private:
     bool  is_tpu_filament(int filament_id) const;
     bool  is_petg_filament(int filament_id) const;
     int   get_filament_category(int filament_id) const;
+    void  build_effective_filament_categories();
     int   get_block_key(int filament_id, int layer_id) const;
-    int   get_gap_key(int filament_id) const { return get_block_key(filament_id, -1); }
+    int   get_gap_key(int filament_id) const
+    {
+        const float d = tool_nozzle_diameter(size_t(std::max(0, filament_id)));
+        return encode_block_key(0, block_bucket_nozzle(d), 0);
+    }
+    bool  same_block_bucket(int filament_id, int block_key) const
+    {
+        return filament_id >= 0 && get_gap_key(filament_id) == (block_key & ~0xF);
+    }
     WipeTowerBlock *get_block_by_category(int block_key, bool create);
     void  add_depth_to_block(int filament_id, int block_key, float depth, bool is_ramming = false);
     void  reset_block_status();
@@ -705,9 +739,12 @@ private:
     bool  can_print_base_layers(int filament_id) const;
     int   get_wall_filament_for_all_layer() const;
     int   get_wall_filament_for_layer(const WipeTowerInfo &layer, int layer_id, int wall_filament) const;
+    int   get_skeleton_filament_for_block(const WipeTowerBlock &block, int wall_filament) const;
     int   same_category_filler(const WipeTowerInfo &layer, int block_key) const;
-    int   block_fill_filament_base(const WipeTowerInfo &layer, int layer_id, const WipeTowerBlock &block, int wall_filament) const;
-    int   get_block_fill_filament(const WipeTowerInfo &layer, int layer_id, const WipeTowerBlock &block, int wall_filament) const;
+    int   block_fill_filament_base(const WipeTowerInfo &layer, int layer_id, const WipeTowerBlock &block, int wall_filament,
+                                   int prev_fill_cat = -1) const;
+    int   get_block_fill_filament(const WipeTowerInfo &layer, int layer_id, const WipeTowerBlock &block, int wall_filament,
+                                  int prev_fill_cat = -1) const;
     float wipe_y_spacing_bambu(size_t tool, float layer_height, bool first_layer, bool solid_toolchange, float extra_spacing = 1.f) const;
     WipeTower::box_coordinates align_perimeter(const WipeTower::box_coordinates &perimeter_box) const;
     int   brim_chamfer_loops_num(float layer_height, bool first_layer, int dist_to_first, float line_width) const;
@@ -715,11 +752,37 @@ private:
                                                   const WipeTowerInfo::ToolChange *tc_ptr = nullptr);
     WipeTower::ToolChangeResult finish_layer_bambu(bool extrude_perimeter, bool extrude_fill, bool extrude_fill_wall,
                                                    float wall_height, bool wall_reserved);
-    WipeTower::ToolChangeResult finish_block_bambu(const WipeTowerBlock &block, int filament_id, bool extrude_fill);
+    WipeTower::ToolChangeResult finish_block_bambu(const WipeTowerBlock &block, int filament_id, bool extrude_fill,
+                                                   float fill_height_override = 0.f);
     WipeTower::ToolChangeResult finish_block_solid_bambu(const WipeTowerBlock &block, int filament_id, bool extrude_fill,
-                                                         WipeTowerLayerType layer_type);
+                                                         WipeTowerLayerType layer_type, bool force_outside_entry = false,
+                                                         bool force_slow = false);
+    void plan_bambu_block_fills(int wall_filament);
     WipeTower::ToolChangeResult merge_tcr_bambu(WipeTower::ToolChangeResult &first, WipeTower::ToolChangeResult &second, bool direct_to_outer_wall = false) const;
-    Vec2f get_next_pos_bambu(size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box, float wipe_length, bool solid_toolchange) const;
+    struct BambuWipeEntry
+    {
+        Vec2f start_pos         = Vec2f::Zero();
+        float entry_y           = 0.f;
+        float wall_x            = 0.f;
+        bool  is_left           = true;
+        bool  from_top          = false;
+        bool  use_outside_entry = false;
+        bool  is_outside_tower  = false;
+    };
+    float          effective_wall_depth_for_layer(int layer_id) const;
+    Polygon        build_reference_outer_wall_polygon(float wipe_tower_depth) const;
+    float          outer_wall_x_at_y(float y, bool is_left, float wipe_tower_depth) const;
+    BambuWipeEntry resolve_bambu_wipe_entry(size_t tool, float slab_height,
+                                            const WipeTower::box_coordinates &cleaning_box,
+                                            float wipe_length, bool solid_toolchange,
+                                            size_t old_tool = size_t(-1)) const;
+    BambuWipeEntry resolve_bambu_solid_block_entry(size_t tool, float left_x, float right_x,
+                                                   float y_bot, float y_top, bool do_interface) const;
+    bool  is_dissimilar_material_tc(size_t old_tool, size_t new_tool) const;
+    float outside_entry_pre_dist(size_t tool) const;
+    bool  should_use_outside_entry(size_t old_tool, size_t new_tool, bool solid_tc, bool first_layer) const;
+    Vec2f get_next_pos_bambu(size_t tool, float slab_height, const WipeTower::box_coordinates &cleaning_box,
+                             float wipe_length, bool solid_toolchange, size_t old_tool = size_t(-1)) const;
     Vec2f offset_pos_outside_tower(const Vec2f &pos, float pre_dist) const;
     void  get_all_wall_skip_points(int wall_filament);
     // Outer-wall entry phase shared by gap carving, wipe start, line ironing and solid-block grids.
@@ -742,7 +805,8 @@ private:
                                    float cur_depth, float planned_depth, float &out_extrusion_height,
                                    float &out_y_first, float &out_spacing, int &out_n) const;
     void  toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &cleaning_box, float wipe_length,
-                                bool solid_toolchange, bool interface_layer, float extra_extrusion_mm);
+                                bool solid_toolchange, bool interface_layer, float extra_extrusion_mm,
+                                const BambuWipeEntry *entry_ptr = nullptr);
     void  emit_fill_box_grid_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &path_box,
                                     float fill_width, float capped_width, float block_nozzle_diameter,
                                     float slab_height, float feedrate, bool first_layer,
@@ -809,7 +873,7 @@ private:
 		float spacing,
         bool snap_initial_pos = false);
 
-    Polygon generate_rib_polygon(const WipeTower::box_coordinates& wt_box);
+    Polygon generate_rib_polygon(const WipeTower::box_coordinates& wt_box) const;
 };
 
 

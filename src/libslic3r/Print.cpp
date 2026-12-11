@@ -77,6 +77,7 @@ void Print::clear()
     m_print_regions.clear();
     m_model.clear_objects();
     m_statistics_by_extruder_count.clear();
+    m_single_diameter_layering_nozzle = 0.;
 }
 
 bool Print::has_tpu_filament() const
@@ -614,11 +615,113 @@ bool Print::uses_multiple_nozzle_diameters() const
 
 double Print::resolve_single_diameter_layering_nozzle() const
 {
-    // TODO(multi-diameter): implement the single diameter fast path ported from Bambu (Print::printed_filaments()
-    // plus the layer height window checks). Until then the plate always takes the layer grid merge path, which is
-    // correct for every configuration, only slower for a plate that could be sliced straight at one nozzle's band
-    // height.
-    return 0.;
+    if (!multi_nozzle_diameter_mode_enabled(m_full_print_config) || m_objects.empty())
+        return 0.;
+
+    std::vector<unsigned int> filaments;
+    for (const PrintRegion *region : m_print_regions)
+        region->collect_object_printing_extruders(*this, filaments);
+
+    const unsigned int num_extruders = (unsigned int)m_config.filament_diameter.size();
+    for (const PrintObject *object : m_objects) {
+        const ModelObject *mo = object->model_object();
+        for (const ModelVolume *mv : mo->volumes) {
+            std::vector<int> volume_extruders = mv->get_extruders();
+            for (int extruder : volume_extruders) {
+                if (extruder > 0)
+                    filaments.push_back((unsigned int)(extruder - 1));
+            }
+        }
+        for (const auto &layer_range : mo->layer_config_ranges) {
+            if (layer_range.second.has("extruder")) {
+                const int value = layer_range.second.option("extruder")->getInt();
+                if (value > 0)
+                    filaments.push_back((unsigned int)(value - 1));
+            }
+        }
+        if (object->has_support_material()) {
+            if (object->config().support_filament > 0) {
+                const unsigned int i = (unsigned int)object->config().support_filament - 1;
+                filaments.push_back((num_extruders > 0 && i >= num_extruders) ? 0u : i);
+            }
+            if (object->config().support_interface_filament > 0) {
+                const unsigned int i = (unsigned int)object->config().support_interface_filament - 1;
+                filaments.push_back((num_extruders > 0 && i >= num_extruders) ? 0u : i);
+            }
+        }
+    }
+
+    if (const auto plate_it = m_model.plates_custom_gcodes.find(m_model.curr_plate_index);
+        plate_it != m_model.plates_custom_gcodes.end()) {
+        const size_t num_colour = m_config.filament_colour.size();
+        for (const auto &item : plate_it->second.gcodes) {
+            if (item.type == CustomGCode::Type::ToolChange && item.extruder > 0 &&
+                (num_colour == 0 || item.extruder <= int(num_colour)))
+                filaments.push_back((unsigned int)(item.extruder - 1));
+        }
+    }
+
+    sort_remove_duplicates(filaments);
+
+    const size_t num_physical = m_config.filament_colour.size();
+    auto expand_virtuals = [&](std::vector<unsigned int> &ids) {
+        if (num_physical > 0 && !ids.empty()) {
+            std::vector<int> ids_1based;
+            ids_1based.reserve(ids.size());
+            for (unsigned int id : ids)
+                ids_1based.push_back(int(id) + 1);
+            m_mixed_filament_mgr.expand_virtual_extruder_ids(ids_1based, num_physical);
+            ids.clear();
+            for (int id : ids_1based)
+                if (id >= 1 && size_t(id) <= num_physical)
+                    ids.push_back(unsigned(id - 1));
+            sort_remove_duplicates(ids);
+        }
+    };
+    expand_virtuals(filaments);
+
+    if (this->has_wipe_tower() && m_config.wipe_tower_filament.value > 0 && filaments.size() > 1) {
+        filaments.push_back((unsigned int)(m_config.wipe_tower_filament.value - 1));
+        sort_remove_duplicates(filaments);
+        expand_virtuals(filaments);
+    }
+
+    if (filaments.empty())
+        return 0.;
+
+    double single_diameter = 0.;
+    for (unsigned int fid : filaments) {
+        const double d = nozzle_diameter_for_filament(m_config, int(fid) + 1);
+        if (d <= EPSILON)
+            return 0.;
+        if (single_diameter <= EPSILON)
+            single_diameter = d;
+        else if (std::abs(d - single_diameter) > EPSILON)
+            return 0.;
+    }
+    if (single_diameter <= EPSILON)
+        return 0.;
+
+    const AdaptiveLayerHeightRange range               = adaptive_layer_height_range(single_diameter);
+    const int                      subdivision         = std::max(1, layer_grid_subdivision(m_full_print_config));
+    const double                   grid_nozzle         = layer_grid_nozzle_diameter(m_full_print_config);
+    const double                   authored_initial_lh = m_config.initial_layer_print_height.value;
+
+    for (const PrintObject *object : m_objects) {
+        const double obj_lh = object->config().layer_height.value;
+        if (obj_lh <= EPSILON)
+            return 0.;
+        const double grid_step  = obj_lh / double(subdivision);
+        const int    multiplier = int(adaptive_layer_band_size(single_diameter, grid_nozzle, grid_step));
+        if (multiplier < 1)
+            return 0.;
+        const double effective_lh       = obj_lh * double(multiplier) / double(subdivision);
+        const double authored_first_lh  = (authored_initial_lh <= EPSILON) ? obj_lh : authored_initial_lh;
+        const double effective_first_lh = authored_first_lh * double(multiplier) / double(subdivision);
+        if (!range.contains(effective_lh) || !range.contains(effective_first_lh))
+            return 0.;
+    }
+    return single_diameter;
 }
 
 unsigned int Print::num_object_instances() const

@@ -1896,6 +1896,15 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             }
     }
 
+    const double new_single_nozzle = this->resolve_single_diameter_layering_nozzle();
+    if (std::abs(new_single_nozzle - m_single_diameter_layering_nozzle) > EPSILON) {
+        m_single_diameter_layering_nozzle = new_single_nozzle;
+        update_apply_status(false);
+        for (PrintObject *object : m_objects)
+            update_apply_status(object->invalidate_step(posSlice));
+        update_apply_status(this->invalidate_steps({ psSkirtBrim, psWipeTower, psGCodeExport }));
+    }
+
     // Update SlicingParameters for each object where the SlicingParameters is not valid.
     // If it is not valid, then it is ensured that PrintObject.m_slicing_params is not in use
     // (posSlicing and posSupportMaterial was invalidated).

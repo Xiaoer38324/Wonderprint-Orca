@@ -1530,10 +1530,15 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         const auto &cfg = gcodegen.config();
         const ConfigBase &full_cfg = (gcodegen.m_print != nullptr) ? static_cast<const ConfigBase &>(gcodegen.m_print->config())
                                                                    : static_cast<const ConfigBase &>(cfg);
-        const double grid_sub = double(std::max(1, layer_grid_subdivision(full_cfg)));
-        double actual_first_layer_h = std::max(0.0, cfg.initial_layer_print_height.value) / grid_sub;
-        if (gcodegen.m_print != nullptr && !gcodegen.m_print->objects().empty())
-            actual_first_layer_h = std::min(actual_first_layer_h, double(gcodegen.m_print->objects().front()->slicing_parameters().first_print_layer_height));
+        double actual_first_layer_h = 0.0;
+        if (gcodegen.m_print != nullptr && gcodegen.m_print->single_diameter_layering_nozzle() > EPSILON) {
+            actual_first_layer_h = gcodegen.m_print->skirt_first_layer_height();
+        } else {
+            const double grid_sub = double(std::max(1, layer_grid_subdivision(full_cfg)));
+            actual_first_layer_h = std::max(0.0, cfg.initial_layer_print_height.value) / grid_sub;
+            if (gcodegen.m_print != nullptr && !gcodegen.m_print->objects().empty())
+                actual_first_layer_h = std::min(actual_first_layer_h, double(gcodegen.m_print->objects().front()->slicing_parameters().first_print_layer_height));
+        }
         const double actual_first_layer_z = actual_first_layer_h + cfg.z_offset.value;
         const bool is_bed_contact_tower = !tcr.priming &&
             (tcr.is_bed_contact || (actual_first_layer_z > EPSILON && z_wipe <= actual_first_layer_z + 1e-4));
