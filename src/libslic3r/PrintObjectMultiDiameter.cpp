@@ -236,6 +236,16 @@ void PrintObject::compute_adaptive_merge_groups()
         // A too-thin bottom face resting on nothing. It is dropped rather than absorbed: the slab above keeps
         // its own floor, and the step above the face is typed as the bridge over it instead.
         bool                     floating { false };
+        // Tiny thin off-ladder runs must not lift a lower slab's top or split it onto an off-ladder Z.
+        bool                     no_off_ladder_top { false };
+    };
+    auto filter_local_top_pieces = [](ExPolygons pieces, double nozzle_diameter) -> ExPolygons {
+        pieces = adaptive_printable_core(std::move(pieces), nozzle_diameter);
+        const double min_area = std::max(1.0, 4.0 * nozzle_diameter * nozzle_diameter);
+        pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [min_area](const ExPolygon &piece) {
+            return piece.area() * SCALING_FACTOR * SCALING_FACTOR < min_area;
+        }), pieces.end());
+        return pieces;
     };
     std::vector<PendingOrphan> pending_orphans;
     for (size_t region_id = 0; region_id < region_count; ++ region_id) {
@@ -297,14 +307,30 @@ void PrintObject::compute_adaptive_merge_groups()
             // A run this nozzle can extrude on its own is not thin, it is just off the ladder: 0.1 under a 0.4
             // nozzle. It is cut into printable bands of its own, which then go through arbitration like every
             // other band. Only a run thinner than one extrusion is left to the repairs below.
-            std::vector<std::pair<size_t, size_t>> own_bands;
-            if (split_adaptive_layer_span(layer_heights, layer_idx, run_top, band_size, range, own_bands)) {
-                for (const std::pair<size_t, size_t> &own : own_bands)
-                    live_bands.push_back({ own.first, own.second, span_height(own.first, own.second) });
+            const double run_height = span_height(layer_idx, run_top);
+            const double standard_band_height = double(band_size) * m_slicing_params.layer_height;
+            ExPolygons   run_union;
+            bool         has_run_union = false;
+            bool         is_tiny_thin_off_ladder = false;
+            if (run_height < standard_band_height - EPSILON) {
+                Polygons run_polys;
                 for (size_t idx = layer_idx; idx <= run_top; ++ idx)
-                    covered[idx] = 1;
-                layer_idx = run_top + 1;
-                continue;
+                    polygons_append(run_polys, to_polygons(m_layers[idx]->get_region(region_id)->raw_slices));
+                run_union = union_ex(run_polys);
+                has_run_union = true;
+                const double run_area_mm2 = ::Slic3r::area(run_union) * SCALING_FACTOR * SCALING_FACTOR;
+                is_tiny_thin_off_ladder = run_area_mm2 < std::max(1.0, 4.0 * nozzle * nozzle);
+            }
+            if (!is_tiny_thin_off_ladder) {
+                std::vector<std::pair<size_t, size_t>> own_bands;
+                if (split_adaptive_layer_span(layer_heights, layer_idx, run_top, band_size, range, own_bands)) {
+                    for (const std::pair<size_t, size_t> &own : own_bands)
+                        live_bands.push_back({ own.first, own.second, span_height(own.first, own.second) });
+                    for (size_t idx = layer_idx; idx <= run_top; ++ idx)
+                        covered[idx] = 1;
+                    layer_idx = run_top + 1;
+                    continue;
+                }
             }
 
             AdaptiveLayerBand *below = nullptr;
@@ -318,7 +344,7 @@ void PrintObject::compute_adaptive_merge_groups()
             // Growing the band above pulls its floor down; growing the one below lifts this colour's top face
             // by the run. Either keeps the material, so prefer them over giving the run away. The band above
             // goes first: it keeps its group top, so no new print Z appears off the ladder.
-            auto absorb = [&](double ceiling) {
+            auto absorb_above = [&](double ceiling) {
                 if (above != nullptr) {
                     const double height = span_height(layer_idx, above->top_idx);
                     if (height >= range.min_height - EPSILON && height <= ceiling + EPSILON) {
@@ -327,6 +353,11 @@ void PrintObject::compute_adaptive_merge_groups()
                         return true;
                     }
                 }
+                return false;
+            };
+            auto absorb = [&](double ceiling) {
+                if (absorb_above(ceiling))
+                    return true;
                 if (below != nullptr) {
                     const double height = span_height(below->bottom_idx, run_top);
                     if (height >= range.min_height - EPSILON && height <= ceiling + EPSILON) {
@@ -352,15 +383,21 @@ void PrintObject::compute_adaptive_merge_groups()
             // Heights inside the preferred window come first, and a whole slab before a cut one: both neighbours
             // are offered the preferred ceiling, then the run may be re-cut with the band below, and only then
             // may a neighbour grow to the relaxed ceiling. Same order as the orphan resolution below.
-            if (absorb(range.max_height) || split() || absorb(nozzle))
+            const bool absorbed = is_tiny_thin_off_ladder
+                ? (absorb_above(range.max_height) || absorb_above(nozzle))
+                : (absorb(range.max_height) || split() || absorb(nozzle));
+            if (absorbed)
                 for (size_t idx = layer_idx; idx <= run_top; ++ idx)
                     covered[idx] = 1;
             else {
-                Polygons run_area;
-                for (size_t idx = layer_idx; idx <= run_top; ++ idx)
-                    polygons_append(run_area, to_polygons(m_layers[idx]->get_region(region_id)->raw_slices));
+                if (!has_run_union) {
+                    Polygons run_area;
+                    for (size_t idx = layer_idx; idx <= run_top; ++ idx)
+                        polygons_append(run_area, to_polygons(m_layers[idx]->get_region(region_id)->raw_slices));
+                    run_union = union_ex(run_area);
+                }
                 pending_orphans.push_back({ region_id, range, nozzle, layer_idx, run_top, "no-band",
-                                            union_ex(run_area) });
+                                            std::move(run_union), false, is_tiny_thin_off_ladder });
             }
             layer_idx = run_top + 1;
         }
@@ -491,10 +528,10 @@ void PrintObject::compute_adaptive_merge_groups()
             for (size_t layer_idx = live.bottom_idx; layer_idx < live.top_idx; ++ layer_idx)
                 polygons_append(inside, to_polygons(m_layers[layer_idx]->get_region(region_id)->raw_slices));
             ExPolygons ends_inside =
-                adaptive_printable_core(diff_ex(union_ex(inside), anchor), event.nozzle);
+                filter_local_top_pieces(diff_ex(union_ex(inside), anchor), event.nozzle);
             // Top down, so each piece is claimed by the highest step it still exists on.
             for (size_t layer_idx = live.top_idx; layer_idx-- > live.bottom_idx && ! ends_inside.empty();) {
-                ExPolygons here = adaptive_printable_core(
+                ExPolygons here = filter_local_top_pieces(
                     intersection_ex(ends_inside, m_layers[layer_idx]->get_region(region_id)->raw_slices),
                     event.nozzle);
                 if (here.empty())
@@ -513,8 +550,11 @@ void PrintObject::compute_adaptive_merge_groups()
         };
         std::vector<BandOrphan> band_orphans;
         for (const Slab &slab : slabs) {
+            const bool is_local_top = (slab.top_idx != live.top_idx);
             ExPolygons area = occupied[slab.top_idx].empty() ?
                 slab.area : diff_ex(slab.area, occupied[slab.top_idx]);
+            if (is_local_top && ! area.empty())
+                area = filter_local_top_pieces(std::move(area), event.nozzle);
 
             // Partition the XY footprint by the highest occupied step underneath it. Every piece keeps this
             // slab's group top, but starts immediately above its own local obstruction. This avoids both
@@ -565,6 +605,8 @@ void PrintObject::compute_adaptive_merge_groups()
                 ExPolygons clear = blockers.empty() ? area : diff_ex(area, union_ex(blockers));
                 if (! assigned.empty())
                     clear = diff_ex(clear, assigned);
+                if (is_local_top && ! clear.empty())
+                    clear = filter_local_top_pieces(std::move(clear), event.nozzle);
                 if (clear.empty())
                     continue;
 
@@ -583,7 +625,9 @@ void PrintObject::compute_adaptive_merge_groups()
             // cover them, but everything underneath is occupied and the clear span left is below this
             // nozzle's minimum. Recorded for the same reason as a step no band could take - the alternative
             // is rediscovering it later from the raw slices, where it cannot be told from a fringe.
-            const ExPolygons unassigned = diff_ex(area, assigned);
+            ExPolygons unassigned = diff_ex(area, assigned);
+            if (is_local_top && ! unassigned.empty())
+                unassigned = filter_local_top_pieces(std::move(unassigned), event.nozzle);
             if (thin_bottom_idx <= slab.top_idx && ! unassigned.empty()) {
                 const bool floating = thin_bottom_idx > 0 && ! adaptive_printable_pieces(
                     diff_ex(unassigned, m_layers[thin_bottom_idx - 1]->lslices), event.nozzle).empty();
@@ -767,11 +811,14 @@ void PrintObject::compute_adaptive_merge_groups()
         };
 
         if (! orphan.floating &&
-            (recover(Recovery::FromAbove, orphan.range.max_height) ||
-             recover(Recovery::FromBelow, orphan.range.max_height) ||
-             recover(Recovery::Split, orphan.range.max_height) ||
-             recover(Recovery::FromAbove, orphan.max_height) ||
-             recover(Recovery::FromBelow, orphan.max_height)))
+            (orphan.no_off_ladder_top
+                ? (recover(Recovery::FromAbove, orphan.range.max_height) ||
+                   recover(Recovery::FromAbove, orphan.max_height))
+                : (recover(Recovery::FromAbove, orphan.range.max_height) ||
+                   recover(Recovery::FromBelow, orphan.range.max_height) ||
+                   recover(Recovery::Split, orphan.range.max_height) ||
+                   recover(Recovery::FromAbove, orphan.max_height) ||
+                   recover(Recovery::FromBelow, orphan.max_height))))
             continue;
 
         for (size_t idx = orphan.bottom_idx; idx <= orphan.top_idx; ++ idx) {

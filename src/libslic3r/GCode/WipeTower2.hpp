@@ -67,11 +67,13 @@ public:
 
 	// Appends into internal structure m_plan containing info about the future wipe tower
 	// to be used before building begins. The entries must be added ordered in z.
-    void plan_toolchange(float z_par, float layer_height_par, unsigned int old_tool, unsigned int new_tool, float wipe_volume = 0.f);
+    void plan_toolchange(float z_par, float layer_height_par, unsigned int old_tool, unsigned int new_tool,
+                         float wipe_volume = 0.f, bool has_model_geometry = true);
 
     // Orca: Local-Z pass toolchange. It is planned into a separate list on the
     // same tower layer so the normal layer toolchange sequence stays untouched.
-    void plan_local_z_toolchange(float z_par, float layer_height_par, unsigned int old_tool, unsigned int new_tool, float wipe_volume = 0.f);
+    void plan_local_z_toolchange(float z_par, float layer_height_par, unsigned int old_tool, unsigned int new_tool,
+                                 float wipe_volume = 0.f, bool has_model_geometry = true);
 
     // Iterates through prepared m_plan, generates ToolChangeResults and appends them to "result".
     // Local-Z pass toolchanges are generated into "local_z_result" (one vector per layer).
@@ -627,6 +629,7 @@ private:
 		float depth;	// depth of the layer based on all layers above
         float extra_spacing = 1.f;
         bool  extruder_fill = true;
+        bool  has_model_geometry = false;
 		float toolchanges_depth() const
         {
             float sum = 0.f;
@@ -803,7 +806,8 @@ private:
     bool          can_use_gap_edge_entry(int layer_id, size_t tc_seq, float y, bool is_left) const;
     bool  compute_solid_block_grid(const WipeTowerBlock &block, int layer_id, int filament_id,
                                    float cur_depth, float planned_depth, float &out_extrusion_height,
-                                   float &out_y_first, float &out_spacing, int &out_n) const;
+                                   float &out_y_first, float &out_spacing, int &out_n,
+                                   bool tight_interface_spacing = true) const;
     void  toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower::box_coordinates &cleaning_box, float wipe_length,
                                 bool solid_toolchange, bool interface_layer, float extra_extrusion_mm,
                                 const BambuWipeEntry *entry_ptr = nullptr);

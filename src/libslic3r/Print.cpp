@@ -3555,6 +3555,11 @@ void Print::_make_wipe_tower()
     const bool foundation_required =
         first_tower_lt != nullptr && (first_tower_lt->has_object || first_tower_lt->has_support);
 
+    const auto &all_layer_tools = m_wipe_tower_data.tool_ordering.layer_tools();
+    std::vector<uint8_t> has_real_geometry(all_layer_tools.size(), 0);
+    for (size_t i = 0; i < all_layer_tools.size(); ++i)
+        has_real_geometry[i] = (all_layer_tools[i].has_object || all_layer_tools[i].has_support) ? 1 : 0;
+
     // Check whether there are any layers in m_tool_ordering, which are marked with has_wipe_tower,
     // they print neither object, nor support. Each such layer needs a virtual support layer
     // counterpart in m_objects.front() so that GCode::collect_layers_to_print picks it up.
@@ -3881,6 +3886,8 @@ void Print::_make_wipe_tower()
             unsigned int current_extruder_id = m_wipe_tower_data.tool_ordering.all_extruders().back();
             bool         first_tower_layer = true;
             for (auto &layer_tools : m_wipe_tower_data.tool_ordering.layer_tools()) { // for all layers
+                const size_t layer_idx = size_t(&layer_tools - m_wipe_tower_data.tool_ordering.layer_tools().data());
+                const bool   layer_has_geom = (layer_idx < has_real_geometry.size()) && (has_real_geometry[layer_idx] != 0);
                 const std::vector<unsigned int> *local_z_sequence = find_local_z_sequence(layer_tools.print_z);
                 if (!layer_tools.has_wipe_tower) {
                     // The layer does not print a tower, so GCode performs the
@@ -3902,7 +3909,7 @@ void Print::_make_wipe_tower()
                 const bool first_layer = first_tower_layer;
                 first_tower_layer = false;
                 wipe_tower.plan_toolchange(tower_print_z(layer_tools), tower_layer_h(layer_tools), current_extruder_id,
-                                           current_extruder_id, 0.f);
+                                           current_extruder_id, 0.f, layer_has_geom);
 
                 // Orca: plan Local-Z pass toolchanges before the nominal layer
                 // toolchanges; GCode emits them in this exact order.
@@ -3920,7 +3927,7 @@ void Print::_make_wipe_tower()
                         }
 
                         wipe_tower.plan_local_z_toolchange(tower_print_z(layer_tools), tower_layer_h(layer_tools),
-                                                           current_extruder_id, local_z_extruder, volume_to_wipe);
+                                                           current_extruder_id, local_z_extruder, volume_to_wipe, layer_has_geom);
                         current_extruder_id = local_z_extruder;
                     }
                 }
@@ -3945,7 +3952,7 @@ void Print::_make_wipe_tower()
 
                         // request a toolchange at the wipe tower with at least volume_to_wipe purging amount
                         wipe_tower.plan_toolchange(tower_print_z(layer_tools), tower_layer_h(layer_tools),
-                                                   current_extruder_id, extruder_id, volume_to_wipe);
+                                                   current_extruder_id, extruder_id, volume_to_wipe, layer_has_geom);
                         current_extruder_id = extruder_id;
                     }
                 }

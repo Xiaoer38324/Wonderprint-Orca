@@ -1,5 +1,6 @@
 #include "../GCode.hpp"
 #include "CoolingBuffer.hpp"
+#include "GCodeProcessor.hpp"
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/log/trivial.hpp>
@@ -28,6 +29,7 @@ CoolingBuffer::CoolingBuffer(GCode &gcodegen) : m_config(gcodegen.config()), m_t
         m_num_extruders = std::max(ex.id() + 1, m_num_extruders);
         m_extruder_ids.emplace_back(ex.id());
     }
+    m_time_since_last_model_extrusion.assign(m_num_extruders, 0.f);
 }
 
 void CoolingBuffer::reset(const Vec3d &position)
@@ -41,6 +43,7 @@ void CoolingBuffer::reset(const Vec3d &position)
     m_fan_speed = -1;
     m_additional_fan_speed = -1;
     m_current_fan_speed = -1;
+    m_time_since_last_model_extrusion.assign(m_num_extruders, 0.f);
 }
 
 struct CoolingLine
@@ -224,7 +227,11 @@ struct PerExtruderAdjustments
             }
             time_total += line.time;
         }
-        this->time_total = time_total;
+        this->time_total = time_total + this->time_non_adjustable;
+    }
+
+    float effective_slow_down_layer_time() const {
+        return std::max(0.f, this->slow_down_layer_time - this->extra_cooling_time);
     }
 
     // Extruder, for which the G-code will be adjusted.
@@ -233,10 +240,13 @@ struct PerExtruderAdjustments
     bool                        cooling_slow_down_enabled = false;
     // Slow down the print down to slow_down_min_speed if the total layer time is below slow_down_layer_time.
     float                       slow_down_layer_time = 0.f;
+    // Extra physical cooling interval elapsed for this extruder before it resumes model/support extrusion.
+    float                       extra_cooling_time   = 0.f;
     // Minimum print speed allowed for this extruder.
     float                       slow_down_min_speed     = 0.f;
     
     bool                        dont_slow_down_outer_wall = false;
+    bool                        has_model_extrusion       = false;
 
 
     // Parsed lines.
@@ -328,6 +338,16 @@ std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, b
         std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(m_gcode, m_current_pos);
         float layer_time_stretched = this->calculate_layer_slowdown(per_extruder_adjustments);
         out = this->apply_layer_cooldown(m_gcode, layer_id, layer_time_stretched, per_extruder_adjustments);
+        if (m_extruder_ids.size() > 1) {
+            for (const PerExtruderAdjustments &adj : per_extruder_adjustments) {
+                if (adj.extruder_id >= m_time_since_last_model_extrusion.size())
+                    continue;
+                if (adj.has_model_extrusion)
+                    m_time_since_last_model_extrusion[adj.extruder_id] = 0.f;
+                else
+                    m_time_since_last_model_extrusion[adj.extruder_id] += layer_time_stretched;
+            }
+        }
         m_gcode.clear();
     }
     return out;
@@ -362,6 +382,14 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
     // Orca: Whether we had our first extrusion in this layer.
     // Time of any other movements before the first extrusion will be excluded from the layer time.
     bool layer_had_extrusion = false;
+    bool in_wipe_tower       = false;
+    bool in_prime_tower_role = false;
+
+    const std::string wt_start_tag  = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Tower_Start);
+    const std::string wt_end_tag    = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Tower_End);
+    const std::string role_tag      = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Role);
+    const std::string wt_role_str   = ExtrusionEntity::role_to_string(erWipeTower);
+    const float       toolchange_time = std::max(0.f, float(m_config.machine_tool_change_time.value));
 
     for (; *line_start != 0; line_start = line_end)
     {
@@ -423,8 +451,11 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                 line.type |= CoolingLine::TYPE_WIPE;
 
             // Orca: only slow down movements since the first extrusion
-            if (boost::contains(sline, ";_EXTRUDE_SET_SPEED"))
+            if (boost::contains(sline, ";_EXTRUDE_SET_SPEED")) {
                 layer_had_extrusion = true;
+                if (!in_wipe_tower && !in_prime_tower_role)
+                    adjustment->has_model_extrusion = true;
+            }
             
             // ORCA: Dont slowdown external perimeters for layer time feature
             // use the adjustment pointer to ensure the value for the current extruder (filament) is used.
@@ -467,7 +498,7 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                 }
                 line.feedrate = new_pos[4];
                 assert((line.type & CoolingLine::TYPE_ADJUSTABLE) == 0 || line.feedrate > 0.f);
-                if (line.length > 0)
+                if (line.length > 0 && line.feedrate > 0.f)
                     line.time = line.length / line.feedrate;
                 line.time_max = line.time;
                 if ((line.type & CoolingLine::TYPE_ADJUSTABLE) || active_speed_modifier != size_t(-1))
@@ -506,6 +537,8 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                     if (new_extruder != current_extruder) {
                         // Switch the tool.
                         line.type        = CoolingLine::TYPE_SET_TOOL;
+                        line.time        = toolchange_time;
+                        line.time_max    = toolchange_time;
                         current_extruder = new_extruder;
                         adjustment       = &per_extruder_adjustments[map_extruder_to_per_extruder_adjustment[current_extruder]];
                     }
@@ -542,10 +575,29 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                 (pos_P > 0) ? atof(sline.c_str() + pos_P + 1) * 0.001 : 0.);
         } else if (boost::starts_with(sline, ";_FORCE_RESUME_FAN_SPEED")) {
             line.type = CoolingLine::TYPE_FORCE_RESUME_FAN;
+        } else if (boost::starts_with(sline, wt_start_tag) || boost::starts_with(sline, ";WIPE_TOWER_START")) {
+            in_wipe_tower = true;
+            active_speed_modifier = size_t(-1);
+        } else if (boost::starts_with(sline, wt_end_tag) || boost::starts_with(sline, ";WIPE_TOWER_END")) {
+            in_wipe_tower = false;
+        } else if (boost::starts_with(sline, role_tag) || boost::starts_with(sline, ";TYPE:")) {
+            const size_t prefix_len = boost::starts_with(sline, role_tag) ? role_tag.size() : size_t(6);
+            std::string role_name = sline.substr(prefix_len);
+            while (!role_name.empty() && (role_name.back() == '\r' || role_name.back() == ' ' || role_name.back() == '\t'))
+                role_name.pop_back();
+            size_t lead = 0;
+            while (lead < role_name.size() && (role_name[lead] == ' ' || role_name[lead] == '\t'))
+                ++lead;
+            if (lead > 0)
+                role_name.erase(0, lead);
+            in_prime_tower_role = (role_name == wt_role_str);
         }
 
         // Orca: For any movements before this layer's first ever extrusion, we exclude them from the layer time calculation.
-        if (!layer_had_extrusion) {
+        // Exception: wipe tower moves and toolchanges provide real physical cooling time before the model extrusion starts.
+        const bool is_cooling_relevant_non_model =
+            in_wipe_tower || in_prime_tower_role || ((line.type & CoolingLine::TYPE_SET_TOOL) != 0);
+        if (!layer_had_extrusion && !is_cooling_relevant_non_model) {
             assert((line.type & CoolingLine::TYPE_ADJUSTABLE) == 0);
             line.time = line.time_max = 0;
         }
@@ -651,17 +703,23 @@ float CoolingBuffer::calculate_layer_slowdown(std::vector<PerExtruderAdjustments
         adj.time_total  = adj.elapsed_time_total();
         // Maximum time for this extruder, when all extrusion moves are slowed down to min_extrusion_speed.
         adj.time_maximum = adj.maximum_time_after_slowdown(true);
+        if (m_extruder_ids.size() > 1 && adj.has_model_extrusion &&
+            adj.extruder_id < m_time_since_last_model_extrusion.size())
+            adj.extra_cooling_time = m_time_since_last_model_extrusion[adj.extruder_id];
         if (adj.cooling_slow_down_enabled && adj.lines.size() > 0) {
-            by_slowdown_time.emplace_back(&adj);
             // sorts the lines, also sets adj.time_non_adjustable
             adj.sort_lines_by_decreasing_feedrate();
+            if (adj.n_lines_adjustable > 0)
+                by_slowdown_time.emplace_back(&adj);
+            else
+                elapsed_time_total0 += adj.elapsed_time_total();
         } else
             elapsed_time_total0 += adj.elapsed_time_total();
     }
 
     std::sort(by_slowdown_time.begin(), by_slowdown_time.end(),
         [](const PerExtruderAdjustments *adj1, const PerExtruderAdjustments *adj2)
-            { return adj1->slow_down_layer_time < adj2->slow_down_layer_time; });
+            { return adj1->effective_slow_down_layer_time() < adj2->effective_slow_down_layer_time(); });
 
     for (auto cur_begin = by_slowdown_time.begin(); cur_begin != by_slowdown_time.end(); ++ cur_begin) {
         PerExtruderAdjustments &adj = *(*cur_begin);
@@ -669,8 +727,8 @@ float CoolingBuffer::calculate_layer_slowdown(std::vector<PerExtruderAdjustments
         float total = elapsed_time_total0;
         for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
             total += (*it)->time_total;
-        float slow_down_layer_time = adj.slow_down_layer_time * 1.001f;
-        if (total > slow_down_layer_time) {
+        float slow_down_layer_time = adj.effective_slow_down_layer_time() * 1.001f;
+        if (slow_down_layer_time <= 0.f || total > slow_down_layer_time) {
             // The current total time is above the minimum threshold of the rest of the extruders, don't adjust anything.
         } else {
             // Adjust this and all the following (higher m_config.slow_down_layer_time) extruders.

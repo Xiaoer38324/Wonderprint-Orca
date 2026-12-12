@@ -2507,3 +2507,135 @@ TEST_CASE("WipeTower2 local-Z toolchanges without nominal toolchanges attach out
         REQUIRE(res[2][0].new_tool == 1);
     }
 }
+
+TEST_CASE("WipeTower2 dissimilar rear fill without interface features uses fast inside-tower speed and slow portal entry", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+    config.filament_type.values                  = {"PLA", "PETG"};
+    config.filament_adhesiveness_category.values = {0, 1};
+    config.enable_tower_interface_features.value = false;
+    config.prime_tower_skip_points.value         = true;
+    config.prime_tower_width.value               = 40.0;
+    config.wipe_tower_x.values                   = {60.0};
+    config.wipe_tower_y.values                   = {60.0};
+    PrintRegionConfig rc = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(false);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.2f);
+    wt.set_filament_categories({0, 1});
+
+    for (int i = 1; i <= 5; ++i)
+        wt.plan_toolchange(0.2f * float(i), 0.2f, 0, 0, 0.f);
+    // Layer 5 (1.2): 0->1 with 60mm^3 fills the block and sets block_last_fill_cat = 1 (PETG).
+    // Layer 6 (1.4): 1->0 with 10mm^3 leaves rear space due to Layer 11's 60mm^3 purge (>4 layers ahead,
+    // so rear fill cannot defer), triggering dissimilar rear solid fill by PLA (cat 0) over PETG (cat 1).
+    wt.plan_toolchange(1.2f, 0.2f, 0, 1, 60.f);
+    wt.plan_toolchange(1.4f, 0.2f, 1, 0, 10.f);
+    for (int i = 8; i <= 11; ++i)
+        wt.plan_toolchange(0.2f * float(i), 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(2.4f, 0.2f, 0, 1, 60.f);
+    wt.plan_toolchange(2.6f, 0.2f, 1, 1, 0.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 13);
+
+    bool found_empty_grid = false;
+    bool has_slow_entry = false;
+    bool has_fast_inside = false;
+    for (size_t lid = 5; lid < res.size(); ++lid) {
+        for (const auto &tcr : res[lid]) {
+            if (tcr.gcode.find("; CP EMPTY GRID START") == std::string::npos)
+                continue;
+            found_empty_grid = true;
+            std::istringstream iss(tcr.gcode);
+            std::string line;
+            Vec2f cur_pos = tcr.start_pos;
+            bool in_grid = false;
+            while (std::getline(iss, line)) {
+                if (line.find("; CP EMPTY GRID START") != std::string::npos) {
+                    in_grid = true;
+                    continue;
+                }
+                if (line.find("; CP EMPTY GRID END") != std::string::npos) {
+                    in_grid = false;
+                    continue;
+                }
+                if (line.rfind("G1", 0) != 0)
+                    continue;
+                Vec2f next_pos = cur_pos;
+                float e_val = 0.f, f_val = 0.f;
+                bool has_xy = false;
+                std::istringstream ts(line);
+                std::string tok;
+                while (ts >> tok) {
+                    if (tok.size() < 2 || tok[0] == ';')
+                        break;
+                    if (tok[0] == 'X') { next_pos.x() = std::stof(tok.substr(1)); has_xy = true; }
+                    else if (tok[0] == 'Y') { next_pos.y() = std::stof(tok.substr(1)); has_xy = true; }
+                    else if (tok[0] == 'E') e_val = std::stof(tok.substr(1));
+                    else if (tok[0] == 'F') f_val = std::stof(tok.substr(1));
+                }
+                if (in_grid && has_xy && e_val > 0.f && f_val > 0.f) {
+                    const bool from_outside = (cur_pos.x() < -1e-2f || cur_pos.x() > wt.width() + 1e-2f);
+                    if (from_outside) {
+                        REQUIRE(f_val <= 1200.5f);
+                        has_slow_entry = true;
+                    } else if (f_val > 1200.5f) {
+                        has_fast_inside = true;
+                    }
+                }
+                cur_pos = next_pos;
+            }
+        }
+    }
+    REQUIRE(found_empty_grid);
+    REQUIRE(has_slow_entry);
+    REQUIRE(has_fast_inside);
+}
+
+TEST_CASE("WipeTower2 plan_tower_ladder aligns 0.2mm slabs to real geometry layers on 0.1mm grid", "[WipeTower2]")
+{
+    PrintConfig config = make_test_print_config({0.4, 0.6}, false);
+    config.prime_tower_width.value = 30.0;
+    PrintRegionConfig rc = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(true);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.1f);
+
+    // Layer 0 (Z=0.2) foundation + odd-length run (9 layers: 0.3..1.1) where real model geometry
+    // only exists on even Z (0.4, 0.6, 0.8, 1.0), followed by toolchange at Z=1.2.
+    wt.plan_toolchange(0.2f, 0.2f, 0, 0, 0.f, true);
+    for (int step = 3; step <= 11; ++step) {
+        const float z = 0.1f * float(step);
+        const bool  has_geom = (step % 2 == 0);
+        wt.plan_toolchange(z, 0.1f, 0, 0, 0.f, has_geom);
+    }
+    wt.plan_toolchange(1.2f, 0.1f, 0, 1, 15.f, true);
+    wt.plan_toolchange(1.4f, 0.2f, 1, 1, 0.f, true);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 12);
+
+    // Every emitted 0.2mm slab inside the toolchange-free run (Z=0.4, 0.6, 0.8, 1.0 -> indices 2, 4, 6, 8)
+    // must land on even real-geometry layers, while odd empty layers (indices 1, 3, 5, 7, 9) are skipped.
+    for (size_t idx : {2u, 4u, 6u, 8u})
+        REQUIRE(!res[idx].empty());
+    for (size_t idx : {1u, 3u, 5u, 7u, 9u})
+        REQUIRE(res[idx].empty());
+}

@@ -57,6 +57,8 @@ private:
     unsigned int                m_current_extruder;
     //BBS: current fan speed
     int                         m_current_fan_speed;
+    // Multi-extruder physical cooling time accumulated per extruder since its last model/support extrusion.
+    std::vector<float>          m_time_since_last_model_extrusion;
 };
 
 }

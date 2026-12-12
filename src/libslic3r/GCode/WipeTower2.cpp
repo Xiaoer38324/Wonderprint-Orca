@@ -2990,7 +2990,7 @@ static float get_wipe_depth(float volume, float layer_height, float perimeter_wi
 
 // Appends a toolchange into m_plan and calculates neccessary depth of the corresponding box
 void WipeTower2::plan_toolchange(float z_par, float layer_height_par, unsigned int old_tool,
-                                unsigned int new_tool, float wipe_volume)
+                                unsigned int new_tool, float wipe_volume, bool has_model_geometry)
 {
     // Planning runs with the widest nozzle; generation switches to each tool's own width.
     if (m_plan_perimeter_width > 0.f)
@@ -3002,6 +3002,7 @@ void WipeTower2::plan_toolchange(float z_par, float layer_height_par, unsigned i
             m_plan.push_back(WipeTowerInfo(z_par, layer_height_par));
             m_layer_info = m_plan.end();
         }
+        m_plan.back().has_model_geometry |= has_model_geometry;
         if (m_first_layer_idx == size_t(-1) && (!m_no_sparse_layers || old_tool != new_tool || m_plan.size() == 1))
             m_first_layer_idx = m_plan.size() - 1;
         if (old_tool == new_tool)
@@ -3016,6 +3017,7 @@ void WipeTower2::plan_toolchange(float z_par, float layer_height_par, unsigned i
 		m_plan.push_back(WipeTowerInfo(z_par, layer_height_par));
 		m_layer_info = m_plan.end();
 	}
+    m_plan.back().has_model_geometry |= has_model_geometry;
 
     if (m_first_layer_idx == size_t(-1) && (! m_no_sparse_layers || old_tool != new_tool || m_plan.size() == 1))
         m_first_layer_idx = m_plan.size() - 1;
@@ -3031,7 +3033,7 @@ void WipeTower2::plan_toolchange(float z_par, float layer_height_par, unsigned i
 // a separate list so the normal per-layer toolchange sequence and G-code order
 // are unchanged.
 void WipeTower2::plan_local_z_toolchange(float z_par, float layer_height_par, unsigned int old_tool,
-                                         unsigned int new_tool, float wipe_volume)
+                                         unsigned int new_tool, float wipe_volume, bool has_model_geometry)
 {
     if (m_plan_perimeter_width > 0.f)
         m_perimeter_width = m_plan_perimeter_width;
@@ -3042,6 +3044,7 @@ void WipeTower2::plan_local_z_toolchange(float z_par, float layer_height_par, un
             m_plan.push_back(WipeTowerInfo(z_par, layer_height_par));
             m_layer_info = m_plan.end();
         }
+        m_plan.back().has_model_geometry |= has_model_geometry;
         if (m_first_layer_idx == size_t(-1) && (!m_no_sparse_layers || old_tool != new_tool || m_plan.size() == 1))
             m_first_layer_idx = m_plan.size() - 1;
         if (old_tool == new_tool)
@@ -3056,6 +3059,7 @@ void WipeTower2::plan_local_z_toolchange(float z_par, float layer_height_par, un
         m_plan.push_back(WipeTowerInfo(z_par, layer_height_par));
         m_layer_info = m_plan.end();
     }
+    m_plan.back().has_model_geometry |= has_model_geometry;
 
     if (m_first_layer_idx == size_t(-1) && (!m_no_sparse_layers || old_tool != new_tool || m_plan.size() == 1))
         m_first_layer_idx = m_plan.size() - 1;
@@ -3899,7 +3903,51 @@ void WipeTower2::plan_tower_ladder()
             };
             const float preferred = preferred_height_for_filament(filament_id);
             const float ceiling   = max_layer_height_for_filament(filament_id);
-            auto fold_short_groups = [&]() {
+            auto split_tower_span = [&](size_t bottom_idx, size_t top_idx, size_t pref_band_size,
+                                        const AdaptiveLayerHeightRange &height_range,
+                                        std::vector<std::pair<size_t, size_t>> &out_groups,
+                                        bool &has_any_geometry) -> bool {
+                out_groups.clear();
+                has_any_geometry = false;
+                if (bottom_idx > top_idx || top_idx >= heights.size() || pref_band_size == 0)
+                    return false;
+                for (size_t idx = bottom_idx; idx <= top_idx; ++idx) {
+                    if (m_plan[idx].has_model_geometry) {
+                        has_any_geometry = true;
+                        break;
+                    }
+                }
+                const size_t span_count  = top_idx - bottom_idx + 1;
+                const size_t unreachable = std::numeric_limits<size_t>::max();
+                std::vector<size_t> cost(span_count + 1, unreachable);
+                std::vector<size_t> next(span_count + 1, 0);
+                cost[span_count] = 0;
+                for (size_t begin = span_count; begin-- > 0;) {
+                    double height = 0.;
+                    for (size_t end = begin + 1; end <= span_count; ++end) {
+                        height += heights[bottom_idx + end - 1];
+                        if (height > height_range.max_height + EPSILON)
+                            break;
+                        if (cost[end] == unreachable || !height_range.contains(height))
+                            continue;
+                        const size_t size = end - begin;
+                        const size_t size_penalty = size > pref_band_size ? size - pref_band_size : pref_band_size - size;
+                        const size_t misalign = (has_any_geometry && !m_plan[bottom_idx + end - 1].has_model_geometry)
+                            ? size_t(100) : size_t(0);
+                        const size_t total = cost[end] + size_penalty + misalign;
+                        if (total < cost[begin] || (total == cost[begin] && next[begin] - begin != pref_band_size)) {
+                            cost[begin] = total;
+                            next[begin] = end;
+                        }
+                    }
+                }
+                if (cost[0] == unreachable)
+                    return false;
+                for (size_t begin = 0; begin < span_count; begin = next[begin])
+                    out_groups.emplace_back(bottom_idx + begin, bottom_idx + next[begin] - 1);
+                return true;
+            };
+            auto fold_short_groups = [&](bool has_any_geometry) {
                 bool folded = true;
                 while (folded) {
                     folded = false;
@@ -3914,6 +3962,8 @@ void WipeTower2::plan_tower_ladder()
                             break;
                         }
                         if (i > 0 &&
+                            !(has_any_geometry && m_plan[groups[i - 1].second].has_model_geometry &&
+                              !m_plan[groups[i].second].has_model_geometry) &&
                             span_height(groups[i - 1].first, groups[i].second) <= ceiling + WT_EPSILON) {
                             groups[i].first = groups[i - 1].first;
                             groups.erase(groups.begin() + int(i - 1));
@@ -3955,20 +4005,31 @@ void WipeTower2::plan_tower_ladder()
                     if (!(suffix <= run_end && grown + WT_EPSILON > m_plan[above].height))
                         suffix = run_end + 1;
                 }
+                if (suffix <= run_end && suffix - 1 > run_begin &&
+                    !m_plan[suffix - 1].has_model_geometry && m_plan[suffix - 2].has_model_geometry) {
+                    const float extended_grown = span_height(size_t(suffix - 1), size_t(run_end)) + m_plan[above].height;
+                    if (extended_grown <= suffix_limit + WT_EPSILON) {
+                        std::vector<std::pair<size_t, size_t>> aligned_groups;
+                        bool aligned_geom = false;
+                        if (split_tower_span(size_t(run_begin), size_t(suffix - 2), band_size, range, aligned_groups, aligned_geom))
+                            suffix = suffix - 1;
+                    }
+                }
             }
 
             const int  plan_end = suffix - 1;
+            bool       has_any_geometry = false;
             const bool split_ok = plan_end >= run_begin &&
-                                  split_adaptive_layer_span(heights, size_t(run_begin), size_t(plan_end), band_size, range, groups);
+                                  split_tower_span(size_t(run_begin), size_t(plan_end), band_size, range, groups, has_any_geometry);
             if (plan_end < run_begin) {
                 absorb_run_into_next_layer(run_begin, run_end);
             } else if (split_ok) {
-                fold_short_groups();
+                fold_short_groups(has_any_geometry);
                 std::pair<size_t, size_t> pulled_tail{0, 0};
                 bool pulled = false;
-                if (!groups.empty() && suffix <= run_end) {
+                if (!groups.empty() && above < layer_count && layer_has_tc(above)) {
                     const float tail       = span_height(groups.back().first, groups.back().second);
-                    const float grown_tail = span_height(size_t(suffix), size_t(run_end)) + m_plan[above].height;
+                    const float grown_tail = (suffix <= run_end ? span_height(size_t(suffix), size_t(run_end)) : 0.f) + m_plan[above].height;
                     if (tail + WT_EPSILON < preferred && grown_tail + tail <= suffix_limit + WT_EPSILON) {
                         pulled_tail = groups.back();
                         pulled      = true;
@@ -5905,7 +5966,8 @@ Vec2f WipeTower2::offset_pos_outside_tower(const Vec2f &pos, float pre_dist) con
 
 bool WipeTower2::compute_solid_block_grid(const WipeTowerBlock &block, int layer_id, int filament_id,
                                           float cur_depth, float planned_depth, float &out_extrusion_height,
-                                          float &out_y_first, float &out_spacing, int &out_n) const
+                                          float &out_y_first, float &out_spacing, int &out_n,
+                                          bool tight_interface_spacing) const
 {
     const float fill_width = tool_line_width(size_t(filament_id));
     const float slab_height = (layer_id >= 0 && layer_id < int(block.layer_heights.size()) && block.layer_heights[layer_id] > WT_EPSILON)
@@ -5927,13 +5989,16 @@ bool WipeTower2::compute_solid_block_grid(const WipeTowerBlock &block, int layer
     const float path_y0   = cur_depth + 0.5f * fill_width;
     const float path_y1   = planned_depth - 0.5f * fill_width;
     const float path_h    = std::max(0.f, path_y1 - path_y0);
-    const float base_step = std::max(0.5f * fill_width, extrusion_spacing_for(extrusion_height, fill_width));
+    const float max_spacing = tight_interface_spacing ? fill_width : 1.15f * fill_width;
+    const float base_step   = tight_interface_spacing
+        ? std::max(0.5f * fill_width, extrusion_spacing_for(extrusion_height, fill_width))
+        : max_spacing;
     int         n         = 1;
     float       spacing   = 0.f;
     float       y_first   = 0.5f * (path_y0 + path_y1);
     if (path_h >= 0.85f * base_step) {
         n       = std::max(2, int(std::floor(path_h / base_step + 0.15f)) + 1);
-        spacing = std::min(fill_width, path_h / float(n - 1));
+        spacing = std::min(max_spacing, path_h / float(n - 1));
         const float grid_depth = spacing * float(n - 1);
         y_first                = path_y0 + 0.5f * (path_h - grid_depth);
     }
@@ -6318,7 +6383,11 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
                     continue;
                 float ext_h = 0.f, y_first = 0.f, spacing = 0.f;
                 int   n = 1;
-                if (!compute_solid_block_grid(block, layer_id, fil_id, cur_d, planned_depth, ext_h, y_first, spacing, n))
+                const WipeTowerLayerType ltype = (layer_id >= 0 && layer_id < int(block.layers_type.size()))
+                    ? block.layers_type[layer_id] : WipeTowerLayerType::Normal;
+                const bool tight_spacing = m_enable_tower_interface_features &&
+                    (ltype == WipeTowerLayerType::Contact || ltype == WipeTowerLayerType::Contact_UP);
+                if (!compute_solid_block_grid(block, layer_id, fil_id, cur_d, planned_depth, ext_h, y_first, spacing, n, tight_spacing))
                     continue;
                 const float          grid_depth  = spacing * float(n - 1);
                 const float          outer_w     = outer_wall_width_for_z_span(layer.z - ext_h, layer.z);
@@ -6351,7 +6420,7 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
                     continue;
                 float ext_h = 0.f, y_first = 0.f, spacing = 0.f;
                 int   n = 1;
-                if (!compute_solid_block_grid(block, layer_id, fil_id, cur_d, planned_depth, ext_h, y_first, spacing, n))
+                if (!compute_solid_block_grid(block, layer_id, fil_id, cur_d, planned_depth, ext_h, y_first, spacing, n, true))
                     continue;
                 const float          grid_depth  = spacing * float(n - 1);
                 const float          outer_w     = outer_wall_width_for_z_span(layer.z - ext_h, layer.z);
@@ -7633,8 +7702,12 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
     float       y_first          = 0.f;
     float       spacing          = 0.f;
     int         n                = 1;
+    const bool  first_layer_grid = is_first_layer_for_slab(slab_height);
+    const bool  tight_spacing    = first_layer_grid ||
+        (m_enable_tower_interface_features &&
+         (layer_type == WipeTowerLayerType::Contact || layer_type == WipeTowerLayerType::Contact_UP));
     const bool  has_grid         = compute_solid_block_grid(block, int(m_cur_layer_id), filament_id, env_y0, env_y1,
-                                                            extrusion_height, y_first, spacing, n);
+                                                            extrusion_height, y_first, spacing, n, tight_spacing);
     const float e_flow           = extrusion_flow_for(size_t(filament_id), extrusion_height, fill_width);
 
     const float  saved_width  = m_perimeter_width;
@@ -7653,12 +7726,13 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
           .set_initial_tool(size_t(filament_id))
           .set_y_shift(m_y_shift);
 
-    const bool first_layer = is_first_layer_for_slab(slab_height);
+    const bool first_layer = first_layer_grid;
     writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Tower_Start) + "\n");
 
     float feedrate = calc_tower_feedrate_bambu(size_t(filament_id), e_flow, first_layer, false);
-    if (layer_type == WipeTowerLayerType::Contact || layer_type == WipeTowerLayerType::Contact_UP ||
-        force_outside_entry || force_slow)
+    if (force_slow ||
+        (m_enable_tower_interface_features &&
+         (layer_type == WipeTowerLayerType::Contact || layer_type == WipeTowerLayerType::Contact_UP)))
         feedrate = std::min(feedrate, 20.f * 60.f);
 
     const float avail_h = env_y1 - env_y0;
@@ -7722,9 +7796,15 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
     }
 
     for (int i = 0; i < n; ++i) {
-        writer.extrude(m_left_to_right ? right : left, writer.y(), feedrate);
+        const float entry_edge_x = m_left_to_right ? left : right;
+        const float target_x     = m_left_to_right ? right : left;
+        if (i == 0 && is_outside_tower) {
+            const float entry_speed = std::min(feedrate, 20.f * 60.f);
+            writer.extrude(entry_edge_x, writer.y(), entry_speed);
+        }
+        writer.extrude(target_x, writer.y(), feedrate);
         if (i == n - 1) {
-            writer.add_wipe_point(writer.pos()).add_wipe_point(Vec2f(m_left_to_right ? left : right, writer.y()));
+            writer.add_wipe_point(writer.pos()).add_wipe_point(Vec2f(entry_edge_x, writer.y()));
             break;
         }
         m_left_to_right = !m_left_to_right;
@@ -8112,8 +8192,8 @@ void WipeTower2::plan_bambu_block_fills(int wall_filament)
             pfill.filament_id       = finish_layer_filament;
             pfill.active            = true;
             pfill.use_solid         = block_solid;
-            pfill.slow_solid        = dissimilar_rear_fill || is_contact ||
-                                      (block.layers_type[layer_id] == WipeTowerLayerType::Contact_UP);
+            pfill.slow_solid        = m_enable_tower_interface_features &&
+                                      (is_contact || block.layers_type[layer_id] == WipeTowerLayerType::Contact_UP);
             pfill.use_outside_entry = use_outside;
             pfill.portal_layers     = portal_layers;
             pfill.fill_height       = fill_h_override;
