@@ -307,10 +307,13 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
 
     // Build PARK_CURRENT_TOOL + M109 S<temp> T<next_extruder>, skipping either line if already present
     // in `preceding_gcode` (prevents duplicates when custom change_filament_gcode already has them).
+    // `heats_next_extruder` reports whether the next extruder is brought to temperature before the
+    // toolchange line, either by the M109 emitted here or by one already present in `preceding_gcode`.
     static std::string build_park_and_heat_before_toolchange(
         const std::string &preceding_gcode,
         unsigned int       next_extruder,
-        int                target_temp)
+        int                target_temp,
+        bool              *heats_next_extruder = nullptr)
     {
         bool has_park = false;
         bool has_m109 = false;
@@ -334,21 +337,26 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         std::string out;
         if (!has_park)
             out += "PARK_CURRENT_TOOL\n";
-        if (!has_m109 && target_temp > 0)
+        if (!has_m109 && target_temp > 0) {
             out += "M109 S" + std::to_string(target_temp) + " T" + std::to_string(next_extruder) + "\n";
+            has_m109 = true;
+        }
+        if (heats_next_extruder != nullptr)
+            *heats_next_extruder = has_m109;
         return out;
     }
 
     // If user's custom change_filament_gcode already emits `T<next_extruder>`, insert PARK_CURRENT_TOOL
-    // and M109 immediately before that line.
-    static void inject_park_and_heat_before_custom_toolchange(
+    // and M109 immediately before that line. Returns true if the next extruder is heated (M109) before
+    // the toolchange line, so the caller can drop the blocking M109 that would follow the Tn.
+    static bool inject_park_and_heat_before_custom_toolchange(
         std::string       &custom_gcode,
         const std::string &tch_prefix,
         unsigned int       next_extruder,
         int                target_temp)
     {
         if (tch_prefix.empty())
-            return;
+            return false;
         size_t pos = 0;
         while (pos < custom_gcode.size()) {
             size_t line_end = custom_gcode.find('\n', pos);
@@ -362,15 +370,18 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                 std::istringstream ss(std::string(trimmed.substr(tch_prefix.size())));
                 unsigned num = 0;
                 if ((ss >> num) && num == next_extruder) {
-                    const std::string preceding = custom_gcode.substr(0, pos);
-                    const std::string injected  = build_park_and_heat_before_toolchange(preceding, next_extruder, target_temp);
+                    const std::string preceding            = custom_gcode.substr(0, pos);
+                    bool              heats_next_extruder = false;
+                    const std::string injected = build_park_and_heat_before_toolchange(preceding, next_extruder, target_temp,
+                                                                                       &heats_next_extruder);
                     if (!injected.empty())
                         custom_gcode.insert(pos, injected);
-                    return;
+                    return heats_next_extruder;
                 }
             }
             pos = (line_end < custom_gcode.size()) ? (line_end + 1) : line_end;
         }
+        return false;
     }
 
     std::string OozePrevention::pre_toolchange(GCode& gcodegen)
@@ -9226,6 +9237,10 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
 
     std::string toolchange_gcode_parsed;
     bool custom_toolchange_handled = false;
+    // Set when the next extruder is already heated to its printing temperature (and waited for)
+    // before the toolchange line. In that case the ooze-prevention M109 that used to follow the
+    // Tn must not be emitted again: the early preheat replaces it.
+    bool next_extruder_heated_before_toolchange = false;
     //Orca: Ignore change_filament_gcode if is the first call for a tool change and manual_filament_change is enabled
     if (!change_filament_gcode.empty() && !(m_config.manual_filament_change.value && m_toolchange_count == 1)) {
         dyn_config.set_key_value("toolchange_z", new ConfigOptionFloat(print_z));
@@ -9234,7 +9249,8 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
         check_add_eol(toolchange_gcode_parsed);
         custom_toolchange_handled = custom_gcode_changes_tool(toolchange_gcode_parsed, m_writer.toolchange_prefix(), new_filament_id);
         if (need_park_before_toolchange && custom_toolchange_handled)
-            inject_park_and_heat_before_custom_toolchange(toolchange_gcode_parsed, m_writer.toolchange_prefix(), new_filament_id, park_target_temp);
+            next_extruder_heated_before_toolchange = inject_park_and_heat_before_custom_toolchange(
+                toolchange_gcode_parsed, m_writer.toolchange_prefix(), new_filament_id, park_target_temp);
         gcode += toolchange_gcode_parsed;
 
         //BBS
@@ -9265,7 +9281,8 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     if (!custom_toolchange_handled) {
         if (need_park_before_toolchange && !toolchange_command.empty()) {
             check_add_eol(gcode);
-            gcode += build_park_and_heat_before_toolchange(toolchange_gcode_parsed, new_filament_id, park_target_temp);
+            gcode += build_park_and_heat_before_toolchange(toolchange_gcode_parsed, new_filament_id, park_target_temp,
+                                                           &next_extruder_heated_before_toolchange);
         }
         gcode += toolchange_command;
     } else {
@@ -9317,7 +9334,9 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
         check_add_eol(gcode);
     }
     // Set the new extruder to the operating temperature.
-    if (m_ooze_prevention.enable)
+    // When the next extruder was already preheated before the toolchange line (PARK_CURRENT_TOOL + M109),
+    // the ooze-prevention M109 below would only repeat the same wait after the Tn, so skip it.
+    if (m_ooze_prevention.enable && !next_extruder_heated_before_toolchange)
         gcode += m_ooze_prevention.post_toolchange(*this);
 
     if (m_config.enable_pressure_advance.get_at(new_filament_id)) {
