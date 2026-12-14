@@ -13,6 +13,8 @@ find_package(libnoise REQUIRED)
 
 add_subdirectory(libslic3r)
 
+
+
 if (SLIC3R_GUI)
     # imgui, imguizmo, and hidapi are now included from deps_src
     add_subdirectory(libvgcode)
@@ -279,3 +281,4 @@ if (WIN32)
 else ()
     install(TARGETS OrcaSlicer RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" BUNDLE DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif ()
+set_target_properties(OrcaSlicer PROPERTIES PDB_NAME "Wonderprint-Orca-lib")
