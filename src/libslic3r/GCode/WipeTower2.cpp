@@ -467,9 +467,18 @@ static Polylines remove_points_from_polygon(
             }
         }
         if (best_j >= 0) {
-            const float s_hit = cum_len[best_j] + (best_pos - points[best_j]).norm();
-            const float a     = s_hit - float(range);
-            const float b     = s_hit + float(range);
+            // `range` is a wall *arc length*, but what has to clear the nozzle is the vertical (Y) opening.
+            // On the sloped wtwRib wall a fixed arc shrinks in Y by |dy| / segment length, so a 3.2 mm cut
+            // on a 45 deg rib only leaves ~2.17 mm of room. Compensate by dividing the arc by the vertical
+            // fraction of the hit segment; capped at 1.82x so short, almost horizontal rounding segments
+            // cannot blow the cut up.
+            const Vec2f seg_vec   = points[(best_j + 1) % M] - points[best_j];
+            const float seg_len   = seg_vec.norm();
+            const float abs_dy    = (seg_len > 1e-4f) ? (std::abs(seg_vec.y()) / seg_len) : 1.f;
+            const float eff_range = float(range) / std::clamp(abs_dy, 0.55f, 1.0f);
+            const float s_hit     = cum_len[best_j] + (best_pos - points[best_j]).norm();
+            const float a         = s_hit - eff_range;
+            const float b         = s_hit + eff_range;
             if (a < 0.f) {
                 if (b > 1e-4f)
                     raw_gaps.emplace_back(0.f, std::min(total_len, b));
@@ -3566,10 +3575,19 @@ int WipeTower2::get_filament_category(int filament_id) const
     return cats[filament_id];
 }
 
-int WipeTower2::get_block_key(int filament_id, int /*layer_id*/) const
+int WipeTower2::get_block_key(int filament_id, int layer_id) const
 {
     const float d = tool_nozzle_diameter(size_t(std::max(0, filament_id)));
-    return encode_block_key(0, block_bucket_nozzle(d), 0);
+    // The lane comes from plan_merged_slabs(); before it runs (or for layers without a planned purge in
+    // this group) the filament uses lane 0 of its (category, nozzle) bucket.
+    int lane = 0;
+    if (layer_id >= 0 && size_t(layer_id) < m_lane_assignment.size()) {
+        const auto &assignment = m_lane_assignment[size_t(layer_id)];
+        const auto  it         = assignment.find(filament_id);
+        if (it != assignment.end())
+            lane = it->second;
+    }
+    return encode_block_key(get_filament_category(filament_id), d, lane);
 }
 
 float WipeTower2::bucket_max_nozzle_diameter(int block_key) const
@@ -4339,9 +4357,10 @@ void WipeTower2::plan_merged_slabs()
                 add_bucket_filament(filler);
             } else if (layer.tool_changes.empty() && layer.local_z_tool_changes.empty()) {
                 const int loaded = loaded_filament(printed[step]);
-                if (loaded >= 0 &&
-                    is_fine_block_nozzle(tool_nozzle_diameter(size_t(loaded))) ==
-                        is_fine_block_nozzle(decode_block_nozzle(group_key))) {
+                // Same (category, nozzle) bucket only: a 0.4 mm PLA layer must never be counted as filler
+                // for a 0.8 mm PETG block, or the block's layer-height window collapses to the fine nozzle's
+                // and the coarse nozzle is forced back to 0.2 mm slabs.
+                if (loaded >= 0 && same_block_bucket(loaded, group_key)) {
                     can_fill[step] = SingleFill;
                     add_bucket_filament(loaded);
                 }
@@ -4898,12 +4917,15 @@ void WipeTower2::plan_merged_block_fill()
     };
 
     for (WipeTowerBlock &block : m_wipe_tower_blocks) {
-        const bool  block_is_fine         = is_fine_block_nozzle(decode_block_nozzle(block.block_key));
-        const float block_nozzle_diameter = block_is_fine ? 0.2f : bucket_max_nozzle_diameter(block.block_key);
-        const float block_min_nozzle      = block_is_fine ? 0.2f : bucket_min_nozzle_diameter(block.block_key);
+        // A block now holds exactly one (material category, nozzle) bucket, so its layer-height window comes
+        // from the filaments that actually share that bucket. Taking the window from a coarse nozzle because
+        // the fine one "is not fine" (the old is_fine_block_nozzle comparison) handed the 0.8 mm ceiling to
+        // 0.4 mm blocks and vice versa.
+        const float block_nozzle_diameter = bucket_max_nozzle_diameter(block.block_key);
+        const float block_min_nozzle      = bucket_min_nozzle_diameter(block.block_key);
         const float reference_nozzle      = m_tower_grid_reference_nozzle > 0.f ?
                                             m_tower_grid_reference_nozzle : m_tower_grid_nozzle_diameter;
-        const float preferred_block_height = (!block_is_fine && block_nozzle_diameter > block_min_nozzle + WT_EPSILON)
+        const float preferred_block_height = (block_nozzle_diameter > block_min_nozzle + WT_EPSILON)
             ? 0.f
             : (block_nozzle_diameter > WT_EPSILON
                    ? float(adaptive_layer_band_size(block_nozzle_diameter, reference_nozzle, m_tower_grid_layer_height)) *
@@ -4913,7 +4935,7 @@ void WipeTower2::plan_merged_block_fill()
         float block_height_ceiling = 0.f;
         if (block_nozzle_diameter > WT_EPSILON) {
             for (int id = 0; id < int(m_filpar.size()); ++id) {
-                if (is_fine_block_nozzle(tool_nozzle_diameter(size_t(id))) != block_is_fine)
+                if (!same_block_bucket(id, block.block_key))
                     continue;
                 block_height_ceiling = std::max(block_height_ceiling, max_layer_height_for_filament(id));
             }
@@ -5887,7 +5909,14 @@ float WipeTower2::outside_entry_pre_dist(size_t tool) const
     if (tool >= m_filpar.size())
         return 0.f;
     const float cfg_dist = m_filpar[tool].tower_interface_pre_extrusion_dist;
-    return (cfg_dist > WT_EPSILON) ? cfg_dist : 5.0f;
+    if (m_semm)
+        return (cfg_dist > WT_EPSILON) ? cfg_dist : 5.0f;
+    // A multi-head printer has no waste bin under the entry point, and the star/rib wall already leaves a
+    // ~3-4 mm cavity behind its corner guards, so the external run-up only has to reach that cavity. Cap
+    // it at 2.5-3.5 mm: every extra millimetre is unsupported bead that can droop onto the wall.
+    if (cfg_dist > WT_EPSILON)
+        return std::clamp(cfg_dist, 2.5f, 3.5f);
+    return 3.0f;
 }
 
 bool WipeTower2::should_use_outside_entry(size_t old_tool, size_t new_tool,
@@ -6202,9 +6231,19 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
 
     // The gap only has to clear the nozzle that crosses the wall, never the (possibly much wider) nozzle
     // that prints the wall itself.
+    //
+    // The half gap is a wall *arc length*, not a Y clearance: on the ~45 deg wtwRib slopes a 3.2 mm arc
+    // collapses to ~2.17 mm of vertical opening, which a 0.8 mm nozzle scrapes on both sides. Scaling the
+    // gap with the nozzle diameter (not only with the line width) keeps the Y channel proportional to the
+    // nozzle that actually crosses the wall: 0.4 mm nozzles stay at the old 1.2 mm half width, 0.8 mm
+    // nozzles get 2.0 mm (>= 4.0 mm vertical channel once remove_points_from_polygon() compensates the
+    // slope).
     auto skip_half_gap = [&](size_t tool, bool contact_portal) {
         const float line_width = tool_line_width(tool);
-        return contact_portal ? std::clamp(2.f * line_width, 1.f, 2.f) : std::clamp(1.5f * line_width, 0.8f, 1.5f);
+        const float nozzle_d   = tool_nozzle_diameter(tool);
+        if (contact_portal)
+            return std::clamp(std::max(1.5f * line_width, 2.5f * nozzle_d), 1.2f, 2.8f);
+        return std::clamp(std::max(1.25f * line_width, 1.8f * nozzle_d), 0.8f, 2.0f);
     };
 
     auto push_unique_skip = [&](int w_lid, const Vec2f &pt, float half_gap, bool contact_portal) {
@@ -6240,25 +6279,41 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
                                    bool after_wall, int portal_layers) {
         const int   depth_layers = std::max(1, portal_layers);
         const float half_gap     = skip_half_gap(tool, is_contact_portal);
-        if (!m_merged_slabs_active) {
-            if (!is_contact_portal) {
-                if (layer_id != first_printed_lid && !layer_is_skipped(layer_id) &&
-                    !(size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id]))
-                    push_unique_skip(layer_id, pt, half_gap, false);
-            } else {
-                const float src_y_shift = y_shift_for_layer(layer_id);
-                for (int j = 0; j < depth_layers && layer_id - j >= 0; ++j) {
-                    const int lid = layer_id - j;
-                    if (lid == first_printed_lid || layer_is_skipped(lid) ||
-                        (size_t(lid) < m_wall_reserved.size() && m_wall_reserved[lid]))
-                        continue;
-                    if (std::abs(double(m_plan[lid].z - wall_slab_height(lid)) - tower_bed_z()) <= double(WT_EPSILON))
-                        continue;
-                    const Vec2f shifted_pt(pt.x(), pt.y() + src_y_shift - y_shift_for_layer(lid));
-                    push_unique_skip(lid, shifted_pt, half_gap, true);
+        if (is_contact_portal) {
+            // An outside-in entry has to pass through *every* outer-wall layer that the incoming extrusion
+            // covers, not just the layer that triggers the tool change. Open every wall layer overlapping the
+            // real Z span the nozzle deposits into: a 0.8 mm nozzle printing a 0.4 mm slab at Z=0.8 must cut
+            // both the Z=0.6 and the Z=0.8 wall, otherwise the coarse bead runs into the closed Z=0.6 wall.
+            // In merged mode y_shift_for_layer() is always 0, so the shift below is a no-op there and still
+            // preserves the per-layer Y offset of the non-merged layout.
+            const float src_y_shift  = y_shift_for_layer(layer_id);
+            const float z_top        = m_plan[layer_id].z;
+            const float base_h       = (m_tower_grid_layer_height > WT_EPSILON) ? m_tower_grid_layer_height
+                                                                                : std::max(0.05f, m_plan[layer_id].height);
+            const float portal_h     = std::max(float(depth_layers) * base_h, slab_h);
+            const float portal_z_bot = std::max(float(tower_bed_z()), z_top - portal_h);
+            for (int w_lid = 0; w_lid < int(m_plan.size()); ++w_lid) {
+                if (layer_is_skipped(w_lid) || (size_t(w_lid) < m_wall_reserved.size() && m_wall_reserved[w_lid]))
+                    continue;
+                if (!m_merged_slabs_active && w_lid == first_printed_lid)
+                    continue;
+                const float w_top = m_plan[w_lid].z;
+                const float w_bot = w_top - wall_slab_height(w_lid);
+                // Never punch the bed-contact wall layer, it grounds the tower footprint.
+                if (std::abs(double(w_bot) - tower_bed_z()) <= double(WT_EPSILON))
+                    continue;
+                if (w_top > portal_z_bot + WT_EPSILON && w_bot < z_top - WT_EPSILON) {
+                    const Vec2f shifted_pt(pt.x(), pt.y() + src_y_shift - y_shift_for_layer(w_lid));
+                    push_unique_skip(w_lid, shifted_pt, half_gap, true);
                 }
             }
-        } else if (!is_contact_portal) {
+            return;
+        }
+        if (!m_merged_slabs_active) {
+            if (layer_id != first_printed_lid && !layer_is_skipped(layer_id) &&
+                !(size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id]))
+                push_unique_skip(layer_id, pt, half_gap, false);
+        } else {
             // A merged-away wall layer prints no wall, and a wall that is only printed after this
             // toolchange cannot block it either: neither case needs a gap.
             if (size_t(layer_id) < m_wall_reserved.size() && m_wall_reserved[layer_id])
@@ -6275,21 +6330,6 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
             if (get_wall_entry_dir(layer_id).is_left != point_is_left)
                 return;
             push_unique_skip(layer_id, pt, half_gap, false);
-        } else {
-            const float z_top        = m_plan[layer_id].z;
-            const float base_h       = (m_tower_grid_layer_height > WT_EPSILON) ? m_tower_grid_layer_height
-                                                                                : std::max(0.05f, m_plan[layer_id].height);
-            const float portal_z_bot = std::max(float(tower_bed_z()), z_top - std::max(float(depth_layers) * base_h, slab_h));
-            for (int w_lid = 0; w_lid < int(m_plan.size()); ++w_lid) {
-                if (layer_is_skipped(w_lid) || (size_t(w_lid) < m_wall_reserved.size() && m_wall_reserved[w_lid]))
-                    continue;
-                const float w_top = m_plan[w_lid].z;
-                const float w_bot = w_top - wall_slab_height(w_lid);
-                if (std::abs(double(w_bot) - tower_bed_z()) <= double(WT_EPSILON))
-                    continue;
-                if (w_top > portal_z_bot + WT_EPSILON && w_bot < z_top - WT_EPSILON)
-                    push_unique_skip(w_lid, pt, half_gap, true);
-            }
         }
     };
 
@@ -6782,9 +6822,24 @@ void WipeTower2::toolchange_wipe_bambu(WipeTowerWriter2 &writer, const WipeTower
         const float entry_x  = m_left_to_right ? xl : xr;
         const float target_x = m_left_to_right ? xr : xl;
         if (i == 0 && entering_from_outside) {
-            // Slow entry (<= 20 mm/s) from outside through the outer-wall portal onto the tower edge.
-            const float entry_speed = std::min(wipe_speed, 20.f * 60.f);
-            writer.extrude(entry_x, writer.y(), entry_speed);
+            // Full 1.0x flow: starving the unsupported span (the old 0.78x) drew the bead into a thread that
+            // never welded to the line below. Only a very thin end-of-print slab needs a floor, and then it
+            // is half the nozzle bore (0.8 mm -> 0.251 mm^2) so the bead stays a bead instead of a hair.
+            if (!m_semm) {
+                const float nozzle_d     = tool_nozzle_diameter(m_current_tool);
+                const float fil_area     = (m_current_tool < m_filpar.size() && m_filpar[m_current_tool].filament_area > WT_EPSILON)
+                                               ? m_filpar[m_current_tool].filament_area
+                                               : filament_area();
+                const float min_air_area = 0.50f * float(M_PI * 0.25) * nozzle_d * nozzle_d;
+                const float entry_flow   = std::max(eff_flow, (fil_area > WT_EPSILON) ? min_air_area / fil_area : 0.f);
+                const float entry_speed  = std::min(target_speed, 18.f * 60.f);
+                writer.extrude_explicit(entry_x, writer.y(), std::abs(entry_x - prev_x) * entry_flow, entry_speed, true, true);
+            } else {
+                // Slow entry (<= 20 mm/s) from outside through the outer-wall portal onto the tower edge.
+                const float entry_speed = std::min(wipe_speed, 20.f * 60.f);
+                writer.extrude(entry_x, writer.y(), entry_speed);
+            }
+            // Inside the tower keep the normal 100% eff_flow and wipe speed: no over-extrusion on the strip.
             const float inside_start_x = writer.x();
             writer.extrude(target_x, writer.y(), wipe_speed);
             x_to_wipe -= std::abs(writer.x() - inside_start_x);
@@ -7116,7 +7171,10 @@ WipeTower::ToolChangeResult WipeTower2::tool_change_bambu(size_t new_tool, bool 
         if (m_enable_tower_interface_cooldown_during_tower && interface_temp > 0 && interface_temp != new_temp)
             writer.set_extruder_temp(new_temp, false);
     }
-    if (outside_entry && is_outside_tower) {
+    if (m_semm && outside_entry && is_outside_tower) {
+        // SEMM only: a stationary G1 E... F100 outside the tower builds the melt pressure before the wipe.
+        // Multi-head machines have no waste bin under that spot, so the same move just hangs a blob of
+        // 0.8 mm PETG in mid air that the next travel drags across the tower.
         const float pre_len = m_filpar[new_tool].tower_interface_pre_extrusion_length;
         if (pre_len > 0.f)
             writer.retract(-pre_len, 100.f);
@@ -7789,7 +7847,9 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
                 writer.set_extruder_temp(base_temp, false);
         }
     }
-    if (do_outside_entry && is_outside_tower && m_current_tool < m_filpar.size()) {
+    if (m_semm && do_outside_entry && is_outside_tower && m_current_tool < m_filpar.size()) {
+        // Same SEMM-only stationary pre-extrusion as tool_change_bambu(): multi-head machines must never
+        // emit an E-only move outside the tower.
         const float pre_len = m_filpar[m_current_tool].tower_interface_pre_extrusion_length;
         if (pre_len > 0.f)
             writer.retract(-pre_len, 100.f);
@@ -7799,8 +7859,23 @@ WipeTower::ToolChangeResult WipeTower2::finish_block_solid_bambu(const WipeTower
         const float entry_edge_x = m_left_to_right ? left : right;
         const float target_x     = m_left_to_right ? right : left;
         if (i == 0 && is_outside_tower) {
-            const float entry_speed = std::min(feedrate, 20.f * 60.f);
-            writer.extrude(entry_edge_x, writer.y(), entry_speed);
+            if (!m_semm) {
+                // Full 1.0x flow with the same half-bore floor as toolchange_wipe_bambu(): the unsupported
+                // entry must stay a solid bead, not be pulled into a hair by a reduced flow ratio.
+                const float nozzle_d     = tool_nozzle_diameter(m_current_tool);
+                const float fil_area     = (m_current_tool < m_filpar.size() && m_filpar[m_current_tool].filament_area > WT_EPSILON)
+                                               ? m_filpar[m_current_tool].filament_area
+                                               : filament_area();
+                const float min_air_area = 0.50f * float(M_PI * 0.25) * nozzle_d * nozzle_d;
+                const float entry_flow   = std::max(e_flow, (fil_area > WT_EPSILON) ? min_air_area / fil_area : 0.f);
+                const float entry_speed  = std::min(feedrate, 18.f * 60.f);
+                const float prev_entry_x = writer.x();
+                writer.extrude_explicit(entry_edge_x, writer.y(), std::abs(entry_edge_x - prev_entry_x) * entry_flow,
+                                        entry_speed, true, true);
+            } else {
+                const float entry_speed = std::min(feedrate, 20.f * 60.f);
+                writer.extrude(entry_edge_x, writer.y(), entry_speed);
+            }
         }
         writer.extrude(target_x, writer.y(), feedrate);
         if (i == n - 1) {

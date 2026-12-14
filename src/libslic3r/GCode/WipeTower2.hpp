@@ -367,13 +367,22 @@ private:
     {
         return diameter > 0.f && diameter <= 0.25f;
     }
+    // Multi-size printers mix 0.2/0.4/0.6/0.8 mm nozzles in the same print. A 0.4 mm and a 0.8 mm part
+    // share neither the extrusion width nor the usable layer height, so they must never share a block (or
+    // a block lane): quantise the bore to 0.05 mm and every real nozzle gets its own bucket, while two
+    // nozzles of the same diameter still land in the same one.
     static inline float block_bucket_nozzle(float diameter)
     {
-        return is_fine_block_nozzle(diameter) ? 0.2f : 0.4f;
+        if (diameter <= 0.f)
+            return 0.4f; // no nozzle information available: keep the legacy coarse bucket
+        return std::round(diameter / 0.05f) * 0.05f;
     }
+    // Key layout: [material category: bits 10..] [nozzle bucket in 0.05 mm units: bits 4..9] [lane: bits 0..3].
+    // diam_units is clamped to 6 bits (63 * 0.05 = 3.15 mm), lane to 4 bits, and the category occupies every
+    // higher bit, so encoding stays reversible for any real print.
     static int encode_block_key(int category, float nozzle_diameter, int lane)
     {
-        const int diam_units = std::min(0x3F, int(nozzle_diameter / 0.05f + 0.5f));
+        const int diam_units = std::min(0x3F, int(block_bucket_nozzle(nozzle_diameter) / 0.05f + 0.5f));
         return (std::max(0, category) << 10) | (diam_units << 4) | (lane & 0xF);
     }
     static int decode_block_category(int block_key) { return block_key >> 10; }
@@ -695,14 +704,20 @@ private:
     int   get_filament_category(int filament_id) const;
     void  build_effective_filament_categories();
     int   get_block_key(int filament_id, int layer_id) const;
+    // Land-lane key: a block is identified by (material category, quantised nozzle diameter) only.
     int   get_gap_key(int filament_id) const
     {
         const float d = tool_nozzle_diameter(size_t(std::max(0, filament_id)));
-        return encode_block_key(0, block_bucket_nozzle(d), 0);
+        return encode_block_key(get_filament_category(filament_id), d, 0);
     }
+    // True when the filament belongs to the same (category, nozzle) bucket as the block. A block must never
+    // mix materials or nozzle diameters: their layer-height windows and line widths are incompatible.
     bool  same_block_bucket(int filament_id, int block_key) const
     {
-        return filament_id >= 0 && get_gap_key(filament_id) == (block_key & ~0xF);
+        if (filament_id < 0 || get_filament_category(filament_id) != decode_block_category(block_key))
+            return false;
+        const float d = tool_nozzle_diameter(size_t(filament_id));
+        return std::abs(block_bucket_nozzle(d) - decode_block_nozzle(block_key)) < WT_EPSILON;
     }
     WipeTowerBlock *get_block_by_category(int block_key, bool create);
     void  add_depth_to_block(int filament_id, int block_key, float depth, bool is_ramming = false);

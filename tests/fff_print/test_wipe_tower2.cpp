@@ -2128,8 +2128,11 @@ TEST_CASE("WipeTower2 mixed-material multi-head Contact portals, 4 Solid layers,
                     else if (tok[0] == 'F') f_val = std::stof(tok.substr(1));
                 }
                 if (!has_xy && e_val > 0.f && std::abs(f_val - 100.f) < 1e-2f) {
-                    // Suspended pre-extrusion F100 MUST happen strictly outside tower.
-                    REQUIRE((cur_pos.x() < -1e-2f || cur_pos.x() > wt.width() + 1e-2f));
+                    // A stationary pre-extrusion is only legal for a single-extruder MMU, which has a waste
+                    // bin under the entry point. This test runs a multi-head printer and sets a non-zero
+                    // pre-extrusion length, so no such move may be emitted at all: without XY travel it
+                    // builds a hanging blob that the next travel drags across the tower.
+                    FAIL("Multi-head printers must not emit a stationary F100 pre-extrusion, outside or inside the tower");
                 }
                 if (in_contact_section && has_xy && e_val > 0.f) {
                     saw_contact_extrusion = true;
@@ -2284,19 +2287,21 @@ TEST_CASE("WipeTower2 outer-wall gaps handle simultaneous left/right portals, be
             return std::make_pair(res, wt.width());
         };
 
-        // Case A: 4 mm clearance on the left -> clips pre-extrusion inside [0, 250]^2 while still outside tower.
+        // Case A: only 2 mm of bed stays left of the tower -> the requested pre-extrusion is clipped to the
+        // bed edge while the start point still stays outside the tower. (Multi-head prints cap the run-up at
+        // 2-3 mm, so the clipping needs a tighter clearance than the old 5-10 mm pre-distances to trigger.)
         {
-            const auto [res, width] = run_at_pos(4.0, 50.0, 0.0);
+            const auto [res, width] = run_at_pos(2.0, 50.0, 0.0);
             REQUIRE(res.size() == 6);
             bool checked = false;
             for (const auto &tcr : res[4]) {
                 if (tcr.is_contact && tcr.is_tool_change) {
                     checked = true;
-                    const double bed_x = 4.0 + double(tcr.tool_change_start_pos.x());
+                    const double bed_x = 2.0 + double(tcr.tool_change_start_pos.x());
                     REQUIRE(bed_x >= -1e-3);
                     REQUIRE(bed_x <= 250.0 + 1e-3);
-                    REQUIRE(tcr.tool_change_start_pos.x() < -3.0f);
-                    REQUIRE(tcr.tool_change_start_pos.x() > -4.05f);
+                    REQUIRE(tcr.tool_change_start_pos.x() < -1.9f);
+                    REQUIRE(tcr.tool_change_start_pos.x() > -2.05f);
                     REQUIRE(tcr.gcode.find("M109") != std::string::npos);
                 }
             }
@@ -2508,12 +2513,16 @@ TEST_CASE("WipeTower2 local-Z toolchanges without nominal toolchanges attach out
     }
 }
 
-TEST_CASE("WipeTower2 dissimilar rear fill without interface features uses fast inside-tower speed and slow portal entry", "[WipeTower2]")
+TEST_CASE("WipeTower2 dissimilar rear fill uses fast inside speed and a slow solid anchor-bead entry", "[WipeTower2]")
 {
     PrintConfig config = make_test_print_config({0.4, 0.4}, false);
     config.filament_type.values                  = {"PLA", "PETG"};
     config.filament_adhesiveness_category.values = {0, 1};
     config.enable_tower_interface_features.value = false;
+    // Non-zero so the test can prove that a multi-head printer never dumps the pre-extrusion as a
+    // stationary blob outside the tower (the unsupported span would sag and catch the tower).
+    config.filament_tower_interface_pre_extrusion_dist.values   = {10.0, 10.0};
+    config.filament_tower_interface_pre_extrusion_length.values = {5.0, 5.0};
     config.prime_tower_skip_points.value         = true;
     config.prime_tower_width.value               = 40.0;
     config.wipe_tower_x.values                   = {60.0};
@@ -2547,9 +2556,13 @@ TEST_CASE("WipeTower2 dissimilar rear fill without interface features uses fast 
     wt.generate(res, lz_res);
     REQUIRE(res.size() == 13);
 
-    bool found_empty_grid = false;
-    bool has_slow_entry = false;
-    bool has_fast_inside = false;
+    bool  found_empty_grid  = false;
+    bool  has_bridge_entry  = false;
+    bool  has_fast_inside   = false;
+    int   stationary_purges = 0;
+    float entry_e_per_mm    = 0.f;
+    float inside_e_per_mm   = 0.f;
+    float entry_speed_seen  = 0.f;
     for (size_t lid = 5; lid < res.size(); ++lid) {
         for (const auto &tcr : res[lid]) {
             if (tcr.gcode.find("; CP EMPTY GRID START") == std::string::npos)
@@ -2583,13 +2596,29 @@ TEST_CASE("WipeTower2 dissimilar rear fill without interface features uses fast 
                     else if (tok[0] == 'E') e_val = std::stof(tok.substr(1));
                     else if (tok[0] == 'F') f_val = std::stof(tok.substr(1));
                 }
+                // Only the pre-extrusion blob matters: a stationary E-only move at F100 in the grid body.
+                // Deretractions (F1800) and moves outside the grid section are legitimate.
+                if (in_grid && !has_xy && e_val > 0.f && std::abs(f_val - 100.f) < 1e-2f)
+                    ++stationary_purges;
                 if (in_grid && has_xy && e_val > 0.f && f_val > 0.f) {
-                    const bool from_outside = (cur_pos.x() < -1e-2f || cur_pos.x() > wt.width() + 1e-2f);
+                    const float seg_len      = (next_pos - cur_pos).norm();
+                    const bool  from_outside = (cur_pos.x() < -1e-2f || cur_pos.x() > wt.width() + 1e-2f);
                     if (from_outside) {
-                        REQUIRE(f_val <= 1200.5f);
-                        has_slow_entry = true;
+                        // Multi-head printers lay a solid anchor bead in: the flow never drops below 55% of
+                        // the nozzle bore area (a 0.8 mm nozzle would otherwise be drawn into a sub-0.4 mm
+                        // thread that cannot weld to the line below), and the entry runs at 15 mm/s so the
+                        // heavier bead has time to set. A 0.4 mm nozzle keeps its normal eff_flow.
+                        REQUIRE(f_val <= 1080.5f);
+                        REQUIRE(f_val > 0.f);
+                        has_bridge_entry = true;
+                        if (entry_speed_seen == 0.f)
+                            entry_speed_seen = f_val;
+                        if (seg_len > 0.5f && entry_e_per_mm == 0.f)
+                            entry_e_per_mm = e_val / seg_len;
                     } else if (f_val > 1200.5f) {
                         has_fast_inside = true;
+                        if (seg_len > 0.5f && inside_e_per_mm == 0.f)
+                            inside_e_per_mm = e_val / seg_len;
                     }
                 }
                 cur_pos = next_pos;
@@ -2597,8 +2626,274 @@ TEST_CASE("WipeTower2 dissimilar rear fill without interface features uses fast 
         }
     }
     REQUIRE(found_empty_grid);
-    REQUIRE(has_slow_entry);
+    REQUIRE(has_bridge_entry);
     REQUIRE(has_fast_inside);
+    // Requirement: no E-only (no XY) pre-extrusion may be emitted outside/inside the tower by a multi-head
+    // printer; it would build a hanging blob instead of a bridge.
+    REQUIRE(stationary_purges == 0);
+    REQUIRE(entry_e_per_mm > 0.f);
+    REQUIRE(inside_e_per_mm > 0.f);
+    // A 0.4 mm nozzle already extrudes more than the nozzle-bore floor, so its entry flow must be exactly
+    // the tower's normal eff_flow (the anchor-bead floor only kicks in for large nozzles).
+    REQUIRE_THAT(entry_e_per_mm / inside_e_per_mm, Catch::Matchers::WithinAbs(1.0f, 0.02f));
+    // Entry speed must be the 18 mm/s bead speed, not the tower feedrate.
+    REQUIRE_THAT(entry_speed_seen, Catch::Matchers::WithinAbs(1080.f, 1.f));
+}
+
+TEST_CASE("WipeTower2 multi-head 0.8mm outside entry keeps a 50% nozzle-bore bead at 18 mm/s", "[WipeTower2]")
+{
+    // A 0.8 mm nozzle cannot cross the gap as a thin strand: below ~55% of its bore area the bead is drawn
+    // thinner than the 0.4 mm drop to the previous layer's entry line and never welds. The entry must
+    // therefore carry at least 0.55 * pi/4 * 0.8^2 = 0.2765 mm^2 of material (0.115 mm per mm of travel
+    // with 1.75 mm filament) and run at 15 mm/s so that bead has time to set.
+    PrintConfig config = make_test_print_config({0.8, 0.8}, false);
+    config.filament_type.values                  = {"PLA", "PETG"};
+    config.filament_adhesiveness_category.values = {0, 1};
+    config.enable_tower_interface_features.value = false;
+    // Preset asks for 10 mm; the multi-head cap must bring it down to 3 mm.
+    config.filament_tower_interface_pre_extrusion_dist.values = {10.0, 10.0};
+    config.prime_tower_skip_points.value                      = true;
+    config.prime_tower_width.value                            = 40.0;
+    config.wipe_tower_x.values                                = {60.0};
+    config.wipe_tower_y.values                                = {60.0};
+    PrintRegionConfig rc                                      = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.8f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(false);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.8f);
+    wt.set_tower_grid_layer_height(0.2f);
+    wt.set_filament_categories({0, 1});
+
+    for (int i = 1; i <= 5; ++i)
+        wt.plan_toolchange(0.2f * float(i), 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(1.2f, 0.2f, 0, 1, 60.f);
+    wt.plan_toolchange(1.4f, 0.2f, 1, 0, 10.f);
+    for (int i = 8; i <= 11; ++i)
+        wt.plan_toolchange(0.2f * float(i), 0.2f, 0, 0, 0.f);
+    wt.plan_toolchange(2.4f, 0.2f, 0, 1, 60.f);
+    wt.plan_toolchange(2.6f, 0.2f, 1, 1, 0.f);
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(!res.empty());
+
+    const double fil_area     = M_PI * 0.875 * 0.875; // 1.75 mm filament
+    const double min_air_area = 0.50 * M_PI * 0.25 * 0.8 * 0.8;
+
+    int   entries           = 0;
+    float entry_e_per_mm    = 0.f;
+    float inside_e_per_mm   = 0.f;
+    float entry_speed_seen  = 0.f;
+    float entry_run_up      = 0.f;
+    for (const auto &layer_tcrs : res) {
+        for (const auto &tcr : layer_tcrs) {
+            std::istringstream iss(tcr.gcode);
+            std::string        line;
+            Vec2f              cur_pos = tcr.start_pos;
+            while (std::getline(iss, line)) {
+                if (line.rfind("G1", 0) != 0)
+                    continue;
+                Vec2f next_pos = cur_pos;
+                float e_val = 0.f, f_val = 0.f;
+                bool  has_x = false;
+                std::istringstream ts(line);
+                std::string        tok;
+                while (ts >> tok) {
+                    if (tok.size() < 2 || tok[0] == ';')
+                        break;
+                    if (tok[0] == 'X') { next_pos.x() = std::stof(tok.substr(1)); has_x = true; }
+                    else if (tok[0] == 'Y') next_pos.y() = std::stof(tok.substr(1));
+                    else if (tok[0] == 'E') e_val = std::stof(tok.substr(1));
+                    else if (tok[0] == 'F') f_val = std::stof(tok.substr(1));
+                }
+                const bool  starts_outside = (cur_pos.x() < -1e-2f || cur_pos.x() > wt.width() + 1e-2f);
+                const float seg_len        = (next_pos - cur_pos).norm();
+                if (starts_outside && has_x && e_val > 0.f && seg_len > 0.5f) {
+                    ++entries;
+                    if (entry_e_per_mm == 0.f) {
+                        entry_e_per_mm   = e_val / seg_len;
+                        entry_speed_seen = f_val;
+                        // Distance from the tower rectangle to the start of the run-up (rectangular wall).
+                        entry_run_up = (cur_pos.x() < 0.f) ? -cur_pos.x() : cur_pos.x() - wt.width();
+                    }
+                } else if (!starts_outside && has_x && e_val > 0.f && seg_len > 0.5f && inside_e_per_mm == 0.f) {
+                    inside_e_per_mm = e_val / seg_len;
+                }
+                cur_pos = next_pos;
+            }
+        }
+    }
+
+    REQUIRE(entries > 0);
+    REQUIRE(inside_e_per_mm > 0.f);
+    // Full 1.0x flow inside the tower, and the outside-in entry is the larger of that and half the 0.8 mm
+    // nozzle bore (0.50 * pi/4 * 0.8^2 = 0.2513 mm^2, i.e. ~0.104 mm/mm of 1.75 mm filament).
+    REQUIRE_THAT(entry_e_per_mm, Catch::Matchers::WithinAbs(std::max(inside_e_per_mm, float(min_air_area / fil_area)), 0.006f));
+    REQUIRE(entry_e_per_mm * fil_area >= min_air_area - 1e-3);
+    // 18 mm/s entry speed.
+    REQUIRE_THAT(entry_speed_seen, Catch::Matchers::WithinAbs(1080.f, 1.f));
+    // The 10 mm preset run-up has to be capped into the 2.5-3.5 mm window.
+    REQUIRE(entry_run_up >= 2.5f - 1e-2f);
+    REQUIRE(entry_run_up <= 3.5f + 1e-2f);
+}
+
+TEST_CASE("WipeTower2 mixed 0.4mm PLA plus 0.8mm PETG keeps two blocks with 0.4mm coarse slabs and a 2-layer portal", "[WipeTower2]")
+{
+    // Two nozzles of different size and two dissimilar materials on a 0.2 mm base layer. The coarse nozzle
+    // must keep its own block (so its 0.4 mm merged slabs survive), its portal must open every wall layer the
+    // bead crosses, and the outside-in entry must stay a solid bead.
+    PrintConfig config = make_test_print_config({0.4, 0.8}, false);
+    config.filament_type.values                  = {"PLA", "PETG"};
+    config.filament_adhesiveness_category.values = {0, 1};
+    config.enable_tower_interface_features.value = true;
+    config.prime_tower_skip_points.value         = true;
+    config.prime_tower_width.value               = 40.0;
+    config.wipe_tower_x.values                   = {60.0};
+    config.wipe_tower_y.values                   = {60.0};
+    PrintRegionConfig rc                         = make_test_region_config();
+
+    WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 15.f), 0);
+    wt.set_extruder(0, config);
+    wt.set_extruder(1, config);
+    wt.set_tower_nozzle_diameter(0.4f);
+    wt.set_use_bambu_blocks(true);
+    wt.set_multi_diameter_print(true);
+    wt.set_foundation_required(true);
+    wt.set_tower_grid_reference_nozzle(0.4f);
+    wt.set_tower_grid_layer_height(0.2f);
+
+    // PETG (0.8 mm) takes over on the even 0.2 mm layers, PLA (0.4 mm) on the odd ones.
+    int cur = 0;
+    for (int i = 1; i <= 20; ++i) {
+        const float z    = 0.2f * float(i);
+        const int   next = (i % 2 == 0) ? 1 : 0;
+        if (next == cur)
+            wt.plan_toolchange(z, 0.2f, cur, cur, 0.f);
+        else {
+            wt.plan_toolchange(z, 0.2f, cur, next, 15.f);
+            cur = next;
+        }
+    }
+
+    std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+    wt.generate(res, lz_res);
+    REQUIRE(res.size() == 20);
+
+    constexpr int kCoarseTool = 1;
+    constexpr int kFineTool   = 0;
+
+    std::array<float, 2> y_min{1e9f, 1e9f};
+    std::array<float, 2> y_max{-1e9f, -1e9f};
+    std::array<float, 2> seg_h{0.f, 0.f};
+    std::array<int, 2>   seg_n{0, 0};
+    float                coarse_entry_y    = 0.f;
+    float                coarse_entry_f    = 0.f;
+    float                coarse_entry_epm  = 0.f;
+    float                coarse_inside_epm = 0.f;
+
+    for (size_t lid = 0; lid < res.size(); ++lid) {
+        for (const auto &tcr : res[lid]) {
+            // Locate the outside-in entry line of the coarse tool in the raw g-code. new_tool identifies the
+            // tool that performs the wipe, so the fine tool's entries are ignored.
+            if (tcr.new_tool == kCoarseTool) {
+                std::istringstream iss(tcr.gcode);
+                std::string        line;
+                Vec2f              cur_pos = tcr.start_pos;
+                while (std::getline(iss, line)) {
+                    if (line.rfind("G1", 0) != 0)
+                        continue;
+                    Vec2f next_pos = cur_pos;
+                    float e_val = 0.f, f_val = 0.f;
+                    bool  has_x = false;
+                    std::istringstream ts(line);
+                    std::string        tok;
+                    while (ts >> tok) {
+                        if (tok.size() < 2 || tok[0] == ';')
+                            break;
+                        if (tok[0] == 'X') { next_pos.x() = std::stof(tok.substr(1)); has_x = true; }
+                        else if (tok[0] == 'Y') next_pos.y() = std::stof(tok.substr(1));
+                        else if (tok[0] == 'E') e_val = std::stof(tok.substr(1));
+                        else if (tok[0] == 'F') f_val = std::stof(tok.substr(1));
+                    }
+                    const bool  from_outside = (cur_pos.x() < -1e-2f || cur_pos.x() > wt.width() + 1e-2f);
+                    const float seg_len      = (next_pos - cur_pos).norm();
+                    if (from_outside && has_x && e_val > 0.f && seg_len > 0.5f && coarse_entry_f == 0.f) {
+                        coarse_entry_y   = next_pos.y();
+                        coarse_entry_f   = f_val;
+                        coarse_entry_epm = e_val / seg_len;
+                    }
+                    if (!from_outside && has_x && e_val > 0.f && seg_len > 0.5f && coarse_entry_f != 0.f && coarse_inside_epm == 0.f)
+                        coarse_inside_epm = e_val / seg_len;
+                    cur_pos = next_pos;
+                }
+            }
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section == WtSection::Brim || seg.section == WtSection::Other)
+                    continue; // outer wall / brim spans every block and says nothing about ownership
+                if (seg.tool != kFineTool && seg.tool != kCoarseTool)
+                    continue;
+                const int   t  = seg.tool;
+                const float lo = std::min(seg.a.y(), seg.b.y());
+                const float hi = std::max(seg.a.y(), seg.b.y());
+                y_min[t]        = std::min(y_min[t], lo);
+                y_max[t]        = std::max(y_max[t], hi);
+                seg_h[t]        = std::max(seg_h[t], seg.height);
+                ++seg_n[t];
+            }
+        }
+    }
+
+    REQUIRE(seg_n[kFineTool] > 0);
+    REQUIRE(seg_n[kCoarseTool] > 0);
+
+    // 1. Two independent blocks: the coarse material's strip must not share Y with the fine one.
+    const bool coarse_below = y_max[kCoarseTool] <= y_min[kFineTool] + 1e-2f;
+    const bool coarse_above = y_max[kFineTool] <= y_min[kCoarseTool] + 1e-2f;
+    INFO("PLA y=[" << y_min[kFineTool] << "," << y_max[kFineTool] << "] PETG y=[" << y_min[kCoarseTool] << ","
+                   << y_max[kCoarseTool] << "]");
+    REQUIRE_FALSE((!coarse_below && !coarse_above));
+
+    // 2. The 0.8 mm nozzle merges two 0.2 mm layers into 0.4 mm slabs again, while the 0.4 mm nozzle keeps
+    //    its own 0.2 mm layers (0.28 mm ceiling).
+    REQUIRE_THAT(seg_h[kCoarseTool], Catch::Matchers::WithinAbs(0.4f, 0.01f));
+    REQUIRE_THAT(seg_h[kFineTool], Catch::Matchers::WithinAbs(0.2f, 0.01f));
+
+    // 3. The coarse entry is a solid bead at 18 mm/s, never thinner than half the nozzle bore.
+    REQUIRE(coarse_entry_f != 0.f);
+    const double fil_area     = M_PI * 0.875 * 0.875; // 1.75 mm filament
+    const double min_air_area = 0.50 * M_PI * 0.25 * 0.8 * 0.8;
+    REQUIRE_THAT(coarse_entry_f, Catch::Matchers::WithinAbs(1080.f, 1.f));
+    REQUIRE(coarse_entry_epm * fil_area >= min_air_area - 1e-3);
+    REQUIRE(coarse_inside_epm > 0.f);
+    REQUIRE_THAT(coarse_entry_epm, Catch::Matchers::WithinAbs(std::max(coarse_inside_epm, float(min_air_area / fil_area)), 0.006f));
+
+    // 4. The portal spans the full 0.4 mm slab: the wall layer *below* the coarse entry layer has to be open
+    //    too, otherwise the bead runs into a closed wall on its way in. Layers are 0.2 mm: the coarse entry
+    //    at Z=0.8 lives in res[3] and must also open res[2] at the same Y.
+    auto wall_open_at = [](const std::vector<WipeTower::ToolChangeResult> &layer_tcrs, float wall_x, float target_y) {
+        for (const auto &tcr : layer_tcrs) {
+            for (const auto &seg : extract_tcr_segments(tcr)) {
+                if (seg.section != WtSection::Other || !seg.is_vertical())
+                    continue;
+                if (std::abs(seg.a.x() - wall_x) > 0.05f)
+                    continue;
+                const float lo = std::min(seg.a.y(), seg.b.y()) - 0.1f;
+                const float hi = std::max(seg.a.y(), seg.b.y()) + 0.1f;
+                if (lo <= target_y && target_y <= hi)
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    const float entry_wall_x = (coarse_entry_y >= 0.f) ? 0.f : wt.width();
+    REQUIRE_FALSE(wall_open_at(res[3], entry_wall_x, coarse_entry_y)); // open at Z=0.8
+    REQUIRE_FALSE(wall_open_at(res[2], entry_wall_x, coarse_entry_y)); // and at Z=0.6
 }
 
 TEST_CASE("WipeTower2 plan_tower_ladder aligns 0.2mm slabs to real geometry layers on 0.1mm grid", "[WipeTower2]")
