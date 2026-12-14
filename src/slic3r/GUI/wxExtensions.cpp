@@ -457,16 +457,32 @@ wxBitmap create_scaled_bitmap(  const std::string& bmp_name_in,
 #endif
     Slic3r::GUI::wxGetApp().dark_mode();
 
-    // Try loading an SVG first, then PNG if SVG was not found:
-    wxBitmap *bmp = cache.load_svg(bmp_name, width, height, grayscale, dark_mode, new_color, resize ? em_unit(win) * 0.1f : 0.f);
+   // Try loading an SVG first, then PNG if SVG was not found:
+    wxBitmap* bmp = cache.load_svg(bmp_name, width, height, grayscale, dark_mode, new_color, resize ? em_unit(win) * 0.1f : 0.f);
     if (bmp == nullptr) {
         bmp = cache.load_png(bmp_name, width, height, grayscale, resize ? win->FromDIP(10) * 0.1f : 0.f);
     }
 
     if (bmp == nullptr) {
-        // Neither SVG nor PNG has been found, raise error
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << "Could not load bitmap: " << bmp_name;
-        throw Slic3r::RuntimeError("Could not load bitmap: " + bmp_name);
+        BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": Could not load bitmap '" << bmp_name << "', falling back to placeholder.";
+
+        // 1. 针对机型预览图缺失，优先回退到通用预览图（可替换为 resources/images 下确定存在的通用图名）
+        const std::string fallback_name = (bmp_name.rfind("printer_preview_", 0) == 0) ? "printer_preview_default" : "empty";
+
+        if (bmp_name != fallback_name) {
+            bmp = cache.load_svg(fallback_name, width, height, grayscale, dark_mode, new_color, resize ? em_unit(win) * 0.1f : 0.f);
+            if (bmp == nullptr) {
+                bmp = cache.load_png(fallback_name, width, height, grayscale, resize ? win->FromDIP(10) * 0.1f : 0.f);
+            }
+        }
+
+        // 2. 若连回退资源也不存在，动态构造一个有效尺寸的透明占位 wxBitmap，防止下游 wxWidgets 控件断言失败
+        if (bmp == nullptr) {
+            const int fallback_w = (width > 0) ? width : 16;
+            const int fallback_h = (height > 0) ? height : 16;
+            wxBitmap  placeholder(fallback_w, fallback_h, 32);
+            return placeholder;
+        }
     }
 
     return *bmp;

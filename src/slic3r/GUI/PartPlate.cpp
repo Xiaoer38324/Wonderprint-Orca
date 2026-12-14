@@ -1842,18 +1842,45 @@ bool PartPlate::check_filament_printable(const DynamicPrintConfig &config, wxStr
     if (mode != fmmManual)
         return true;
 
-    std::vector<int> used_filaments = get_extruders(true);  // 1 base
+    std::vector<int> used_filaments = get_extruders(true); // 实际返回 0-based 索引
     if (!used_filaments.empty()) {
-        for (auto filament_idx : used_filaments) {
-            int filament_id = filament_idx - 1;
-            std::string filament_type = config.option<ConfigOptionStrings>("filament_type")->values.at(filament_id);
-            int filament_printable_status = config.option<ConfigOptionInts>("filament_printable")->values.at(filament_id);
-            std::vector<int> filament_map  = get_real_filament_maps(config);
-            int extruder_idx = filament_map[filament_id] - 1;
-            if (!(filament_printable_status >> extruder_idx & 1)) {
-                wxString extruder_name = extruder_idx == 0 ? _L("left") : _L("right");
-                error_message  = wxString::Format(_L("The %s nozzle can not print %s."), extruder_name, filament_type);
-                return false;
+        const auto*            opt_type      = config.option<ConfigOptionStrings>("filament_type");
+        const auto*            opt_printable = config.option<ConfigOptionInts>("filament_printable");
+        const std::vector<int> filament_map  = get_real_filament_maps(config);
+
+        // 仅当存在有效的 filament_printable 配置时执行检查（非拓竹双头机型通常为空或全允许）
+        if (opt_type && opt_printable && !opt_printable->values.empty()) {
+            for (int filament_id : used_filaments) {
+                // 1. 0-based 索引及各配置数组长度安全校验，杜绝越界崩溃
+                if (filament_id < 0 || static_cast<size_t>(filament_id) >= opt_type->values.size() ||
+                    static_cast<size_t>(filament_id) >= opt_printable->values.size() ||
+                    static_cast<size_t>(filament_id) >= filament_map.size()) {
+                    continue;
+                }
+
+                // 2. 获取映射的物理喷嘴索引（filament_map 为 1-based，<= 0 表示未映射）
+                const int mapped_extruder = filament_map[filament_id];
+                if (mapped_extruder <= 0) {
+                    continue;
+                }
+
+                const int extruder_idx = mapped_extruder - 1;
+                // 防止移位超出 int 位宽引发未定义行为
+                if (extruder_idx < 0 || extruder_idx >= 31) {
+                    continue;
+                }
+
+                const int filament_printable_status = opt_printable->values[filament_id];
+                // 若值为 0，通常是未配置该位掩码的第三方机型/通用耗材，跳过拦截
+                if (filament_printable_status != 0 && !((filament_printable_status >> extruder_idx) & 1)) {
+                    const std::string& filament_type = opt_type->values[filament_id];
+                    const wxString     extruder_name = (extruder_idx == 0) ?
+                                                           _L("left") :
+                                                           ((extruder_idx == 1) ? _L("right") :
+                                                                                  wxString::Format(_L("Extruder %d"), extruder_idx + 1));
+                    error_message = wxString::Format(_L("The %s nozzle can not print %s."), extruder_name, filament_type);
+                    return false;
+                }
             }
         }
     }
