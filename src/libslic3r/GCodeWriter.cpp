@@ -744,7 +744,7 @@ std::string GCodeWriter::travel_to_xyz(const Vec3d &point, const std::string &co
         m_lifted -= (point(2) - nominal_z);
         // In case that z_hop == layer_height we could end up with almost zero in_m_lifted
         // and a retract could be skipped
-        if (std::abs(m_lifted) < EPSILON)
+        if (m_lifted < EPSILON)
             m_lifted = 0.;
         //BBS
         this->set_current_position_clear(true);
@@ -788,7 +788,7 @@ std::string GCodeWriter::travel_to_z(double z, const std::string &comment, bool 
     if (!force && !this->will_move_z(z)) {
         double nominal_z = m_pos(2) - m_lifted;
         m_lifted -= (z - nominal_z);
-        if (std::abs(m_lifted) < EPSILON)
+        if (m_lifted < EPSILON)
             m_lifted = 0.;
         return "";
     }
@@ -916,7 +916,7 @@ bool GCodeWriter::will_move_z(double z) const
         we don't perform an actual Z move. */
     if (m_lifted > 0) {
         double nominal_z = m_pos(2) - m_lifted;
-        if (z >= nominal_z && z <= m_pos(2))
+        if (z >= nominal_z - EPSILON && z <= m_pos(2) + EPSILON)
             return false;
     }
     // BBS.

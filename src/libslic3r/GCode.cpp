@@ -1294,12 +1294,12 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         std::string tcr_rotated_gcode = post_process_wipe_tower_moves(tcr, wipe_tower_offset, wipe_tower_rotation);
 
         // The writer may still hold the z-hop of the retraction that ended the last extrusion / the last
-        // layer. Work with the nominal Z (the Z without the hop) so the tower layer Z is not shifted by it,
-        // but keep the hop active while travelling: lowering the nozzle back to the layer Z above the model
-        // is exactly what used to burn / catch the model on every toolchange.
-        const bool   use_nominal_z = multi_nozzle_diameter_mode_enabled(gcodegen.config());
-        const double writer_z      = gcodegen.writer().get_position().z() - gcodegen.writer().get_zhop();
-        const double current_z     = (use_nominal_z && !tcr.priming && gcodegen.m_nominal_z > EPSILON)
+        // layer, while change_layer() already updated both m_nominal_z and writer().get_position().z() to
+        // the unlifted new layer Z. Prefer m_nominal_z whenever a layer is active (both single- and
+        // multi-nozzle modes) so we never subtract z_hop a second time from an already-unlifted m_pos.z(),
+        // while keeping the hop active during travel so the nozzle does not descend over the model.
+        const double writer_z  = gcodegen.writer().get_position().z() - gcodegen.writer().get_zhop();
+        const double current_z = (!tcr.priming && gcodegen.m_nominal_z > EPSILON)
             ? double(gcodegen.m_nominal_z)
             : writer_z;
 
@@ -1335,13 +1335,20 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                 gcodegen.m_need_change_layer_lift_z && gcodegen.writer().get_zhop() > EPSILON;
             if (suppress_layer_z_during_travel)
                 gcodegen.m_need_change_layer_lift_z = false;
-            gcode += gcodegen.travel_to(wipe_tower_point_to_object_point(gcodegen, start_pos + plate_origin_2d), erMixed,
-                                        "Travel to a Wipe Tower", current_z);
+            const std::string travel_gcode = gcodegen.travel_to(
+                wipe_tower_point_to_object_point(gcodegen, start_pos + plate_origin_2d), erMixed,
+                "Travel to a Wipe Tower", current_z);
+            gcode += travel_gcode;
             // Now above the tower: unlift() cancels the z-hop and any pending lazy lift, then descend to z_enter.
             const std::string unlift_gcode = gcodegen.writer().unlift();
             gcode += unlift_gcode;
+            double travel_last_z = current_z;
+            const bool travel_reached_current_z =
+                GCodeProcessor::get_last_z_from_gcode(travel_gcode, current_z, travel_last_z) &&
+                GCodeFormatter::quantize_xyzf(travel_last_z) == GCodeFormatter::quantize_xyzf(current_z);
             const bool need_forced_z =
-                (suppress_layer_z_during_travel && unlift_gcode.empty()) || gcodegen.m_need_change_layer_lift_z;
+                (suppress_layer_z_during_travel && unlift_gcode.empty() && !travel_reached_current_z) ||
+                gcodegen.m_need_change_layer_lift_z;
             gcodegen.m_need_change_layer_lift_z = false;
             if (will_go_down) {
                 gcode += gcodegen.writer().travel_to_z(z_enter, "Travel down to the last wipe tower layer.", need_forced_z);
@@ -4543,6 +4550,23 @@ static inline void append_clipped_path_for_local_z(const ExtrusionPath &src_path
     }
 }
 
+// A Local-Z pass clips the perimeter geometry of one nominal layer into a bottom and a top pass.
+// Clipping must not turn a closed perimeter into loose ExtrusionPath pieces: GCode::extrude_loop()
+// calls the seam placer only for ExtrusionLoop entities, so flattening a loop bypasses seam_position,
+// painted seams (seam_facets) and scarf seams for every gradient pass. Rebuild the loop whenever the
+// clipped pieces still chain into a closed contour.
+static bool clipped_paths_form_loop(const std::vector<ExtrusionPath> &paths)
+{
+    if (paths.empty())
+        return false;
+    if (paths.front().first_point() != paths.back().last_point())
+        return false;
+    for (size_t i = 1; i < paths.size(); ++i)
+        if (paths[i - 1].last_point() != paths[i].first_point())
+            return false;
+    return true;
+}
+
 static std::unique_ptr<ExtrusionEntityCollection> clip_extrusion_collection_for_local_z(
     const ExtrusionEntityCollection &source,
     const ExPolygons                *include_masks,
@@ -4569,8 +4593,23 @@ static std::unique_ptr<ExtrusionEntityCollection> clip_extrusion_collection_for_
             for (const ExtrusionPath &p : multipath->paths)
                 append_clipped_path_for_local_z(p, include_masks, exclude_masks, flow_height_override, clipped_paths);
         } else if (const auto *loop = dynamic_cast<const ExtrusionLoop*>(entity)) {
+            std::vector<ExtrusionPath> loop_paths;
             for (const ExtrusionPath &p : loop->paths)
-                append_clipped_path_for_local_z(p, include_masks, exclude_masks, flow_height_override, clipped_paths);
+                append_clipped_path_for_local_z(p, include_masks, exclude_masks, flow_height_override, loop_paths);
+            if (!loop_paths.empty()) {
+                if (clipped_paths_form_loop(loop_paths)) {
+                    ExtrusionPaths paths;
+                    paths.reserve(loop_paths.size());
+                    for (ExtrusionPath &p : loop_paths)
+                        paths.emplace_back(std::move(p));
+                    out->append(ExtrusionLoop(std::move(paths), loop->loop_role()));
+                } else {
+                    for (ExtrusionPath &p : loop_paths)
+                        if (!p.empty())
+                            out->append(std::move(p));
+                }
+            }
+            continue;
         } else {
             // Unknown entity subclass: only keep it when nothing had to be clipped.
             if (include_masks == nullptr && exclude_masks == nullptr && flow_height_override <= EPSILON)
