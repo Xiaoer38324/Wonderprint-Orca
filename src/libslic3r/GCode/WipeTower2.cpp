@@ -3225,7 +3225,16 @@ void WipeTower2::save_on_last_wipe()
 {
     for (m_layer_info=m_plan.begin();m_layer_info<m_plan.end();++m_layer_info) {
         set_layer(m_layer_info->z, m_layer_info->height, 0, m_layer_info->z == m_plan.front().z, m_layer_info->z == m_plan.back().z);
-        if (m_layer_info->tool_changes.size()==0)   // we have no way to save anything on an empty layer
+        if (m_layer_info->tool_changes.empty() && m_layer_info->local_z_tool_changes.empty())   // we have no way to save anything on an empty layer
+            continue;
+
+        for (const WipeTowerInfo::ToolChange &local_z_tc : m_layer_info->local_z_tool_changes) {
+            m_active_local_z_tool_change = &local_z_tc;
+            tool_change(local_z_tc.new_tool);
+            m_active_local_z_tool_change = nullptr;
+        }
+
+        if (m_layer_info->tool_changes.empty())
             continue;
 
         // Which toolchange will finish_layer extrusions be subtracted from?
@@ -6138,10 +6147,10 @@ void WipeTower2::build_toolchange_wall_timing(int wall_filament)
         const WipeTowerInfo &layer = m_plan[layer_id];
         if (layer_is_skipped(layer_id) || layer.depth < m_perimeter_width - WT_EPSILON) {
             // generate_bambu() carries the loaded filament of printing-less layers forward.
-            if (!layer.local_z_tool_changes.empty())
-                cur_tool = int(layer.local_z_tool_changes.back().new_tool);
-            else if (!layer.tool_changes.empty())
+            if (!layer.tool_changes.empty())
                 cur_tool = int(layer.tool_changes.back().new_tool);
+            else if (!layer.local_z_tool_changes.empty())
+                cur_tool = int(layer.local_z_tool_changes.back().new_tool);
             continue;
         }
 
@@ -6338,10 +6347,10 @@ void WipeTower2::get_all_wall_skip_points(int wall_filament)
         const WipeTowerInfo &layer = m_plan[layer_id];
         if (layer_is_skipped(layer_id) || layer.depth < m_perimeter_width - WT_EPSILON) {
             // generate_bambu() carries the loaded filament of printing-less layers forward.
-            if (!layer.local_z_tool_changes.empty())
-                cur_tool = int(layer.local_z_tool_changes.back().new_tool);
-            else if (!layer.tool_changes.empty())
+            if (!layer.tool_changes.empty())
                 cur_tool = int(layer.tool_changes.back().new_tool);
+            else if (!layer.local_z_tool_changes.empty())
+                cur_tool = int(layer.local_z_tool_changes.back().new_tool);
             continue;
         }
 

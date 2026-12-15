@@ -163,6 +163,9 @@ public:
     // Number of wipe tower partitions to support the required number of tool switches
     // and to support the wipe tower partitions above this one.
     size_t                      wipe_tower_partitions = 0;
+    // Number of wipe tower partitions required by Local-Z sublayer pass toolchanges on this layer.
+    // Kept separate from `extruders` because WipeTower2 handles local_z_tool_changes on its own track.
+    size_t                      local_z_wipe_tower_partitions = 0;
     coordf_t 					wipe_tower_layer_height = 0.;
     // Multi nozzle diameter: the Z the wipe tower layer is printed at. It is decoupled from print_z,
     // because a coarse nozzle needs a thicker tower layer than the model grid and a fine nozzle may not
@@ -208,6 +211,7 @@ public:
 
     void    clear() {
         m_layer_tools.clear();
+        m_local_z_physical_extruders.clear();
         m_stats_by_single_extruder.clear();
         m_stats_by_multi_extruder_best.clear();
         m_stats_by_multi_extruder_curr.clear();
@@ -293,6 +297,8 @@ private:
     unsigned int               m_last_printing_extruder  = (unsigned int)-1;
     // All extruders, which extrude some material over m_layer_tools.
     std::vector<unsigned int>  m_all_printing_extruders;
+    // 0-based physical extruders used by Local-Z sublayer passes across the print.
+    std::vector<unsigned int>  m_local_z_physical_extruders;
     const DynamicPrintConfig*  m_print_full_config = nullptr;
     const PrintConfig*         m_print_config_ptr = nullptr;
     const PrintObject*         m_print_object_ptr = nullptr;

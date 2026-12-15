@@ -366,6 +366,15 @@ private:
 
     static std::vector<LayerToPrint>        		                   collect_layers_to_print(const PrintObject &object);
     static std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> collect_layers_to_print(const Print &print);
+    // Orca: when a layer has active Local-Z sublayer passes, collect the subset of `layer_tools.extruders`
+    // that still have remaining nominal extrusions (unconsumed perimeters/fills, wiping overrides,
+    // support/interface/raft, or combined skirt/draft shield). Returns false when no Local-Z filtering
+    // applies on this layer (caller keeps all `layer_tools.extruders`).
+    static bool collect_layer_nominal_extruders(
+        const Print                     &print,
+        const std::vector<LayerToPrint> &layers,
+        const LayerTools                &layer_tools,
+        std::vector<unsigned int>       &out_nominal_extruders);
 
     std::string generate_skirt(const Print &print,
         const ExtrusionEntityCollection &skirt,

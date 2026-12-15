@@ -1,5 +1,6 @@
 #include "ExtrusionEntity.hpp"
 // #include "ColorMix.hpp"
+#include "GCode.hpp"
 #include "Print.hpp"
 #include "AdaptiveLayerMerge.hpp"
 #include "ToolOrdering.hpp"
@@ -747,6 +748,42 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
             if (has_solid_infill || has_infill)
                 layer_tools.has_object = true;
         }
+
+        // Local-Z ColorMix: collect physical extruders and partition demand from resolved sublayer passes
+        // without inserting them into layer_tools.extruders (WipeTower2 handles local_z_tool_changes separately).
+        if (const size_t number_of_extruders = object.print() != nullptr ? object.print()->config().filament_colour.values.size() : 0;
+            number_of_extruders > 0) {
+            std::vector<LocalZPassSpan> pass_spans;
+            if (resolve_local_z_layer_passes(*layer, object, pass_spans)) {
+                const std::vector<SubLayerPlan> &plans = object.local_z_sublayer_plan();
+                std::vector<unsigned int>        lz_seq;
+                std::vector<unsigned int>        pass_extruders;
+                for (const LocalZPassSpan &pass_span : pass_spans) {
+                    local_z_pass_extruders(plans[pass_span.plan_index], number_of_extruders, pass_extruders);
+                    for (unsigned int pass_extruder : pass_extruders) {
+                        lz_seq.push_back(pass_extruder);
+                        m_local_z_physical_extruders.push_back(pass_extruder);
+                    }
+                }
+                if (!lz_seq.empty()) {
+                    size_t lz_switches = 0;
+                    for (size_t k = 1; k < lz_seq.size(); ++k) {
+                        if (lz_seq[k] != lz_seq[k - 1])
+                            ++lz_switches;
+                    }
+                    if (lz_switches == 0) {
+                        const unsigned int first_lz_1based = lz_seq.front() + 1;
+                        const bool differs_from_nominal = std::any_of(
+                            layer_tools.extruders.begin(), layer_tools.extruders.end(),
+                            [first_lz_1based](unsigned int eid) { return eid != 0 && eid != first_lz_1based; });
+                        if (differs_from_nominal)
+                            lz_switches = 1;
+                    }
+                    layer_tools.local_z_wipe_tower_partitions += lz_switches;
+                }
+            }
+        }
+
         layerCount++;
     }
 
@@ -848,6 +885,7 @@ void ToolOrdering::fill_wipe_tower_partitions(const PrintConfig &config, coordf_
                 -- lt.wipe_tower_partitions;
             last_extruder = lt.extruders.back();
         }
+        lt.wipe_tower_partitions += lt.local_z_wipe_tower_partitions;
     }
 
     // Propagate the wipe tower partitions down to support the upper partitions by the lower partitions.
@@ -1172,6 +1210,10 @@ void ToolOrdering::collect_extruder_statistics(bool prime_multi_material)
     m_all_printing_extruders.clear();
     for (const auto &lt : m_layer_tools) {
         append(m_all_printing_extruders, lt.extruders);
+        sort_remove_duplicates(m_all_printing_extruders);
+    }
+    if (! m_local_z_physical_extruders.empty()) {
+        append(m_all_printing_extruders, m_local_z_physical_extruders);
         sort_remove_duplicates(m_all_printing_extruders);
     }
 

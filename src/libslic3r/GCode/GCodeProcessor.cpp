@@ -2865,58 +2865,70 @@ int GCodeProcessor::get_gcode_last_filament(const std::string& gcode_str)
 }
 
 //BBS: get last z position from gcode
-bool GCodeProcessor::get_last_z_from_gcode(const std::string& gcode_str, double& z)
+bool GCodeProcessor::get_last_z_from_gcode(const std::string& gcode_str, double initial_z, double& z)
 {
-    int str_size = gcode_str.size();
-    int start_index = 0;
-    int end_index = 0;
+    double cur_z = initial_z;
+    bool relative_positioning = false;
     bool is_z_changed = false;
-    while (end_index < str_size) {
-        //find a full line
-        if (gcode_str[end_index] != '\n') {
-            end_index++;
-            continue;
-        }
-        //parse the line
-        if (end_index > start_index) {
-            std::string line_str = gcode_str.substr(start_index, end_index - start_index);
-            line_str.erase(0, line_str.find_first_not_of(" "));
-            line_str.erase(line_str.find_last_not_of(";") + 1);
-            line_str.erase(line_str.find_last_not_of(" ") + 1);
 
-            //command which may have z movement
-            if (line_str.size() > 4 && (line_str.find("G0 ") == 0
-                                       || line_str.find("G1 ") == 0
-                                       || line_str.find("G2 ") == 0
-                                       || line_str.find("G3 ") == 0))
-            {
-                auto z_pos = line_str.find(" Z");
-                double temp_z = 0;
-                if (z_pos != line_str.npos
-                    && z_pos + 2 < line_str.size()) {
-                    // Try to parse the numeric value.
-                    std::string z_sub = line_str.substr(z_pos + 2);
-                    char* c = &z_sub[0];
-                    char* end = c + sizeof(z_sub.c_str());
+    size_t start_index = 0;
+    const size_t str_size = gcode_str.size();
+    while (start_index < str_size) {
+        size_t end_index = gcode_str.find('\n', start_index);
+        if (end_index == std::string::npos)
+            end_index = str_size;
 
-                    auto is_end_of_word = [](char c) {
-                        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0 || c == ';';
-                    };
+        std::string_view line(gcode_str.data() + start_index, end_index - start_index);
+        if (const size_t comment_pos = line.find(';'); comment_pos != std::string_view::npos)
+            line = line.substr(0, comment_pos);
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t' || line.front() == '\r'))
+            line.remove_prefix(1);
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r'))
+            line.remove_suffix(1);
 
-                    auto [pend, ec] = fast_float::from_chars(c, end, temp_z);
-                    if (pend != c && is_end_of_word(*pend)) {
-                        // The axis value has been parsed correctly.
-                        z = temp_z;
+        auto is_cmd = [&line](std::string_view prefix) {
+            return line.size() >= prefix.size() && line.substr(0, prefix.size()) == prefix &&
+                   (line.size() == prefix.size() || line[prefix.size()] == ' ' || line[prefix.size()] == '\t');
+        };
+
+        if (is_cmd("G90")) {
+            relative_positioning = false;
+        } else if (is_cmd("G91")) {
+            relative_positioning = true;
+        } else if (line.size() > 3 && line[0] == 'G' &&
+                   (line[1] == '0' || line[1] == '1' || line[1] == '2' || line[1] == '3') &&
+                   (line[2] == ' ' || line[2] == '\t')) {
+            size_t pos = 2;
+            while (pos < line.size()) {
+                while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+                    ++pos;
+                if (pos >= line.size())
+                    break;
+                if (line[pos] == 'Z' && pos + 1 < line.size()) {
+                    const char *begin = line.data() + pos + 1;
+                    const char *end   = line.data() + line.size();
+                    double temp_z = 0.0;
+                    auto [pend, ec] = fast_float::from_chars(begin, end, temp_z);
+                    if (ec == std::errc() && pend != begin &&
+                        (pend == end || *pend == ' ' || *pend == '\t')) {
+                        cur_z = relative_positioning ? (cur_z + temp_z) : temp_z;
                         is_z_changed = true;
                     }
+                    break;
                 }
+                while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t')
+                    ++pos;
             }
         }
-        //loop to handle next line
+
         start_index = end_index + 1;
-        end_index = start_index;
     }
-    return is_z_changed;
+
+    if (is_z_changed) {
+        z = cur_z;
+        return true;
+    }
+    return false;
 }
 
 bool GCodeProcessor::get_last_position_from_gcode(const std::string &gcode_str, Vec3f &pos)

@@ -1092,7 +1092,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                 gcodegen.writer().set_current_position_clear(false);
                 // BBS: check whether custom gcode changes the z position. Update if changed
                 double temp_z_after_tool_change;
-                if (GCodeProcessor::get_last_z_from_gcode(toolchange_gcode_str, temp_z_after_tool_change)) {
+                if (GCodeProcessor::get_last_z_from_gcode(toolchange_gcode_str, gcodegen.writer().get_position().z(), temp_z_after_tool_change)) {
                     Vec3d pos = gcodegen.writer().get_position();
                     pos(2)    = temp_z_after_tool_change;
                     gcodegen.writer().set_position(pos);
@@ -1783,8 +1783,14 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         tcr.force_travel = true;
         // Multi nozzle diameter: the tower layer Z is decoupled from the model layer, so use the Z the
         // tower planner stored in the TCR instead of the model layer Z the caller knows.
-        const double local_z_tower_z = multi_nozzle_diameter_mode_enabled(gcodegen.config()) ?
+        const bool multi_diameter = multi_nozzle_diameter_mode_enabled(gcodegen.config());
+        double local_z_tower_z = multi_diameter ?
             double(planned_tcr.print_z) + gcodegen.config().z_offset.value : tower_z;
+        if (gcodegen.config().wipe_tower_no_sparse_layers.value && !multi_diameter) {
+            if (m_local_z_tool_change_idx == 0 && m_tool_change_idx == 0)
+                m_last_wipe_tower_print_z += planned_tcr.layer_height;
+            local_z_tower_z = m_last_wipe_tower_print_z;
+        }
         gcode += this->append_tcr2(gcodegen, tcr, extruder_id, local_z_tower_z);
         ++m_local_z_tool_change_idx;
         return gcode;
@@ -1810,11 +1816,14 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                     if (multi_diameter && tcr_idx < m_tool_changes[m_layer_idx].size())
                         wipe_tower_z = m_tool_changes[m_layer_idx][tcr_idx].print_z + gcodegen.config().z_offset.value;
                     if (gcodegen.config().wipe_tower_no_sparse_layers.value && !multi_diameter) {
+                        const bool has_local_z_tc = size_t(m_layer_idx) < m_local_z_tool_changes.size() &&
+                                                    !m_local_z_tool_changes[m_layer_idx].empty();
                         wipe_tower_z  = m_last_wipe_tower_print_z;
                         ignore_sparse = (m_tool_changes[m_layer_idx].size() == 1 &&
                                          m_tool_changes[m_layer_idx].front().initial_tool == m_tool_changes[m_layer_idx].front().new_tool &&
+                                         !has_local_z_tc &&
                                          m_layer_idx != 0);
-                        if (m_tool_change_idx == 0 && !ignore_sparse)
+                        if (m_tool_change_idx == 0 && m_local_z_tool_change_idx == 0 && !ignore_sparse)
                             wipe_tower_z = m_last_wipe_tower_print_z + m_tool_changes[m_layer_idx].front().layer_height;
                     }
 
@@ -1880,7 +1889,11 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         bool   ignore_sparse = false;
         if (gcodegen.config().wipe_tower_no_sparse_layers.value &&
             !multi_nozzle_diameter_mode_enabled(gcodegen.config())) {
-            ignore_sparse = (m_tool_changes[m_layer_idx].size() == 1 && m_tool_changes[m_layer_idx].front().initial_tool == m_tool_changes[m_layer_idx].front().new_tool);
+            const bool has_local_z_tc = size_t(m_layer_idx) < m_local_z_tool_changes.size() &&
+                                        !m_local_z_tool_changes[m_layer_idx].empty();
+            ignore_sparse = (m_tool_changes[m_layer_idx].size() == 1 &&
+                             m_tool_changes[m_layer_idx].front().initial_tool == m_tool_changes[m_layer_idx].front().new_tool &&
+                             !has_local_z_tc);
         }
 
         if ((m_enable_timelapse_print || m_enable_wrapping_detection) && m_is_first_print) {
@@ -5358,6 +5371,360 @@ std::string GCode::generate_skirt(const Print &print,
     return gcode;
 }
 
+namespace {
+
+struct ResolvedSupportExtruders
+{
+    bool         has_support { false };
+    bool         has_interface { false };
+    unsigned int support_extruder { 0 };
+    unsigned int interface_extruder { 0 };
+};
+
+ResolvedSupportExtruders resolve_support_layer_extruders(
+    const Print        &print,
+    const SupportLayer &support_layer,
+    const PrintObject  &object,
+    const LayerTools   &layer_tools,
+    unsigned int        first_extruder_id,
+    bool                local_z_on_layer)
+{
+    ResolvedSupportExtruders out;
+    const ExtrusionRole role = support_layer.support_fills.role();
+    out.has_support          = role == erMixed || role == erSupportMaterial || role == erSupportTransition;
+    out.has_interface        = role == erMixed || role == erSupportMaterialInterface;
+    // Extruder ID of the support base. -1 if "don't care".
+    out.support_extruder     = object.config().support_filament.value - 1;
+    // Shall the support be printed with the active extruder, preferably with non-soluble, to avoid tool changes?
+    bool support_dontcare    = object.config().support_filament.value == 0;
+    // Extruder ID of the support interface. -1 if "don't care".
+    out.interface_extruder   = object.config().support_interface_filament.value - 1;
+    // Shall the support interface be printed with the active extruder, preferably with non-soluble, to avoid tool changes?
+    bool interface_dontcare  = object.config().support_interface_filament.value == 0;
+
+    // BBS multi-diameter: this support layer was merged into a slab thicker than the object layers,
+    // which is below the minimum layer height of every other filament of this Z range. Honour the
+    // filament the support merge plan reserved for it instead of picking the active one.
+    if (support_dontcare && support_layer.planned_filament_id > 0) {
+        out.support_extruder = (unsigned int)(support_layer.planned_filament_id - 1);
+        support_dontcare     = false;
+    }
+    if (interface_dontcare && support_layer.planned_interface_filament_id > 0) {
+        out.interface_extruder = (unsigned int)(support_layer.planned_interface_filament_id - 1);
+        interface_dontcare     = false;
+    }
+
+    // BBS: apply wiping overridden extruders
+    WipingExtrusions &wiping_extrusions = const_cast<LayerTools&>(layer_tools).wiping_extrusions();
+    if (support_dontcare) {
+        int extruder_override = wiping_extrusions.get_support_extruder_overrides(&object);
+        if (extruder_override >= 0) {
+            out.support_extruder = extruder_override;
+            support_dontcare     = false;
+        }
+    }
+
+    if (interface_dontcare) {
+        int extruder_override = wiping_extrusions.get_support_interface_extruder_overrides(&object);
+        if (extruder_override >= 0) {
+            out.interface_extruder = extruder_override;
+            interface_dontcare     = false;
+        }
+    }
+
+    // BBS multi-diameter: the printable layer height window of a filament's nozzle. Only used to
+    // correct a "don't care" choice that cannot extrude this support layer height at all, and only
+    // when a filament of this layer can, so the pick never gets worse than it was.
+    const coordf_t support_slab_height = support_layer.base_slab_height > EPSILON ?
+        support_layer.base_slab_height : support_layer.height;
+    const coordf_t interface_slab_height = support_layer.interface_slab_height > EPSILON ?
+        support_layer.interface_slab_height : support_layer.height;
+    auto nozzle_can_print_height = [&print](unsigned int extruder_id, coordf_t height) {
+        const double nozzle = nozzle_diameter_for_filament(print.config(), extruder_id + 1);
+        return nozzle <= EPSILON || adaptive_layer_height_range(nozzle).contains(height);
+    };
+    auto nozzle_can_print_layer = [&nozzle_can_print_height, support_dontcare, interface_dontcare,
+                                   support_slab_height, interface_slab_height](unsigned int extruder_id) {
+        return (! support_dontcare   || nozzle_can_print_height(extruder_id, support_slab_height)) &&
+               (! interface_dontcare || nozzle_can_print_height(extruder_id, interface_slab_height));
+    };
+
+    // Local-Z in-layer passes leave the writer on a mixed component.
+    // Non-gradient/color-mixing rows do the same through the normal
+    // layer cycle. Support with "don't care" must not inherit a
+    // mixed color in either case; use the default physical filament.
+    {
+        const bool mixing_active = print.mixed_filament_manager().enabled_count() > 0;
+        if ((local_z_on_layer || mixing_active) && (support_dontcare || interface_dontcare)) {
+            // Support must not inherit a mixed/virtual component. Use a physical
+            // extruder from this layer that can print this layer height.
+            unsigned int physical_support_extruder = !layer_tools.extruders.empty()
+                ? layer_tools.extruders.front()
+                : first_extruder_id;
+            if (! nozzle_can_print_layer(physical_support_extruder)) {
+                for (unsigned int extruder_id : layer_tools.extruders) {
+                    if (nozzle_can_print_layer(extruder_id) && ! print.config().filament_soluble.get_at(extruder_id)) {
+                        physical_support_extruder = extruder_id;
+                        break;
+                    }
+                }
+            }
+            if (support_dontcare) {
+                out.support_extruder = physical_support_extruder;
+                support_dontcare     = false;
+            }
+            if (interface_dontcare) {
+                out.interface_extruder = physical_support_extruder;
+                interface_dontcare     = false;
+            }
+        }
+    }
+
+    // BBS: try to print support base with a filament other than interface filament
+    if (support_dontcare && !interface_dontcare) {
+        unsigned int dontcare_extruder = first_extruder_id;
+        for (unsigned int extruder_id : layer_tools.extruders) {
+            if (print.config().filament_soluble.get_at(extruder_id))
+                continue;
+            if (extruder_id == out.interface_extruder)
+                continue;
+            dontcare_extruder = extruder_id;
+            break;
+        }
+        if (! nozzle_can_print_layer(dontcare_extruder)) {
+            for (unsigned int extruder_id : layer_tools.extruders) {
+                if (print.config().filament_soluble.get_at(extruder_id) || extruder_id == out.interface_extruder)
+                    continue;
+                if (nozzle_can_print_layer(extruder_id)) {
+                    dontcare_extruder = extruder_id;
+                    break;
+                }
+            }
+        }
+        if (support_dontcare)
+            out.support_extruder = dontcare_extruder;
+    } else if (support_dontcare || interface_dontcare) {
+        // Some support will be printed with "don't care" material, preferably non-soluble.
+        unsigned int dontcare_extruder = first_extruder_id;
+        if (print.config().filament_soluble.get_at(dontcare_extruder)) {
+            for (unsigned int extruder_id : layer_tools.extruders)
+                if (! print.config().filament_soluble.get_at(extruder_id)) {
+                    dontcare_extruder = extruder_id;
+                    break;
+                }
+        }
+        if (print.config().filament_is_support.get_at(dontcare_extruder)) {
+            for (unsigned int extruder_id : layer_tools.extruders)
+                if (!print.config().filament_is_support.get_at(extruder_id)) {
+                    dontcare_extruder = extruder_id;
+                    break;
+                }
+        }
+        if (! nozzle_can_print_layer(dontcare_extruder)) {
+            for (unsigned int extruder_id : layer_tools.extruders)
+                if (nozzle_can_print_layer(extruder_id) && ! print.config().filament_soluble.get_at(extruder_id)) {
+                    dontcare_extruder = extruder_id;
+                    break;
+                }
+        }
+        if (support_dontcare)
+            out.support_extruder = dontcare_extruder;
+        if (interface_dontcare)
+            out.interface_extruder = dontcare_extruder;
+    }
+
+    return out;
+}
+
+} // namespace
+
+bool GCode::collect_layer_nominal_extruders(
+    const Print                     &print,
+    const std::vector<LayerToPrint> &layers,
+    const LayerTools                &layer_tools,
+    std::vector<unsigned int>       &out_nominal_extruders)
+{
+    out_nominal_extruders.clear();
+    if (layers.empty() || layer_tools.extruders.empty())
+        return false;
+
+    if (const_cast<LayerTools&>(layer_tools).wiping_extrusions().is_anything_overridden())
+        return false;
+
+    struct NominalLocalZInfo {
+        bool       enabled { false };
+        ExPolygons mixed_masks_union;
+        ExPolygons base_exclude_masks;
+    };
+    std::vector<NominalLocalZInfo> local_z_infos(layers.size());
+    bool any_local_z_on_layer = false;
+
+    constexpr double LOCAL_Z_PASS_MASK_EXPAND_MM = 0.10;
+    constexpr double LOCAL_Z_BASE_MASK_EXPAND_MM = 0.04;
+    const float      local_z_pass_mask_expand    = float(scale_(LOCAL_Z_PASS_MASK_EXPAND_MM));
+    const float      local_z_base_mask_expand    = float(scale_(LOCAL_Z_BASE_MASK_EXPAND_MM));
+
+    for (size_t i = 0; i < layers.size(); ++i) {
+        const LayerToPrint &layer_to_print = layers[i];
+        if (layer_to_print.object_layer == nullptr || layer_to_print.object_layer->is_adaptive_merged_out())
+            continue;
+        const PrintObject *print_object =
+            layer_to_print.original_object != nullptr ? layer_to_print.original_object : layer_to_print.object();
+        if (print_object == nullptr)
+            continue;
+
+        std::vector<LocalZPassSpan> pass_spans;
+        if (!resolve_local_z_layer_passes(*layer_to_print.object_layer, *print_object, pass_spans))
+            continue;
+
+        NominalLocalZInfo &info = local_z_infos[i];
+        ExPolygons raw_mixed_masks_union;
+        const auto &plans = print_object->local_z_sublayer_plan();
+        bool any_bucket = false;
+        for (const LocalZPassSpan &pass_span : pass_spans) {
+            const SubLayerPlan &plan = plans[pass_span.plan_index];
+            const size_t mask_slots = std::max(plan.painted_masks_by_extruder.size(), plan.fixed_painted_masks_by_extruder.size());
+            bool bucket_has_masks = false;
+            for (size_t extruder_idx = 0; extruder_idx < mask_slots; ++extruder_idx) {
+                const ExPolygons mixed_raw = extruder_idx < plan.painted_masks_by_extruder.size() ?
+                    plan.painted_masks_by_extruder[extruder_idx] : ExPolygons();
+                const ExPolygons fixed_raw = extruder_idx < plan.fixed_painted_masks_by_extruder.size() ?
+                    plan.fixed_painted_masks_by_extruder[extruder_idx] : ExPolygons();
+                if (mixed_raw.empty() && fixed_raw.empty())
+                    continue;
+                if (!mixed_raw.empty())
+                    append(raw_mixed_masks_union, mixed_raw);
+                if (!fixed_raw.empty())
+                    append(raw_mixed_masks_union, fixed_raw);
+
+                ExPolygons compensated;
+                if (!mixed_raw.empty())
+                    compensated = local_z_compensate_masks(mixed_raw, local_z_pass_mask_expand);
+                if (!fixed_raw.empty())
+                    append(compensated, fixed_raw);
+                if (compensated.size() > 1)
+                    compensated = union_ex(compensated);
+                if (compensated.empty())
+                    continue;
+                append(info.mixed_masks_union, compensated);
+                bucket_has_masks = true;
+            }
+            if (bucket_has_masks)
+                any_bucket = true;
+        }
+        if (!any_bucket)
+            continue;
+
+        info.enabled = true;
+        any_local_z_on_layer = true;
+        if (raw_mixed_masks_union.size() > 1)
+            raw_mixed_masks_union = union_ex(raw_mixed_masks_union);
+        if (info.mixed_masks_union.size() > 1)
+            info.mixed_masks_union = union_ex(info.mixed_masks_union);
+        const ExPolygons &base_exclude_source =
+            !raw_mixed_masks_union.empty() ? raw_mixed_masks_union : info.mixed_masks_union;
+        info.base_exclude_masks = local_z_compensate_masks(base_exclude_source, local_z_base_mask_expand);
+    }
+
+    if (!any_local_z_on_layer)
+        return false;
+
+    auto mark_active = [&out_nominal_extruders](unsigned int eid) {
+        if (std::find(out_nominal_extruders.begin(), out_nominal_extruders.end(), eid) == out_nominal_extruders.end())
+            out_nominal_extruders.push_back(eid);
+    };
+
+    const Layer        *first_object_layer  = nullptr;
+    const SupportLayer *first_support_layer = nullptr;
+    for (const LayerToPrint &l : layers) {
+        if (l.object_layer && !first_object_layer)
+            first_object_layer = l.object_layer;
+        if (l.support_layer && !first_support_layer)
+            first_support_layer = l.support_layer;
+    }
+    const Layer *layer_ptr = first_object_layer != nullptr ? static_cast<const Layer*>(first_object_layer)
+                                                           : static_cast<const Layer*>(first_support_layer);
+
+    // Combined Skirt / Draft Shield runs outside object instances on layer_tools.extruders.front().
+    if (layer_ptr != nullptr && layer_tools.has_skirt && print.has_skirt() &&
+        print.config().skirt_type == stCombined && !print.skirt().entities.empty()) {
+        const bool skirt_active_on_layer = print.has_infinite_skirt() ||
+            layer_in_first_printing_phase(*layer_ptr) ||
+            layer_ptr->id() < size_t(print.config().skirt_height.value);
+        if (skirt_active_on_layer)
+            mark_active(layer_tools.extruders.front());
+    }
+
+    const unsigned int first_extruder_id      = layer_tools.extruders.front();
+    const bool         local_z_infill_enabled = print.config().dithering_local_z_infill.value;
+
+    for (size_t layer_idx = 0; layer_idx < layers.size(); ++layer_idx) {
+        if (out_nominal_extruders.size() >= layer_tools.extruders.size())
+            break;
+
+        const LayerToPrint &layer_to_print = layers[layer_idx];
+        if (layer_to_print.support_layer != nullptr && !layer_to_print.support_layer->support_fills.entities.empty()) {
+            const PrintObject *sup_obj = layer_to_print.original_object != nullptr ? layer_to_print.original_object : layer_to_print.object();
+            if (sup_obj != nullptr) {
+                const auto resolved_sup = resolve_support_layer_extruders(
+                    print, *layer_to_print.support_layer, *sup_obj, layer_tools,
+                    first_extruder_id, local_z_infos[layer_idx].enabled);
+                if (resolved_sup.has_support)
+                    mark_active(resolved_sup.support_extruder);
+                if (resolved_sup.has_interface)
+                    mark_active(resolved_sup.interface_extruder);
+            }
+        }
+
+        if (layer_to_print.object_layer != nullptr) {
+            const Layer &layer = *layer_to_print.object_layer;
+            const NominalLocalZInfo *local_z_ctx = local_z_infos[layer_idx].enabled ? &local_z_infos[layer_idx] : nullptr;
+
+            for (const LayerRegion *layerm : layer.regions()) {
+                if (layerm == nullptr)
+                    continue;
+                const PrintRegion &region = print.get_print_region(layerm->region().print_region_id());
+
+                for (const ObjectByExtruder::Island::Region::Type entity_type :
+                     { ObjectByExtruder::Island::Region::INFILL, ObjectByExtruder::Island::Region::PERIMETERS }) {
+                    for (const ExtrusionEntity *ee : (entity_type == ObjectByExtruder::Island::Region::INFILL) ? layerm->fills.entities : layerm->perimeters.entities) {
+                        assert(dynamic_cast<const ExtrusionEntityCollection*>(ee) != nullptr);
+                        const auto *extrusions = static_cast<const ExtrusionEntityCollection*>(ee);
+                        if (extrusions->entities.empty())
+                            continue;
+
+                        const ExtrusionEntityCollection *filtered_extrusions = extrusions;
+                        std::unique_ptr<ExtrusionEntityCollection> clipped_base;
+                        if (local_z_ctx != nullptr && !local_z_ctx->mixed_masks_union.empty() &&
+                            (entity_type == ObjectByExtruder::Island::Region::PERIMETERS || local_z_infill_enabled)) {
+                            clipped_base = clip_extrusion_collection_for_local_z(
+                                *extrusions, nullptr,
+                                local_z_ctx->base_exclude_masks.empty() ? nullptr : &local_z_ctx->base_exclude_masks, 0.);
+                            if (!clipped_base)
+                                continue;
+                            filtered_extrusions = clipped_base.get();
+                        }
+
+                        int correct_extruder_id = layer_tools.extruder(*filtered_extrusions, region);
+                        if (!layer_tools.has_extruder(correct_extruder_id))
+                            correct_extruder_id = int(layer_tools.extruders.back());
+                        mark_active(static_cast<unsigned int>(correct_extruder_id));
+
+                        if (out_nominal_extruders.size() >= layer_tools.extruders.size())
+                            break;
+                    }
+                    if (out_nominal_extruders.size() >= layer_tools.extruders.size())
+                        break;
+                }
+                if (out_nominal_extruders.size() >= layer_tools.extruders.size())
+                    break;
+            }
+        }
+    }
+
+    return true;
+}
+
 // In sequential mode, process_layer is called once per each object and its copy,
 // therefore layers will contain a single entry and single_object_instance_idx will point to the copy of the object.
 // In non-sequential mode, process_layer is called per each print_z height with all object and support layers accumulated.
@@ -5849,180 +6216,25 @@ LayerResult GCode::process_layer(
             const SupportLayer &support_layer = *layer_to_print.support_layer;
             const PrintObject& object = *layer_to_print.original_object;
             if (! support_layer.support_fills.entities.empty()) {
-                ExtrusionRole   role               = support_layer.support_fills.role();
-                bool            has_support        = role == erMixed || role == erSupportMaterial || role == erSupportTransition;
-                bool            has_interface      = role == erMixed || role == erSupportMaterialInterface;
-                // Extruder ID of the support base. -1 if "don't care".
-                unsigned int    support_extruder   = object.config().support_filament.value - 1;
-                // Shall the support be printed with the active extruder, preferably with non-soluble, to avoid tool changes?
-                bool            support_dontcare   = object.config().support_filament.value == 0;
-                // Extruder ID of the support interface. -1 if "don't care".
-                unsigned int    interface_extruder = object.config().support_interface_filament.value - 1;
-                // Shall the support interface be printed with the active extruder, preferably with non-soluble, to avoid tool changes?
-                bool            interface_dontcare = object.config().support_interface_filament.value == 0;
-
-                // BBS multi-diameter: this support layer was merged into a slab thicker than the object layers,
-                // which is below the minimum layer height of every other filament of this Z range. Honour the
-                // filament the support merge plan reserved for it instead of picking the active one.
-                if (support_dontcare && support_layer.planned_filament_id > 0) {
-                    support_extruder = (unsigned int) (support_layer.planned_filament_id - 1);
-                    support_dontcare = false;
-                }
-                if (interface_dontcare && support_layer.planned_interface_filament_id > 0) {
-                    interface_extruder = (unsigned int) (support_layer.planned_interface_filament_id - 1);
-                    interface_dontcare = false;
-                }
-
-                // BBS: apply wiping overridden extruders
-                WipingExtrusions& wiping_extrusions = const_cast<LayerTools&>(layer_tools).wiping_extrusions();
-                if (support_dontcare) {
-                    int extruder_override = wiping_extrusions.get_support_extruder_overrides(&object);
-                    if (extruder_override >= 0) {
-                        support_extruder = extruder_override;
-                        support_dontcare = false;
-                    }
-                }
-
-                if (interface_dontcare) {
-                    int extruder_override = wiping_extrusions.get_support_interface_extruder_overrides(&object);
-                    if (extruder_override >= 0) {
-                        interface_extruder = extruder_override;
-                        interface_dontcare = false;
-                    }
-                }
-
-                // BBS multi-diameter: the printable layer height window of a filament's nozzle. Only used to
-                // correct a "don't care" choice that cannot extrude this support layer height at all, and only
-                // when a filament of this layer can, so the pick never gets worse than it was.
-                const coordf_t support_slab_height = support_layer.base_slab_height > EPSILON ?
-                    support_layer.base_slab_height : support_layer.height;
-                const coordf_t interface_slab_height = support_layer.interface_slab_height > EPSILON ?
-                    support_layer.interface_slab_height : support_layer.height;
-                auto nozzle_can_print_height = [&print](unsigned int extruder_id, coordf_t height) {
-                    const double nozzle = nozzle_diameter_for_filament(print.config(), extruder_id + 1);
-                    return nozzle <= EPSILON || adaptive_layer_height_range(nozzle).contains(height);
-                };
-                auto nozzle_can_print_layer = [&nozzle_can_print_height, support_dontcare, interface_dontcare,
-                                               support_slab_height, interface_slab_height](unsigned int extruder_id) {
-                    return (! support_dontcare   || nozzle_can_print_height(extruder_id, support_slab_height)) &&
-                           (! interface_dontcare || nozzle_can_print_height(extruder_id, interface_slab_height));
-                };
-
-                // Local-Z in-layer passes leave the writer on a mixed component.
-                // Non-gradient/color-mixing rows do the same through the normal
-                // layer cycle. Support with "don't care" must not inherit a
-                // mixed color in either case; use the default physical filament.
-                {
-                    const size_t support_layer_idx = size_t(&layer_to_print - layers.data());
-                    const bool local_z_on_layer =
-                        local_z_runtime_supported && support_layer_idx < local_z_layer_contexts.size() &&
-                        local_z_layer_contexts[support_layer_idx].enabled;
-                    const bool mixing_active = print.mixed_filament_manager().enabled_count() > 0;
-                    if ((local_z_on_layer || mixing_active) && (support_dontcare || interface_dontcare)) {
-                        // Support must not inherit a mixed/virtual component. Use a physical
-                        // extruder from this layer that can print this layer height.
-                        unsigned int physical_support_extruder = !layer_tools.extruders.empty()
-                            ? layer_tools.extruders.front()
-                            : first_extruder_id;
-                        if (! nozzle_can_print_layer(physical_support_extruder)) {
-                            for (unsigned int extruder_id : layer_tools.extruders) {
-                                if (nozzle_can_print_layer(extruder_id) && ! print.config().filament_soluble.get_at(extruder_id)) {
-                                    physical_support_extruder = extruder_id;
-                                    break;
-                                }
-                            }
-                        }
-                        if (support_dontcare) {
-                            support_extruder = physical_support_extruder;
-                            support_dontcare = false;
-                        }
-                        if (interface_dontcare) {
-                            interface_extruder = physical_support_extruder;
-                            interface_dontcare = false;
-                        }
-                    }
-                }
-
-                // BBS: try to print support base with a filament other than interface filament
-                if (support_dontcare && !interface_dontcare) {
-                    unsigned int dontcare_extruder = first_extruder_id;
-                    for (unsigned int extruder_id : layer_tools.extruders) {
-                        if (print.config().filament_soluble.get_at(extruder_id))
-                            continue;
-
-                        //BBS: now we don't consider interface filament used in other object
-                        if (extruder_id == interface_extruder)
-                            continue;
-
-                        dontcare_extruder = extruder_id;
-                        break;
-                    }
-                    if (! nozzle_can_print_layer(dontcare_extruder)) {
-                        for (unsigned int extruder_id : layer_tools.extruders) {
-                            if (print.config().filament_soluble.get_at(extruder_id) || extruder_id == interface_extruder)
-                                continue;
-                            if (nozzle_can_print_layer(extruder_id)) {
-                                dontcare_extruder = extruder_id;
-                                break;
-                            }
-                        }
-                    }
-                #if 0
-                    //BBS: not found a suitable extruder in current layer ,dontcare_extruider==first_extruder_id==interface_extruder
-                    if (dontcare_extruder == interface_extruder && (object.config().support_interface_not_for_body && object.config().support_interface_filament.value!=0)) {
-                        // BBS : get a suitable extruder from other layer
-                        auto all_extruders = print.extruders();
-                        dontcare_extruder = get_next_extruder(dontcare_extruder, all_extruders);
-                    }
-                #endif
-
-                    if (support_dontcare)
-                        support_extruder = dontcare_extruder;
-                }
-                else if (support_dontcare || interface_dontcare) {
-                    // Some support will be printed with "don't care" material, preferably non-soluble.
-                    // Is the current extruder assigned a soluble filament?
-                    unsigned int dontcare_extruder = first_extruder_id;
-                    if (print.config().filament_soluble.get_at(dontcare_extruder)) {
-                        // The last extruder printed on the previous layer extrudes soluble filament.
-                        // Try to find a non-soluble extruder on the same layer.
-                        for (unsigned int extruder_id : layer_tools.extruders)
-                            if (! print.config().filament_soluble.get_at(extruder_id)) {
-                                dontcare_extruder = extruder_id;
-                                break;
-                            }
-                    }
-                    if (print.config().filament_is_support.get_at(dontcare_extruder)) {
-                        // The last extruder printed on the previous layer extrudes support filament.
-                        // Try to find a non-support extruder on the same layer.
-                        for (unsigned int extruder_id : layer_tools.extruders)
-                            if (!print.config().filament_is_support.get_at(extruder_id)) {
-                                dontcare_extruder = extruder_id;
-                                break;
-                            }
-                    }
-                    if (! nozzle_can_print_layer(dontcare_extruder)) {
-                        // The active filament's nozzle cannot extrude this support layer height.
-                        for (unsigned int extruder_id : layer_tools.extruders)
-                            if (nozzle_can_print_layer(extruder_id) && ! print.config().filament_soluble.get_at(extruder_id)) {
-                                dontcare_extruder = extruder_id;
-                                break;
-                            }
-                    }
-                    if (support_dontcare)
-                        support_extruder = dontcare_extruder;
-                    if (interface_dontcare)
-                        interface_extruder = dontcare_extruder;
-                }
+                const size_t support_layer_idx = size_t(&layer_to_print - layers.data());
+                const bool local_z_on_layer =
+                    local_z_runtime_supported && support_layer_idx < local_z_layer_contexts.size() &&
+                    local_z_layer_contexts[support_layer_idx].enabled;
+                const ResolvedSupportExtruders resolved_sup = resolve_support_layer_extruders(
+                    print, support_layer, object, layer_tools, first_extruder_id, local_z_on_layer);
                 // Both the support and the support interface are printed with the same extruder, therefore
                 // the interface may be interleaved with the support base.
-                bool single_extruder = ! has_support || support_extruder == interface_extruder;
+                bool single_extruder = ! resolved_sup.has_support || resolved_sup.support_extruder == resolved_sup.interface_extruder;
                 // Assign an extruder to the base.
-                ObjectByExtruder &obj = object_by_extruder(by_extruder, has_support ? support_extruder : interface_extruder, &layer_to_print - layers.data(), layers.size());
+                ObjectByExtruder &obj = object_by_extruder(
+                    by_extruder,
+                    resolved_sup.has_support ? resolved_sup.support_extruder : resolved_sup.interface_extruder,
+                    &layer_to_print - layers.data(), layers.size());
                 obj.support = &support_layer.support_fills;
                 obj.support_extrusion_role = single_extruder ? erMixed : erSupportMaterial;
-                if (! single_extruder && has_interface) {
-                    ObjectByExtruder &obj_interface = object_by_extruder(by_extruder, interface_extruder, &layer_to_print - layers.data(), layers.size());
+                if (! single_extruder && resolved_sup.has_interface) {
+                    ObjectByExtruder &obj_interface = object_by_extruder(
+                        by_extruder, resolved_sup.interface_extruder, &layer_to_print - layers.data(), layers.size());
                     obj_interface.support = &support_layer.support_fills;
                     obj_interface.support_extrusion_role = erSupportMaterialInterface;
                 }
@@ -6258,7 +6470,7 @@ LayerResult GCode::process_layer(
             std::regex(R"((^|\n)\s*G[0-3]\b)"));
             if (moves) m_writer.set_current_position_clear(false);
             double temp_z_after_tool_change;
-            if (GCodeProcessor::get_last_z_from_gcode(timelapse_gcode, temp_z_after_tool_change)) {
+            if (GCodeProcessor::get_last_z_from_gcode(timelapse_gcode, m_writer.get_position().z(), temp_z_after_tool_change)) {
                 Vec3d pos = m_writer.get_position();
                 pos(2)    = temp_z_after_tool_change;
                 m_writer.set_position(pos);
@@ -6313,7 +6525,7 @@ LayerResult GCode::process_layer(
         m_writer.set_current_position_clear(false);
 
         double temp_z_after_tool_change;
-        if (GCodeProcessor::get_last_z_from_gcode(wrapping_gcode, temp_z_after_tool_change)) {
+        if (GCodeProcessor::get_last_z_from_gcode(wrapping_gcode, m_writer.get_position().z(), temp_z_after_tool_change)) {
             Vec3d pos = m_writer.get_position();
             pos(2)    = temp_z_after_tool_change;
             m_writer.set_position(pos);
@@ -6475,9 +6687,26 @@ LayerResult GCode::process_layer(
         gcode += "; local-z sublayer passes end\n";
     }
 
+    // Orca: when Local-Z sublayer passes consumed all nominal extrusions for an extruder on this layer,
+    // skip the trailing nominal switch to avoid empty end-of-layer toolchanges. Uses the exact same helper
+    // as Print::_make_wipe_tower() so planning and G-code emission stay strictly synchronized.
+    std::vector<unsigned int> active_nominal_extruders;
+    const bool filter_nominal = collect_layer_nominal_extruders(print, layers, layer_tools, active_nominal_extruders);
+    auto is_nominal_active = [&active_nominal_extruders](unsigned int eid) {
+        return std::find(active_nominal_extruders.begin(), active_nominal_extruders.end(), eid) != active_nominal_extruders.end();
+    };
+    unsigned int last_active_extruder = (unsigned int)-1;
+    for (unsigned int eid : layer_tools.extruders) {
+        if (!filter_nominal || is_nominal_active(eid))
+            last_active_extruder = eid;
+    }
+
     // Extrude the skirt, brim, support, perimeters, infill ordered by the extruders.
     for (unsigned int extruder_id : layer_tools.extruders)
     {
+        if (filter_nominal && !is_nominal_active(extruder_id))
+            continue;
+
         if (print.config().skirt_type == stCombined && !print.skirt().empty())
             gcode += generate_skirt(print, print.skirt(), Point(0, 0), layer.object()->config().skirt_start_angle, layer_tools, layer,
                                     extruder_id);
@@ -6490,7 +6719,7 @@ LayerResult GCode::process_layer(
 
         std::string gcode_toolchange;
         if (has_wipe_tower) {
-            if (!m_wipe_tower->is_empty_wipe_tower_gcode(*this, extruder_id, extruder_id == layer_tools.extruders.back())) {
+            if (!m_wipe_tower->is_empty_wipe_tower_gcode(*this, extruder_id, extruder_id == last_active_extruder)) {
                 if (need_insert_timelapse_gcode_for_traditional && !has_insert_timelapse_gcode) {
                     bool should_insert = true;
                     if (m_config.nozzle_diameter.values.size() == 2){
@@ -6513,7 +6742,7 @@ LayerResult GCode::process_layer(
                     gcode += insert_wrapping_detection_gcode();
                     has_insert_wrapping_detection_gcode = true;
                 }
-                gcode_toolchange = m_wipe_tower->tool_change(*this, extruder_id, extruder_id == layer_tools.extruders.back());
+                gcode_toolchange = m_wipe_tower->tool_change(*this, extruder_id, extruder_id == last_active_extruder);
             } else if (m_writer.need_toolchange(extruder_id)) {
                 gcode_toolchange = this->set_extruder(extruder_id, print_z);
             }
@@ -6843,6 +7072,20 @@ LayerResult GCode::process_layer(
                     }
                 }
             }
+        }
+    }
+    if (last_active_extruder == (unsigned int)-1 && has_wipe_tower && m_wipe_tower != nullptr) {
+        const int active_extruder = (m_writer.filament() != nullptr)
+            ? int(m_writer.filament()->id())
+            : int(layer_tools.extruders.back());
+        if (!m_wipe_tower->is_empty_wipe_tower_gcode(*this, active_extruder, true)) {
+            if (print.config().enable_wrapping_detection && !has_insert_wrapping_detection_gcode) {
+                gcode += this->retract(false, false, auto_lift_type, true);
+                gcode += insert_wrapping_detection_gcode();
+                has_insert_wrapping_detection_gcode = true;
+            }
+            gcode += m_wipe_tower->tool_change(*this, active_extruder, true);
+            m_last_processor_extrusion_role = erWipeTower;
         }
     }
     if (first_layer) {
@@ -9261,7 +9504,7 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
             m_writer.set_current_position_clear(false);
             //BBS: check whether custom gcode changes the z position. Update if changed
             double temp_z_after_tool_change;
-            if (GCodeProcessor::get_last_z_from_gcode(toolchange_gcode_parsed, temp_z_after_tool_change)) {
+            if (GCodeProcessor::get_last_z_from_gcode(toolchange_gcode_parsed, m_writer.get_position().z(), temp_z_after_tool_change)) {
                 Vec3d pos = m_writer.get_position();
                 pos(2) = temp_z_after_tool_change;
                 m_writer.set_position(pos);

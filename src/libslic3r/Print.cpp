@@ -3840,8 +3840,10 @@ void Print::_make_wipe_tower()
         }
 
         std::map<coordf_t, std::vector<unsigned int>> local_z_pass_sequence;
+        std::vector<std::pair<coordf_t, std::vector<GCode::LayerToPrint>>> layers_to_print_by_z;
         if (m_config.print_sequence == PrintSequence::ByLayer) {
-            for (const auto &layer_group : GCode::collect_layers_to_print(*this)) {
+            layers_to_print_by_z = GCode::collect_layers_to_print(*this);
+            for (const auto &layer_group : layers_to_print_by_z) {
                 const coordf_t print_z = layer_group.first;
                 for (const auto &layer_to_print : layer_group.second) {
                     if (layer_to_print.object_layer == nullptr)
@@ -3882,6 +3884,12 @@ void Print::_make_wipe_tower()
                         return &entry.second;
                 return nullptr;
             };
+            auto find_layers_to_print = [&layers_to_print_by_z](coordf_t print_z) -> const std::vector<GCode::LayerToPrint>* {
+                for (const auto &entry : layers_to_print_by_z)
+                    if (std::abs(entry.first - print_z) <= 1e-4)
+                        return &entry.second;
+                return nullptr;
+            };
 
             unsigned int current_extruder_id = m_wipe_tower_data.tool_ordering.all_extruders().back();
             bool         first_tower_layer = true;
@@ -3889,6 +3897,15 @@ void Print::_make_wipe_tower()
                 const size_t layer_idx = size_t(&layer_tools - m_wipe_tower_data.tool_ordering.layer_tools().data());
                 const bool   layer_has_geom = (layer_idx < has_real_geometry.size()) && (has_real_geometry[layer_idx] != 0);
                 const std::vector<unsigned int> *local_z_sequence = find_local_z_sequence(layer_tools.print_z);
+                const std::vector<GCode::LayerToPrint> *layer_group = find_layers_to_print(layer_tools.print_z);
+                std::vector<unsigned int> active_nominal_extruders;
+                const bool filter_nominal = (layer_group != nullptr) &&
+                    GCode::collect_layer_nominal_extruders(*this, *layer_group, layer_tools, active_nominal_extruders);
+                auto is_nominal_active = [&active_nominal_extruders](unsigned int eid) {
+                    return std::find(active_nominal_extruders.begin(), active_nominal_extruders.end(), eid) !=
+                           active_nominal_extruders.end();
+                };
+
                 if (!layer_tools.has_wipe_tower) {
                     // The layer does not print a tower, so GCode performs the
                     // Local-Z pass toolchanges with set_extruder(). Keep the
@@ -3898,10 +3915,12 @@ void Print::_make_wipe_tower()
                             if (local_z_extruder < number_of_extruders)
                                 current_extruder_id = local_z_extruder;
                     }
-                    // The normal per-extruder loop still runs on this layer and
-                    // ends on the last layer extruder.
-                    if (!layer_tools.extruders.empty())
-                        current_extruder_id = layer_tools.extruders.back();
+                    // The normal per-extruder loop only switches to extruders that still have
+                    // unconsumed nominal extrusions on this layer.
+                    for (const auto extruder_id : layer_tools.extruders) {
+                        if (!filter_nominal || is_nominal_active(extruder_id))
+                            current_extruder_id = extruder_id;
+                    }
                     continue;
                 }
                 // The first tower layer is the first layer with has_wipe_tower, not necessarily
@@ -3933,6 +3952,8 @@ void Print::_make_wipe_tower()
                 }
 
                 for (const auto extruder_id : layer_tools.extruders) {
+                    if (filter_nominal && !is_nominal_active(extruder_id))
+                        continue;
                     if ((first_layer && extruder_id == m_wipe_tower_data.tool_ordering.all_extruders().back()) || extruder_id !=
                         current_extruder_id) {
                         float volume_to_wipe = prime_volume_for_filament(extruder_id);
