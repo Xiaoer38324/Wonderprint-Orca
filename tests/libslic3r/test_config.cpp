@@ -3,6 +3,8 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/PrintConfigConstants.hpp"
 #include "libslic3r/LocalesUtils.hpp"
+#include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
 
 #include <cereal/types/polymorphic.hpp>
 #include <cereal/types/string.hpp> 
@@ -303,3 +305,31 @@ SCENARIO("DynamicPrintConfig serialization", "[Config]") {
 //         }
 //     }
 // }
+
+TEST_CASE("Color Mixing print options are registered in Preset::print_options and PresetBundle", "[Config]")
+{
+    const std::vector<std::string> &print_opts = Preset::print_options();
+    auto has_key = [&print_opts](const std::string &key) {
+        return std::find(print_opts.begin(), print_opts.end(), key) != print_opts.end();
+    };
+
+    REQUIRE(has_key("dithering_local_z_infill"));
+    REQUIRE(has_key("mixed_filament_height_lower_bound"));
+    REQUIRE(has_key("mixed_filament_height_upper_bound"));
+    REQUIRE(has_key("mixed_color_layer_height_a"));
+    REQUIRE(has_key("mixed_color_layer_height_b"));
+
+    PresetBundle bundle;
+    const DynamicPrintConfig &cfg = bundle.prints.default_preset().config;
+    REQUIRE(cfg.has("dithering_local_z_infill"));
+    REQUIRE(cfg.has("mixed_filament_height_lower_bound"));
+    REQUIRE(cfg.has("mixed_filament_height_upper_bound"));
+    REQUIRE(cfg.has("mixed_color_layer_height_a"));
+    REQUIRE(cfg.has("mixed_color_layer_height_b"));
+
+    REQUIRE(cfg.opt_bool("dithering_local_z_infill") == true);
+    REQUIRE(cfg.opt_float("mixed_filament_height_lower_bound") == Catch::Approx(0.04));
+    REQUIRE(cfg.opt_float("mixed_filament_height_upper_bound") == Catch::Approx(0.16));
+    REQUIRE(cfg.opt_float("mixed_color_layer_height_a") == Catch::Approx(0.0));
+    REQUIRE(cfg.opt_float("mixed_color_layer_height_b") == Catch::Approx(0.0));
+}
