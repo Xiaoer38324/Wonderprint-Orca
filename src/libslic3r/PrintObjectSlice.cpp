@@ -1108,6 +1108,10 @@ static void schedule_local_z_passes(std::vector<SubLayerPlan> &plans, size_t beg
 struct LocalZPlanBuildResult
 {
     std::map<std::pair<size_t, size_t>, unsigned int> degraded_dominant_overrides;
+    // 1-based physical filament of the top-most (last-emitted) Local-Z pass on each covered
+    // (layer_idx, row_idx); for silent intermediate layers in a multi-period cycle, carries
+    // forward the last active Local-Z component so unsplit nominal infill avoids extra switches.
+    std::map<std::pair<size_t, size_t>, unsigned int> last_pass_component_by_layer;
     std::set<std::pair<size_t, size_t>>               covered_by_local_z;
 };
 
@@ -1430,8 +1434,9 @@ static LocalZPlanBuildResult build_local_z_plan(PrintObject &print_object,
         size_t               row_degraded_units       = 0;
         double               row_h_a_min = 1e9, row_h_a_max = -1e9;
         double               row_h_b_min = 1e9, row_h_b_max = -1e9;
-        std::string          first_cycle_summary;
-        std::vector<uint8_t> unit_excluded(units.size(), 0);
+        std::string               first_cycle_summary;
+        std::vector<uint8_t>      unit_excluded(units.size(), 0);
+        std::vector<unsigned int> row_unit_last_comp(units.size(), 0);
 
         const size_t start_u = (!units.empty() && units[0].bottom_idx == 0) ? 1 : 0;
         for (size_t span_u_begin = start_u; span_u_begin < units.size();) {
@@ -1490,6 +1495,7 @@ static LocalZPlanBuildResult build_local_z_plan(PrintObject &print_object,
                         actual_h_a += cp.height;
                     else
                         actual_h_b += cp.height;
+                    row_unit_last_comp[owner_u] = comp_id;
                     owners_with_passes.insert(owner_layer_idx);
                     if (!passes_oss.str().empty())
                         passes_oss << ", ";
@@ -1889,6 +1895,28 @@ static LocalZPlanBuildResult build_local_z_plan(PrintObject &print_object,
             throw_invalid_local_z();
         }
 
+        unsigned int carried_comp = 0;
+        for (size_t u = 0; u < units.size(); ++u) {
+            if (row_unit_last_comp[u] != 0) {
+                carried_comp = row_unit_last_comp[u];
+            } else if (!unit_excluded[u]) {
+                if (const auto it_deg = result.degraded_dominant_overrides.find({units[u].top_idx, row_idx});
+                    it_deg != result.degraded_dominant_overrides.end())
+                    carried_comp = it_deg->second;
+            } else if (carried_comp == 0) {
+                for (size_t u2 = u + 1; u2 < units.size(); ++u2) {
+                    if (row_unit_last_comp[u2] != 0) {
+                        carried_comp = row_unit_last_comp[u2];
+                        break;
+                    }
+                }
+            }
+            if (unit_excluded[u] != 0 && carried_comp >= 1 && carried_comp <= num_physical) {
+                for (size_t l = units[u].bottom_idx; l <= units[u].top_idx && l < layer_count; ++l)
+                    result.last_pass_component_by_layer[{l, row_idx}] = carried_comp;
+            }
+        }
+
         BOOST_LOG_TRIVIAL(info)
             << "[LocalZ-SliceResult] Summary object=" << obj_name
             << " row=" << row_idx
@@ -2053,16 +2081,24 @@ std::vector<int> mixed_band_cadence_indices(const PrintObject &print_object, dou
     return indices;
 }
 
-// Physical filament of the layer region that owns a painted mask. The mask is a subset of that
-// region's slices, so the region with the largest overlap is its parent. Used to keep a Local-Z
-// gradient region from resolving to the same filament as the surrounding background: in that case
-// apply_mm_segmentation() would merge the two geometries and the background's fill would run
-// straight through the gradient rectangle.
-int mixed_parent_filament(const Layer &layer, const ExPolygons &mask)
+// Physical filament and background presence of the layer region that owns a painted mask.
+// The mask is a subset of that region's slices, so the region with the largest overlap is its
+// parent. Used to keep a Local-Z gradient patch from resolving to the same filament as a
+// surrounding background: in that case apply_mm_segmentation() would merge the two geometries
+// and the background's fill would run straight through the gradient patch. When no surrounding
+// background exists (e.g. whole-object virtual filament), no merge hazard exists.
+struct MixedParentInfo
 {
-    int    best_filament = -1;
-    double best_overlap  = -1.;
-    const BoundingBox mask_bbox = get_extents(mask);
+    int  filament { -1 };
+    bool has_surrounding_background { false };
+};
+
+MixedParentInfo mixed_parent_info(const Layer &layer, const ExPolygons &mask, const ExPolygons &all_segmented_masks)
+{
+    MixedParentInfo info;
+    double             best_overlap = -1.;
+    const LayerRegion *best_region  = nullptr;
+    const BoundingBox  mask_bbox    = get_extents(mask);
     for (int region_idx = 0; region_idx < layer.region_count(); ++region_idx) {
         const LayerRegion *region = layer.get_region(region_idx);
         if (region == nullptr || region->slices.empty())
@@ -2074,11 +2110,18 @@ int mixed_parent_filament(const Layer &layer, const ExPolygons &mask)
             continue;
         const double overlap_area = ::Slic3r::area(overlap);
         if (overlap_area > best_overlap) {
-            best_overlap  = overlap_area;
-            best_filament = region->region().config().wall_filament.value;
+            best_overlap = overlap_area;
+            best_region  = region;
         }
     }
-    return best_filament;
+    if (best_region != nullptr) {
+        info.filament = best_region->region().config().wall_filament.value;
+        Polygons remaining = diff(to_polygons(best_region->slices.surfaces), all_segmented_masks);
+        if (!remaining.empty())
+            remaining = opening(union_ex(remaining), scaled<float>(5. * EPSILON), scaled<float>(5. * EPSILON));
+        info.has_surrounding_background = !remaining.empty();
+    }
+    return info;
 }
 
 } // namespace
@@ -2147,6 +2190,24 @@ static inline void apply_mm_segmentation(PrintObject &print_object,
                 Layer &layer = *print_object.get_layer(int(layer_id));
                 it_layer_range = layer_range_next(layer_ranges, it_layer_range, layer.slice_z);
                 const PrintObjectRegions::LayerRangeRegions &layer_range = *it_layer_range;
+                // Collect union of all segmented masks on this layer before std::move below, so
+                // mixed_parent_info() can distinguish partial painted patches from whole objects.
+                ExPolygons all_segmented_masks;
+                if (local_z_gradient_active) {
+                    bool has_virtual_channel = false;
+                    for (size_t ch = num_physical; ch < num_channels && ch < segmentation[layer_id].size(); ++ch) {
+                        if (!segmentation[layer_id][ch].empty()) {
+                            has_virtual_channel = true;
+                            break;
+                        }
+                    }
+                    if (has_virtual_channel) {
+                        for (size_t ch = 0; ch < num_channels && ch < segmentation[layer_id].size(); ++ch)
+                            append(all_segmented_masks, segmentation[layer_id][ch]);
+                        if (all_segmented_masks.size() > 1)
+                            all_segmented_masks = union_ex(all_segmented_masks);
+                    }
+                }
                 // Gather per physical extruder expolygons.
                 by_extruder.assign(num_physical, ByExtruder());
                 by_region.assign(layer.region_count(), ByRegion());
@@ -2196,15 +2257,46 @@ static inline void apply_mm_segmentation(PrintObject &print_object,
                     // band passes.
                     if (resolved == 0 && multi_diameter && mixed_row != nullptr && is_simple_gradient(*mixed_row) &&
                         local_z_gradient_active && split_layer) {
-                        unsigned int fixed = mixed_row->component_a;
-                        if (fixed < 1 || fixed > num_physical)
-                            fixed = mixed_row->component_b;
-                        const int parent_filament = mixed_parent_filament(layer, segmentation[layer_id][ch]);
-                        if (int(fixed) == parent_filament &&
-                            mixed_row->component_b >= 1 && mixed_row->component_b <= num_physical)
-                            fixed = mixed_row->component_b;
+                        unsigned int fixed = 0;
+                        if (mixed_idx >= 0) {
+                            if (const auto it_last = local_z_result.last_pass_component_by_layer.find({layer_id, size_t(mixed_idx)});
+                                it_last != local_z_result.last_pass_component_by_layer.end() &&
+                                it_last->second >= 1 && it_last->second <= num_physical) {
+                                fixed = it_last->second;
+                            }
+                        }
+                        if (fixed < 1 || fixed > num_physical) {
+                            fixed = mixed_row->component_a;
+                            if (fixed < 1 || fixed > num_physical)
+                                fixed = mixed_row->component_b;
+                        }
+                        const MixedParentInfo parent_info =
+                            mixed_parent_info(layer, segmentation[layer_id][ch], all_segmented_masks);
+                        if (parent_info.has_surrounding_background && int(fixed) == parent_info.filament) {
+                            const unsigned int other = (fixed == mixed_row->component_a) ?
+                                mixed_row->component_b : mixed_row->component_a;
+                            if (other >= 1 && other <= num_physical)
+                                fixed = other;
+                        }
                         if (fixed >= 1 && fixed <= num_physical)
                             resolved = fixed;
+                    }
+                    if (resolved == 0 && split_layer && local_z_gradient_active && mixed_row != nullptr && mixed_idx >= 0) {
+                        if (const auto it_last = local_z_result.last_pass_component_by_layer.find({layer_id, size_t(mixed_idx)});
+                            it_last != local_z_result.last_pass_component_by_layer.end() &&
+                            it_last->second >= 1 && it_last->second <= num_physical) {
+                            resolved = it_last->second;
+                            if (local_z_row) {
+                                const MixedParentInfo parent_info =
+                                    mixed_parent_info(layer, segmentation[layer_id][ch], all_segmented_masks);
+                                if (parent_info.has_surrounding_background && int(resolved) == parent_info.filament) {
+                                    const unsigned int other = (resolved == mixed_row->component_a) ?
+                                        mixed_row->component_b : mixed_row->component_a;
+                                    if (other >= 1 && other <= num_physical)
+                                        resolved = other;
+                                }
+                            }
+                        }
                     }
                     if (resolved == 0) {
                         // A band is one printed layer for its nozzle: evaluate the cadence at the
@@ -2219,16 +2311,18 @@ static inline void apply_mm_segmentation(PrintObject &print_object,
                         resolved = mixed_mgr.resolve(state_id, num_physical, cadence_layer,
                                                      float(layer.print_z), float(layer.height));
                         if (local_z_row && mixed_row != nullptr) {
-                            // Single-diameter Local-Z keeps the gradient patch as an independent painted
-                            // region. When the cadence picks the filament of the surrounding background,
-                            // apply_mm_segmentation() merges the patch into that region, so the patch
+                            // Single-diameter Local-Z keeps a partial gradient patch as an independent painted
+                            // region when surrounded by physical background. When the cadence picks the background's
+                            // filament, apply_mm_segmentation() merges the patch into that region, so the patch
                             // loses its own outline (the "long thin stripe / missing wall" artifact).
                             // Both components are printed by the Local-Z passes anyway, so fold onto the
                             // other component instead. Only do this on a layer the planner really splits:
                             // a layer printed as one resolved colour must keep the cadence colour,
                             // otherwise the patch would change colour there.
-                            const int parent_filament = mixed_parent_filament(layer, segmentation[layer_id][ch]);
-                            if (resolved >= 1 && int(resolved) == parent_filament && split_layer) {
+                            const MixedParentInfo parent_info =
+                                mixed_parent_info(layer, segmentation[layer_id][ch], all_segmented_masks);
+                            if (parent_info.has_surrounding_background &&
+                                resolved >= 1 && int(resolved) == parent_info.filament && split_layer) {
                                 const unsigned int other = resolved == mixed_row->component_a ?
                                     mixed_row->component_b : mixed_row->component_a;
                                 if (other >= 1 && other <= num_physical)

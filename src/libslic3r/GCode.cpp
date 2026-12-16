@@ -5299,6 +5299,44 @@ ResolvedSupportExtruders resolve_support_layer_extruders(
     return out;
 }
 
+struct LocalZNominalInfillPass
+{
+    double       z_hi { 0.0 };
+    size_t       plan_index { 0 };
+    unsigned int extruder_id { 0 };
+    ExPolygons   masks;
+};
+
+static void sort_local_z_nominal_infill_passes_desc(std::vector<LocalZNominalInfillPass> &passes)
+{
+    // Sort descending by (z_hi, plan_index) so the top-most / last-emitted Local-Z pass is
+    // checked first. Tie order among extruders of the same pass preserves reverse emission order.
+    std::stable_sort(passes.begin(), passes.end(), [](const LocalZNominalInfillPass &lhs, const LocalZNominalInfillPass &rhs) {
+        if (std::abs(lhs.z_hi - rhs.z_hi) > EPSILON)
+            return lhs.z_hi > rhs.z_hi;
+        return lhs.plan_index > rhs.plan_index;
+    });
+}
+
+static int resolve_local_z_nominal_infill_extruder(
+    const std::vector<LocalZNominalInfillPass> &infill_passes_desc,
+    const ExtrusionEntityCollection            &infill_extrusions,
+    const LayerTools                           &layer_tools,
+    int                                         default_extruder_id)
+{
+    if (infill_passes_desc.empty() || infill_extrusions.entities.empty())
+        return default_extruder_id;
+    const Point pt = infill_extrusions.first_point();
+    for (const LocalZNominalInfillPass &pass : infill_passes_desc) {
+        if (std::any_of(pass.masks.begin(), pass.masks.end(), [&pt](const ExPolygon &ep) { return ep.contains(pt); })) {
+            if (layer_tools.has_extruder(pass.extruder_id))
+                return int(pass.extruder_id);
+            break;
+        }
+    }
+    return default_extruder_id;
+}
+
 } // namespace
 
 bool GCode::collect_layer_nominal_extruders(
@@ -5315,9 +5353,10 @@ bool GCode::collect_layer_nominal_extruders(
         return false;
 
     struct NominalLocalZInfo {
-        bool       enabled { false };
-        ExPolygons mixed_masks_union;
-        ExPolygons base_exclude_masks;
+        bool                                 enabled { false };
+        ExPolygons                           mixed_masks_union;
+        ExPolygons                           base_exclude_masks;
+        std::vector<LocalZNominalInfillPass> infill_passes_desc;
     };
     std::vector<NominalLocalZInfo> local_z_infos(layers.size());
     bool any_local_z_on_layer = false;
@@ -5351,6 +5390,7 @@ bool GCode::collect_layer_nominal_extruders(
             for (const LocalZPassSpan &pass_span : pass_spans) {
                 const SubLayerPlan &plan = plans[pass_span.plan_index];
                 const size_t mask_slots = std::max(plan.painted_masks_by_extruder.size(), plan.fixed_painted_masks_by_extruder.size());
+                std::vector<ExPolygons> masks_by_extruder(mask_slots);
                 bool bucket_has_masks = false;
                 for (size_t extruder_idx = 0; extruder_idx < mask_slots; ++extruder_idx) {
                     const ExPolygons mixed_raw = extruder_idx < plan.painted_masks_by_extruder.size() ?
@@ -5373,12 +5413,25 @@ bool GCode::collect_layer_nominal_extruders(
                         compensated = union_ex(compensated);
                     if (compensated.empty())
                         continue;
-                    append(info.mixed_masks_union, compensated);
+                    masks_by_extruder[extruder_idx] = std::move(compensated);
+                    append(info.mixed_masks_union, masks_by_extruder[extruder_idx]);
                     bucket_has_masks = true;
                 }
-                if (bucket_has_masks)
+                if (bucket_has_masks) {
                     any_bucket = true;
+                    std::vector<unsigned int> pass_extruders;
+                    local_z_pass_extruders(plan, mask_slots, pass_extruders);
+                    for (auto it = pass_extruders.rbegin(); it != pass_extruders.rend(); ++it) {
+                        const unsigned int pass_eid = *it;
+                        if (pass_eid < masks_by_extruder.size() && !masks_by_extruder[pass_eid].empty()) {
+                            info.infill_passes_desc.push_back(LocalZNominalInfillPass{
+                                pass_span.z_hi, pass_span.plan_index, pass_eid, masks_by_extruder[pass_eid]
+                            });
+                        }
+                    }
+                }
             }
+            sort_local_z_nominal_infill_passes_desc(info.infill_passes_desc);
         }
         if (has_silent_exclude) {
             append(raw_mixed_masks_union, own_interval->base_exclude_masks);
@@ -5479,6 +5532,11 @@ bool GCode::collect_layer_nominal_extruders(
                         }
 
                         int correct_extruder_id = layer_tools.extruder(*filtered_extrusions, region);
+                        if (entity_type == ObjectByExtruder::Island::Region::INFILL && !local_z_infill_enabled &&
+                            local_z_ctx != nullptr && !local_z_ctx->infill_passes_desc.empty()) {
+                            correct_extruder_id = resolve_local_z_nominal_infill_extruder(
+                                local_z_ctx->infill_passes_desc, *filtered_extrusions, layer_tools, correct_extruder_id);
+                        }
                         if (!layer_tools.has_extruder(correct_extruder_id))
                             correct_extruder_id = int(layer_tools.extruders.back());
                         mark_active(static_cast<unsigned int>(correct_extruder_id));
@@ -5875,11 +5933,12 @@ LayerResult GCode::process_layer(
     };
     struct LocalZLayerContext
     {
-        bool                          enabled { false };
-        ExPolygons                    raw_mixed_masks_union;
-        ExPolygons                    mixed_masks_union;
-        ExPolygons                    base_exclude_masks;
-        std::vector<LocalZPassBucket> buckets;
+        bool                                 enabled { false };
+        ExPolygons                           raw_mixed_masks_union;
+        ExPolygons                           mixed_masks_union;
+        ExPolygons                           base_exclude_masks;
+        std::vector<LocalZPassBucket>        buckets;
+        std::vector<LocalZNominalInfillPass> infill_passes_desc;
     };
 
     std::vector<LocalZLayerContext> local_z_layer_contexts(layers.size());
@@ -5969,9 +6028,21 @@ LayerResult GCode::process_layer(
                         bucket_has_masks = true;
                     }
 
-                    if (bucket_has_masks)
+                    if (bucket_has_masks) {
+                        std::vector<unsigned int> pass_extruders;
+                        local_z_pass_extruders(plan, mask_slots, pass_extruders);
+                        for (auto it = pass_extruders.rbegin(); it != pass_extruders.rend(); ++it) {
+                            const unsigned int pass_eid = *it;
+                            if (pass_eid < bucket.masks_by_extruder.size() && !bucket.masks_by_extruder[pass_eid].empty()) {
+                                ctx.infill_passes_desc.push_back(LocalZNominalInfillPass{
+                                    bucket.z_hi, bucket.plan_index, pass_eid, bucket.masks_by_extruder[pass_eid]
+                                });
+                            }
+                        }
                         ctx.buckets.emplace_back(std::move(bucket));
+                    }
                 }
+                sort_local_z_nominal_infill_passes_desc(ctx.infill_passes_desc);
             }
             if (has_silent_exclude) {
                 append(ctx.raw_mixed_masks_union, own_interval->base_exclude_masks);
@@ -6130,6 +6201,11 @@ LayerResult GCode::process_layer(
 
                         // This extrusion is part of certain Region, which tells us which extruder should be used for it:
                         int correct_extruder_id = layer_tools.extruder(*filtered_extrusions, region);
+                        if (!is_anything_overridden && entity_type == ObjectByExtruder::Island::Region::INFILL &&
+                            !local_z_infill_enabled && local_z_ctx != nullptr && !local_z_ctx->infill_passes_desc.empty()) {
+                            correct_extruder_id = resolve_local_z_nominal_infill_extruder(
+                                local_z_ctx->infill_passes_desc, *filtered_extrusions, layer_tools, correct_extruder_id);
+                        }
 
                         // Let's recover vector of extruder overrides:
                         const WipingExtrusions::ExtruderPerCopy *entity_overrides = nullptr;

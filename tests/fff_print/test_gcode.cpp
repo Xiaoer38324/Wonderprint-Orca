@@ -1,6 +1,8 @@
 #include <catch2/catch_all.hpp>
 
+#include <cctype>
 #include <memory>
+#include <sstream>
 #include <string>
 
 #include "libslic3r/GCode.hpp"
@@ -9,6 +11,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/TriangleSelector.hpp"
 #include "test_data.hpp"
 
 #include <boost/filesystem.hpp>
@@ -138,6 +141,9 @@ SCENARIO("Toggling dithering_local_z_infill invalidates wipe tower and re-export
         { "multi_nozzle_diameter_mode",       false },
         { "initial_layer_print_height",       0.2 },
         { "layer_height",                     0.2 },
+        { "line_width",                       "0.42" },
+        { "outer_wall_line_width",            "0.42" },
+        { "inner_wall_line_width",            "0.45" },
         { "enable_prime_tower",               true },
         { "wipe_tower_type",                  "type2" },
         { "single_extruder_multi_material",   false },
@@ -283,6 +289,34 @@ SCENARIO("Toggling dithering_local_z_infill invalidates wipe tower and re-export
         REQUIRE(gcode_back.find("; local-z pass") != std::string::npos);
     };
 
+    auto count_trailing_toolchanges = [](const std::string &gcode, size_t &out_layers_with_passes, size_t &out_total_toolchanges) {
+        out_layers_with_passes = 0;
+        out_total_toolchanges  = 0;
+        size_t trailing_tc     = 0;
+        const std::string layer_tag = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Layer_Change);
+        bool after_lz_end = false;
+        std::istringstream iss(gcode);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            const bool is_tc = (line.size() >= 2 && line[0] == 'T' && std::isdigit(static_cast<unsigned char>(line[1])) &&
+                                (line.size() == 2 || line[2] == ' ' || line[2] == ';'));
+            if (is_tc) {
+                ++out_total_toolchanges;
+                if (after_lz_end)
+                    ++trailing_tc;
+            }
+            if (line.rfind(layer_tag, 0) == 0) {
+                after_lz_end = false;
+            } else if (line == "; local-z sublayer passes end") {
+                ++out_layers_with_passes;
+                after_lz_end = true;
+            }
+        }
+        return trailing_tc;
+    };
+
     SECTION("Multi-extruder type2 prime tower")
     {
         verify_cycle("multi_extruder_type2");
@@ -292,5 +326,101 @@ SCENARIO("Toggling dithering_local_z_infill invalidates wipe tower and re-export
     {
         config.set_deserialize_strict({ { "single_extruder_multi_material", true } });
         verify_cycle("semm_type2");
+    }
+
+    SECTION("Local-Z nominal infill follows upper pass extruder when dithering_local_z_infill is false")
+    {
+        auto slice_and_check = [&](const char *tag, bool infill_split, size_t &out_layers_with_passes, size_t &out_total_tc) {
+            config.set_deserialize_strict({ { "dithering_local_z_infill", infill_split } });
+            Slic3r::Print p;
+            p.is_BBL_printer() = false;
+            p.set_status_silent();
+            p.apply(model, config);
+            StringObjectException warning;
+            const StringObjectException status = p.validate(&warning);
+            INFO(tag << " validate=" << status.string);
+            REQUIRE(status.string.empty());
+            p.process();
+            const boost::filesystem::path temp_path =
+                boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("test_lz_infill_order_%%%%-%%%%.gcode");
+            GCodeProcessorResult res;
+            const std::string exported = p.export_gcode(temp_path.string(), &res, nullptr);
+            std::ifstream t(exported);
+            std::string gcode((std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
+            t.close();
+            boost::system::error_code ec;
+            boost::filesystem::remove(exported, ec);
+            return count_trailing_toolchanges(gcode, out_layers_with_passes, out_total_tc);
+        };
+
+        // 1) Multi-period + silent-layer gradient (80% -> 20%): zero trailing toolchanges after Local-Z passes end.
+        {
+            size_t lz_layers = 0, tc_false = 0;
+            const size_t trailing = slice_and_check("multi_k_infill_false", false, lz_layers, tc_false);
+            REQUIRE(lz_layers > 0);
+            REQUIRE(trailing == 0);
+            REQUIRE(tc_false > 0);
+        }
+
+        // 2) Single-layer (k = 1) 60%/40% gradient: zero trailing toolchanges after Local-Z passes end.
+        {
+            config.set_deserialize_strict({
+                { "mixed_filament_safe_local_layer_height", 0.06 },
+                { "mixed_filament_definitions",             "1,2,1,1,50,0,m0,z2,u1,r1/0.6/0.4" }
+            });
+            config.option<ConfigOptionFloats>("min_layer_height", true)->values = {0.06, 0.06};
+            size_t lz_layers = 0, tc_k1 = 0;
+            const size_t trailing = slice_and_check("k1_infill_false", false, lz_layers, tc_k1);
+            REQUIRE(lz_layers > 0);
+            REQUIRE(trailing == 0);
+        }
+    }
+
+    SECTION("Partial painted Local-Z patch exports cleanly with dithering_local_z_infill false and true")
+    {
+        // Restore 80->20 gradient and set base object to physical F1 (extruder = 1), painting only the X=0 face with virtual F3.
+        config.set_deserialize_strict({
+            { "mixed_filament_definitions",     "1,2,1,1,50,0,m0,z2,u1,r1/0.8/0.2" },
+            { "mmu_segmented_region_max_width", 6.0 }
+        });
+        obj->config.set("extruder", 1);
+        ModelVolume *vol = obj->volumes.front();
+        const indexed_triangle_set &its = vol->mesh().its;
+        TriangleSelector selector(vol->mesh(), 2.0f);
+        int painted_facets = 0;
+        for (size_t fi = 0; fi < its.indices.size(); ++fi) {
+            const Vec3i32 &tri = its.indices[fi];
+            const Vec3f &v0 = its.vertices[tri[0]];
+            const Vec3f &v1 = its.vertices[tri[1]];
+            const Vec3f &v2 = its.vertices[tri[2]];
+            if (v0.x() < 0.1f && v1.x() < 0.1f && v2.x() < 0.1f) {
+                const Vec3f center = (v0 + v1 + v2) / 3.f;
+                auto cursor = std::make_unique<TriangleSelector::Sphere>(
+                    center, Vec3f(-50.f, center.y(), center.z()), 0.01f, Transform3d::Identity(), TriangleSelector::ClippingPlane());
+                selector.select_patch(int(fi), std::move(cursor), EnforcerBlockerType(3), Transform3d::Identity(), false);
+                ++painted_facets;
+            }
+        }
+        REQUIRE(painted_facets > 0);
+        vol->mmu_segmentation_facets.set(selector);
+        REQUIRE_FALSE(vol->mmu_segmentation_facets.empty());
+
+        verify_cycle("partial_painted_patch");
+
+        // Switch to k = 1 60%/40% gradient where every split layer ends with upper pass F1 (T0), matching the
+        // F1 background: verify nominal infill on the painted patch follows T0 with zero trailing switches.
+        config.set_deserialize_strict({
+            { "dithering_local_z_infill",               false },
+            { "mixed_filament_safe_local_layer_height", 0.06 },
+            { "mixed_filament_definitions",             "1,2,1,1,50,0,m0,z2,u1,r1/0.6/0.4" }
+        });
+        config.option<ConfigOptionFloats>("min_layer_height", true)->values = {0.06, 0.06};
+        print.apply(model, config);
+        std::string gcode_patch_false;
+        REQUIRE_NOTHROW(gcode_patch_false = run_export("partial_patch_k1_false_check"));
+        size_t lz_layers = 0, total_tc = 0;
+        const size_t trailing = count_trailing_toolchanges(gcode_patch_false, lz_layers, total_tc);
+        REQUIRE(lz_layers > 0);
+        REQUIRE(trailing == 0);
     }
 }
