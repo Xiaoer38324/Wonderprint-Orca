@@ -23401,6 +23401,12 @@ msgstr "Espesor opcional del componente B para una pasada Local-Z. Establezca "
 "mezcla, la altura de la capa local segura y el rango de altura de la capa "
 "imprimible con boquilla."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "Mixed_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Umbral de inversión dinámica local-Z"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si desea probar Wonderprint-Orca Beta, puede hacer clic para"
 

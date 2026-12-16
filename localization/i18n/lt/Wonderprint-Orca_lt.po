@@ -22948,6 +22948,28 @@ msgstr "Pasirenkamas komponento B storis vienam Local-Z praėjimui. Nustatykite 
 "0, kad gautumėte praėjimo storį iš mišraus santykio, saugaus vietinio "
 "sluoksnio aukščio ir purkštuko spausdinamo sluoksnio aukščio diapazono."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mišrių_gijų_vietinis_z_apvertimo_slenkstis"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Vietinis-Z dinaminis apvertimo slenkstis"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Dinaminis apačios/viršutinio apvertimo slenkstis X (nuo 0% iki 50%) "
+"Local-Z mišriems posluoksniams. Kai sluoksnių mišinio santykis išlieka [X, "
+"100% - X], išsaugoma pradinė perėjimo tvarka. Kai santykis nukrenta žemiau X "
+"arba viršija 100% - X (t. y. plonesnio komponento dalis yra mažesnė nei X), "
+"perėjimai dinamiškai apsiverčia: storesnis komponentas spausdinamas apačioje, "
+"o plonesnis – viršuje, kad vizualiai būtų geriau matomas. Nustatyti į 0% "
+"(numatytasis), kad būtų išjungtas dinaminis apvertimas; Nustatyti 50%, kad "
+"būtų galima dinamiškai keisti visus ne 50/50 santykius."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Jei norite pabandyti Wonderprint-Orca Beta, turėtumėte spustelėti"
 

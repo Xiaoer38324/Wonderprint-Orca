@@ -23095,6 +23095,28 @@ msgstr "A B komponens opcionális vastagsága egy Local-Z menethez. Állítsa "
 "rétegmagasságból és a fúvóka nyomtatható rétegmagasság-tartományából "
 "származtassa."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mixed_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Local-Z dinamikus átfordulási küszöb"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Dinamikus alsó/felső flip küszöb X (0%-tól 50%-ig a Local-Z kevert "
+"alrétegeknél. Ha a rétegkeverék arány [X, 100% - X] között marad, az eredeti "
+"áthaladási sorrend megmarad. Amikor az arány X alá vagy 100% - X fölé esik "
+"(azaz a vékonyabb alkatrész részesedése X alatt van), a passzok dinamikusan "
+"megfordulnak, így a vastagabb alkatrész az aljára, a vékonyabb pedig felülre "
+"nyomtat a jobb vizuális kiemelés érdekében. Állítsa 0%-ra (alapértelmezett) a "
+"dinamikus fordítás letiltásához; Állítsa 50%-ra, hogy minden nem-50/50 "
+"arányban engedélyezze a dinamikus fordítást."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Ha kipróbálnád az Wonderprint-Orca Béta verzióját, kattints ide:"
 

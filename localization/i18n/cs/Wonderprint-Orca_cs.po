@@ -22603,6 +22603,28 @@ msgstr "Volitelná tloušťka komponenty B pro jeden průchod Local-Z. Nastavte 
 "0, abyste odvodili tloušťku průchodu ze smíšeného poměru, bezpečné místní "
 "výšky vrstvy a rozsahu výšky vrstvy pro tisk tryskou."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mixed_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Dynamický práh překlopení Local-Z"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Dynamický spodní/horní práh překlopení X (0 % až 50 %) pro smíšené "
+"podvrstvy Local-Z. Když poměr míchání vrstev zůstane v rozmezí [X, 100% - X], "
+"zachová se původní pořadí průchodu. Když poměr klesne pod X nebo nad 100 % - "
+"X (tj. podíl tenčí komponenty je pod X), průchod se dynamicky otočí, takže "
+"tlustší komponenta se vytiskne zespodu a tenčí komponenta se vytiskne nahoře, "
+"aby bylo vidět lépe. Nastavením na 0 % (výchozí) zakážete dynamické "
+"překlápění; nastavte na 50 %, abyste umožnili dynamické překlápění ve všech "
+"poměrech jiných než 50/50."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Pokud chcete vyzkoušet Wonderprint-Orca Beta, klikněte zde"
 

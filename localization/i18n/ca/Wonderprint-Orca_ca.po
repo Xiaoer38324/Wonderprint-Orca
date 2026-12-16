@@ -23295,6 +23295,12 @@ msgstr "Gruix opcional del component B per a una passada Local-Z. Establiu a 0 "
 "per derivar el gruix de la passada de la proporció mixta, l'alçada de la capa "
 "local segura i l'interval d'alçada de la capa imprimible del broquet."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mixed_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Llindar de canvi dinàmic local-Z"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si voleu provar Wonderprint-Orca Beta, podeu fer clic a"
 

@@ -22204,6 +22204,28 @@ msgstr "Opcjonalna grubość komponentu B dla jednego przejścia Local-Z. Ustaw 
 "bezpiecznej lokalnej wysokości warstwy i zakresu wysokości warstwy drukowanej "
 "przez dyszę."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mieszane_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Próg dynamicznego przerzucania Local-Z"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Próg dynamicznego odwrócenia od dołu/góry X (0% do 50%) dla mieszanych "
+"podwarstw Local-Z. Gdy współczynnik mieszania warstw pozostaje w granicach "
+"[X, 100% - X], oryginalna kolejność przejścia jest zachowana. Gdy stosunek "
+"spada poniżej X lub powyżej 100% - X (czyli udział cieńszego komponentu jest "
+"poniżej X), przejścia dynamicznie się odwracają, tak że grubszy komponent "
+"drukuje się na dole, a cieńszy na górze dla lepszej widoczności. Ustaw na 0% "
+"(domyślnie), aby wyłączyć dynamiczne przewracanie; Ustaw na 50%, aby "
+"umożliwić dynamiczne przewracanie we wszystkich stosunkach innych niż 50/50."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Jeśli chciałbyś wypróbować Wonderprint-Orca Beta, możesz kliknąć tutaj."

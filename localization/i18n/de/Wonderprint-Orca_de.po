@@ -23409,6 +23409,12 @@ msgstr "Optionale Dicke der Komponente B für einen Local-Z-Durchgang. Stellen "
 "der sicheren lokalen Schichthöhe und dem über die Düse druckbaren "
 "Schichthöhenbereich abzuleiten."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mixed_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Dynamischer Flip-Schwellenwert von Local-Z"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Wenn Sie Wonderprint-Orca Beta ausprobieren möchten, können Sie hier "

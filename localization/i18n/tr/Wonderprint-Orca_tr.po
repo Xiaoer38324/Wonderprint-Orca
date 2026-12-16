@@ -22933,6 +22933,28 @@ msgstr "Bir Local-Z geçişi için B bileşeninin isteğe bağlı kalınlığı.
 "ucuyla yazdırılabilir katman yüksekliği aralığından elde etmek için 0'a "
 "ayarlayın."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mix_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Yerel-Z dinamik çevirme eşiği"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Local-Z karışık alt katmanlar için dinamik alt/üst çevirme eşiği X (%0 "
+"ila %50). Katman karışım oranı [X, 100% - X] içinde kaldığında, orijinal "
+"geçiş sırası korunur. Oran X'in altına veya 100% - X'in üzerine düştüğünde "
+"(yani daha ince bileşenin payı X'in altındaysa), geçişler dinamik olarak ters "
+"çevrilir; böylece daha kalın bileşen altta, ince bileşen ise üstte baskı "
+"yapar, böylece görsel belirginlik daha iyi olur. Dinamik çevirmeyi devre dışı "
+"bırakmak için %0 (varsayılan) olarak ayarlayın; Tüm 50/50 olmayan oranlarda "
+"dinamik çevirmeyi etkinleştirmek için %50 olarak ayarlanır."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta’yı denemek isterseniz tıklayabilirsiniz"
 

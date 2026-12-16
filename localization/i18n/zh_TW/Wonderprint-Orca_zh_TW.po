@@ -21198,6 +21198,24 @@ msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 "nozzle printable layer height range."
 msgstr "一次局部 Z 通道的組件 B 的可選厚度。設定為 0 可根據混合比例、安全局部層高度和噴嘴可列印層高度範圍導出通道厚度。"
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mixed_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Local-Z 動態翻轉閾值"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Local-Z 混合子層的動態底部/頂部翻轉閾值 X（0% 到 50%）。當層混合比保持在 [X, 100% - X] "
+"範圍內時，將保留原始通道順序。當比率低於 X 或高於 100% - X（即較薄組件的份額低於 "
+"X）時，通道會動態翻轉，以便較厚的組件打印在底部，較薄的組件打印在頂部，以獲得更好的視覺突出效果。設定為 0%（預設）以停用動態翻轉；設定為 50% "
+"以啟用所有非 50/50 比率的動態翻轉。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
 

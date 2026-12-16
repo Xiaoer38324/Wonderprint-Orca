@@ -18121,6 +18121,24 @@ msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 msgstr "1 回の Local-Z パスに対するコンポーネント B のオプションの厚さ。 0 "
 "に設定すると、混合比、安全なローカル層の高さ、およびノズル印刷可能な層の高さの範囲からパスの厚さを導き出します。"
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mixed_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "ローカル Z 動的反転しきい値"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Local-Z 混合サブレイヤーの動的下部/上部反転しきい値 X (0% ～ 50%)。レイヤ混合比が [X, 100% - X] "
+"以内にある場合、元のパス順序が保持されます。比率が X を下回るか 100% - X を超える場合 (つまり、薄いコンポーネントのシェアが X "
+"より低い場合)、パスが動的に反転し、視覚的に目立つように太いコンポーネントが下に印刷され、薄いコンポーネントが上に印刷されます。動的反転を無効にするには、0% "
+"(デフォルト) に設定します。 50% に設定すると、50/50 以外のすべての比率で動的反転が有効になります。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orcaベータ版を試したい場合は、クリックして"
 

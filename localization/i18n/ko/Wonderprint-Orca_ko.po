@@ -21553,6 +21553,25 @@ msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
 msgstr "한 번의 Local-Z 패스에 대한 구성 요소 B의 선택적 두께입니다. 혼합 비율, 안전한 로컬 레이어 높이 및 노즐 인쇄 "
 "가능 레이어 높이 범위에서 패스 두께를 파생하려면 0으로 설정합니다."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "혼합_필라멘트_로컬_z_플립_임계값"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "로컬-Z 동적 플립 임계값"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "로컬-Z 혼합 하위 레이어에 대한 동적 하단/상단 뒤집기 임계값 X(0% ~ 50%). 레이어 혼합 비율이 [X, 100% - "
+"X] 이내로 유지되면 원래 패스 순서가 유지됩니다. 비율이 X 아래로 떨어지거나 100% - X 이상으로 떨어지면(즉, 얇은 구성 요소의 "
+"점유율이 X 아래로 떨어지면) 패스가 동적으로 반전되어 더 두꺼운 구성 요소가 아래쪽에 인쇄되고 더 얇은 구성 요소가 위쪽에 인쇄되어 더 "
+"나은 시각적 눈에 띄게 됩니다. 동적 뒤집기를 비활성화하려면 0%(기본값)로 설정합니다. 50/50이 아닌 모든 비율에 걸쳐 동적 뒤집기를 "
+"활성화하려면 50%로 설정합니다."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta를 사용해 보려면 다음을 클릭하세요"
 

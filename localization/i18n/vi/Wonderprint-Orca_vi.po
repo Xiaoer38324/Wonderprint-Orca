@@ -22491,6 +22491,27 @@ msgstr "Độ dày tùy chọn của thành phần B cho một thẻ Local-Z. Đ
 "lấy độ dày vượt qua từ tỷ lệ hỗn hợp, chiều cao lớp cục bộ an toàn và phạm vi "
 "chiều cao lớp có thể in được bằng vòi phun."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "hỗn hợp_ dây tóc_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Ngưỡng lật động Local-Z"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Ngưỡng lật đáy/trên động X (0% đến 50%) đối với các lớp con hỗn hợp "
+"Local-Z. Khi tỷ lệ trộn lớp vẫn nằm trong [X, 100% - X], thứ tự vượt qua ban "
+"đầu được giữ nguyên. Khi tỷ lệ giảm xuống dưới X hoặc trên 100% - X (tức là "
+"thị phần của thành phần mỏng hơn dưới X), các đường chuyền sẽ tự động lật để "
+"thành phần dày hơn in ở phía dưới và thành phần mỏng hơn in lên trên để có "
+"hình ảnh nổi bật hơn. Đặt thành 0% (mặc định) để tắt tính năng lật động; được "
+"đặt thành 50% để cho phép lật động trên tất cả các tỷ lệ không phải 50/50."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Nếu bạn muốn dùng thử Wonderprint-Orca Beta, bạn có thể nhấp để"
 

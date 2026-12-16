@@ -22954,6 +22954,29 @@ msgstr "Optionele dikte van component B voor één Local-Z-passage. Stel deze in
 "op 0 om de doorvoerdikte af te leiden uit de gemengde verhouding, de veilige "
 "lokale laaghoogte en het hoogtebereik van de spuitmondafdrukbare laag."
 
+msgid "mixed_filament_local_z_flip_threshold"
+msgstr "mixed_filament_local_z_flip_threshold"
+
+msgid "Local-Z dynamic flip threshold"
+msgstr "Local-Z dynamische flip-drempel"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X),the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Dynamische bottom/top flip drempel X (0% tot 50%) voor Local-Z "
+"gemengde sublagen. Wanneer de laagmengverhouding binnen [X, 100% - X blijft, "
+"blijft de oorspronkelijke doorloopvolgorde behouden. Wanneer de verhouding "
+"onder X of boven 100% - X zakt (d.w.z. het aandeel van het dunnere component "
+"onder X ligt), draaien de passen dynamiek, zodat het dikkere component "
+"onderaan print en het dunnere component bovenop voor een betere visuele "
+"prominentie. Stel in op 0% (standaard) om dynamisch flippen uit te schakelen; "
+"Stel op 50% om dynamisch flippen in te schakelen voor alle niet-50/50 "
+"verhoudingen."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 
