@@ -21136,6 +21136,68 @@ msgid "The volume of material required to prime the extruder on the prime "
 "tower for this filament in multi-nozzle-diameter mode."
 msgstr "在多噴嘴直徑模式下，為該長絲在灌注塔上灌注擠出機所需的材料量。"
 
+msgid "Smart nozzle adaptation"
+msgstr "智慧噴嘴適配"
+
+msgid "When changing nozzle diameters, automatically load matching extruder "
+"parameters and update filament presets for each nozzle diameter."
+msgstr "變更噴嘴直徑時，自動載入匹配的擠出機參數並更新每個噴嘴直徑的耗材預設。"
+
+msgid "Safe local layer height"
+msgstr "安全局部層高"
+
+msgid "Minimum safe pass thickness allowed for a single Local-Z color-mixing "
+"pass (default 0.1 mm). When a single-layer split falls below this value, the "
+"slicer automatically merges multiple base layers and splits thick passes to "
+"preserve print stability. Set to 0 to disable the minimum pass thickness "
+"limit and ignore the nozzle's minimum layer height (allowing arbitrarily thin "
+"single-layer splits when printer precision permits). Modify with caution: "
+"lowering this value may cause uneven thin-layer extrusion or color swallowing "
+"by thicker adjacent layers (requiring very tight XY/Z calibration); raising "
+"this value lengthens the mixing period and makes surface banding more "
+"visible."
+msgstr "單一 Local-Z 顏色混合通道允許的最小安全通道厚度（預設為 0.1 "
+"毫米）。當單層分割低於此值時，切片器會自動合併多個基層並分割厚通道以保持列印穩定性。設定為 0 "
+"可停用最小通道厚度限制並忽略噴嘴的最小層高（在印表機精度允許的情況下允許任意薄的單層分割）。謹慎修改：降低該值可能會導致薄層擠出不均勻或被較厚的相鄰層吞色（需要非常嚴格的 "
+"XY/Z 校準）；提高該值會延長混合時間並使表面條帶更加明顯。"
+
+msgid "Local-Z continuous stepping"
+msgstr "Local-Z 連續步進"
+
+msgid "\"When disabled (default), Local-Z merges upward using the nozzle's "
+"multi-diameter base-grid step (nozzle_diameter / min(nozzle_diameter, 0.2) "
+"subdivision, e.g. 0.10 mm steps for a 0.4 mm nozzle at 0.20 mm layer height). "
+"When enabled, Local-Z computes the continuous minimum valid cycle height "
+"flush against the safe local layer height limit.\")"
+msgstr "「停用時（預設），Local-Z 使用噴嘴的多直徑基礎網格步長（nozzle_diameter / min(nozzle_diameter, "
+"0.2) 細分，例如 0.4 mm 噴嘴在 0.20 mm 層高時採用 0.10 mm 步長）向上。"
+
+msgid "Prime tower line width"
+msgstr "總理塔線寬"
+
+msgid "Line width for prime tower normal wiping paths. 0 means auto-calculated "
+"from nozzle diameter."
+msgstr "Prime 塔正常擦拭路徑的線寬。 0表示根據噴嘴直徑自動計算。"
+
+msgid "When disabled (default), Local-Z merges upward using the nozzle's "
+"multi-diameter base-grid step (nozzle_diameter / min(nozzle_diameter, 0.2) "
+"subdivision, e.g. 0.10 mm steps for a 0.4 mm nozzle at 0.20 mm layer height). "
+"When enabled, Local-Z computes the continuous minimum valid cycle height "
+"flush against the safe local layer height limit."
+msgstr "停用時（預設），Local-Z 使用噴嘴的多直徑基礎網格步長（nozzle_diameter / min(nozzle_diameter, "
+"0.2) 細分，例如，層高為 0.4 mm 的噴嘴為 0.10 mm 步長）向上合併。啟用後，Local-Z "
+"會計算與安全本地層高度限制齊平的連續最小有效循環高度。"
+
+msgid "Optional thickness of component A for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio, safe local layer height, and "
+"nozzle printable layer height range."
+msgstr "一次局部 Z 通道的組件 A 的可選厚度。設定為 0 可根據混合比例、安全局部層高度和噴嘴可列印層高度範圍導出通道厚度。"
+
+msgid "Optional thickness of component B for one Local-Z pass. Set to 0 to "
+"derive the pass thickness from the mixed ratio, safe local layer height, and "
+"nozzle printable layer height range."
+msgstr "一次局部 Z 通道的組件 B 的可選厚度。設定為 0 可根據混合比例、安全局部層高度和噴嘴可列印層高度範圍導出通道厚度。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
 
