@@ -195,6 +195,9 @@ class Print;
             int  object_label_id{-1};
             float print_z{0.0f};
 
+            // ORCA: command execution rate (commands/s) of the time window this vertex belongs to
+            float cmd_rate{ 0.0f };
+
             float volumetric_rate() const { return feedrate * mm3_per_mm; }
             float actual_volumetric_rate() const { return actual_feedrate * mm3_per_mm; }
         };
@@ -209,6 +212,12 @@ class Print;
         std::string filename;
         unsigned int id;
         std::vector<MoveVertex> moves;
+        // ORCA: window size, in seconds, used to compute MoveVertex::cmd_rate
+        float cmd_rate_window{ 0.5f };
+        // ORCA: recompute MoveVertex::cmd_rate for the given sliding window size (seconds).
+        // Called after the time processing and whenever the user changes the related preference,
+        // so the Command Rate view can be refreshed without re-slicing.
+        void compute_command_rates(float window_sec);
         // Positions of ends of lines of the final G-code this->filename after TimeProcessor::post_process() finalizes the G-code.
         std::vector<size_t> lines_ends;
         Pointfs printable_area;
@@ -260,6 +269,7 @@ class Print;
             filename = other.filename;
             id = other.id;
             moves = other.moves;
+            cmd_rate_window = other.cmd_rate_window;
             lines_ends = other.lines_ends;
             printable_area = other.printable_area;
             bed_exclude_area = other.bed_exclude_area;

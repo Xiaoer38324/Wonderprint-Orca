@@ -4622,6 +4622,34 @@ msgstr "层时间（对数）"
 msgid "Pressure Advance"
 msgstr "压力提前"
 
+msgid "Command Rate"
+msgstr "指令速度"
+
+msgid "Command Rate: "
+msgstr "指令速度："
+
+msgid "Command rate window"
+msgstr "指令速度窗口"
+
+msgid "Maximum command rate"
+msgstr "最高显示指令速度"
+
+msgid ""
+"Time window, in seconds, used to compute the command execution rate shown in the Command Rate color scheme.\n"
+"Smaller values highlight short bursts of commands. Minimum value: 0.05 s."
+msgstr ""
+"用于统计「指令速度」配色方案中指令执行速率的时间窗口（秒）。\n"
+"数值越小越能突出短时间内的指令密集段。最小值为 0.05 秒。"
+
+msgid ""
+"Commands above this value use the highest color band of the Command Rate color scheme.\n"
+"When the actual rates are below it, the color bands are distributed between the actual minimum and maximum rates.\n"
+"Minimum value: 1.0 cmds/s."
+msgstr ""
+"超过该值的指令统一使用「指令速度」配色方案的最高色阶颜色。\n"
+"若实际指令速度未超过该值，则按实际的最小/最大指令速度分布色阶。\n"
+"最小值为 1.0 条/秒。"
+
 msgid "Noop"
 msgstr "努普"
 

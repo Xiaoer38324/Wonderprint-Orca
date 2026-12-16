@@ -8,6 +8,7 @@ add_executable(${_TEST_NAME}_tests
     test_bambu_networking.cpp
     test_clipper_offset.cpp
     test_clipper_utils.cpp
+    test_command_rate.cpp
     test_config.cpp
     test_elephant_foot_compensation.cpp
     test_filament_remap_plan.cpp

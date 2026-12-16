@@ -6808,6 +6808,17 @@ void GUI_App::open_preferences(size_t open_on_tab, const std::string& highlight_
         need_recreate_gui = dlg.recreate_GUI();
         pending_language = dlg.pending_language();
         if (!need_recreate_gui) {
+            // ORCA: apply the Command Rate preferences to the already loaded preview.
+            // The values are committed by the dialog, but this also covers the case in
+            // which the dialog is closed while a field is still focused. No re-slicing
+            // is involved: the rates are recomputed in memory.
+            if (this->plater_ != nullptr) {
+                if (GLCanvas3D* canvas = this->plater_->get_preview_canvas3D()) {
+                    canvas->get_gcode_viewer().on_command_rate_settings_changed();
+                    canvas->set_as_dirty();
+                    canvas->request_extra_frame();
+                }
+            }
             this->plater_->get_current_canvas3D()->force_set_focus();
 #if ENABLE_GCODE_LINES_ID_IN_H_SLIDER
             if (dlg.seq_top_layer_only_changed() || dlg.seq_seq_top_gcode_indices_changed())

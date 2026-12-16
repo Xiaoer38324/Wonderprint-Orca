@@ -202,6 +202,25 @@ public:
     //
     void set_color_range_palette(EViewType type, const Palette& palette);
     //
+    // ORCA: Command Rate view support.
+    // Get/set the size, in seconds, of the sliding window used to compute
+    // the command execution rate. Changing it recomputes the per-vertex rates
+    // of the currently loaded data.
+    //
+    float get_command_rate_window() const;
+    void set_command_rate_window(float window);
+    //
+    // Get/set the command execution rate mapped to the highest color band.
+    // Values above it use the highest band color.
+    //
+    float get_command_rate_max() const;
+    void set_command_rate_max(float max_rate);
+    //
+    // Whether the actual rates exceed the configured maximum (and are therefore
+    // clamped to the highest color band).
+    //
+    bool is_command_rate_clipped() const;
+    //
     // Get the radius, in mm, of the cylinders used to render the travel moves.
     //
     float get_travels_radius() const;
