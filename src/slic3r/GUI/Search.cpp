@@ -14,6 +14,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "GUI_App.hpp"
+#include "NozzleConfig.hpp"
 #include "Plater.hpp"
 #include "Tab.hpp"
 
@@ -91,6 +92,7 @@ void OptionsSearcher::append_options(DynamicPrintConfig *config, Preset::Type ty
     for (std::string opt_key : config->keys()) {
         const ConfigOptionDef &opt = config->def()->options.at(opt_key);
         if (opt.mode > mode) continue;
+        if (GUI::is_option_hidden_by_experimental_features(opt, opt_key)) continue;
 
         int cnt = 0;
 

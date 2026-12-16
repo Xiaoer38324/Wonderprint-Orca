@@ -1,9 +1,11 @@
 #include "NozzleConfig.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <numeric>
+#include <unordered_set>
 
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
@@ -13,11 +15,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include "GUI.hpp"
 #include "GUI_App.hpp"
 #include "GUI_Utils.hpp"
 #include "I18N.hpp"
 #include "MainFrame.hpp"
 #include "MsgDialog.hpp"
+#include "OptionsGroup.hpp"
 #include "Plater.hpp"
 #include "Tab.hpp"
 #include "Widgets/CheckBox.hpp"
@@ -34,17 +38,31 @@ namespace GUI {
 
 namespace {
 
-const char *const APP_CONFIG_SECTION           = "multi_nozzle";
-const char *const APP_CONFIG_NO_WARN_ON        = "no_warn_enable";
-const char *const APP_CONFIG_NO_WARN_OFF       = "no_warn_disable";
-const char *const APP_CONFIG_MOCK_JSON         = "mock_server_json";
-const char *const APP_CONFIG_SMART_ADAPTATION  = "smart_nozzle_adaptation";
-constexpr double  NOZZLE_DIAMETER_EPSILON      = 1e-4;
+const char *const APP_CONFIG_SECTION                     = "multi_nozzle";
+const char *const APP_CONFIG_NO_WARN_ON                  = "no_warn_enable";
+const char *const APP_CONFIG_NO_WARN_OFF                 = "no_warn_disable";
+const char *const APP_CONFIG_MOCK_JSON                   = "mock_server_json";
+const char *const APP_CONFIG_DISABLE_SERVER_CALIBRATION  = "disable_server_calibration";
+const char *const APP_CONFIG_EXPERIMENTAL_ENABLED        = "experimental_features_enabled";
+const char *const APP_CONFIG_EXPERIMENTAL_LABELS         = "experimental_features_labels";
+const char *const APP_CONFIG_WONDERMAKER_PREF_LABELS     = "wondermaker_pref_labels";
+const char *const APP_CONFIG_SMART_ADAPTATION            = "smart_nozzle_adaptation";
+constexpr double  NOZZLE_DIAMETER_EPSILON                = 1e-4;
 // The firmware never reports more nozzles than a machine can carry; a longer array is a broken response.
 constexpr size_t  MAX_SERVER_NOZZLES       = 16;
 
 // Fallback when the application config is not available (for example very early in the startup).
-std::string g_mock_server_json;
+std::string                     g_mock_server_json;
+bool                            g_disable_server_calibration   = false;
+bool                            g_experimental_features_enabled = false;
+std::string                     g_experimental_features_labels;
+bool                            g_experimental_cache_initialized = false;
+std::string                     g_cached_experimental_raw;
+std::unordered_set<std::string> g_cached_experimental_tokens;
+std::string                     g_wondermaker_pref_labels;
+bool                            g_wondermaker_cache_initialized = false;
+std::string                     g_cached_wondermaker_raw;
+std::unordered_set<std::string> g_cached_wondermaker_tokens;
 
 // Human readable diameter list for error messages: "0.4, 0.4, 0.8, 0.4".
 wxString diameters_to_text(const std::vector<double> &diameters)
@@ -176,6 +194,118 @@ std::string trim_ascii(const std::string &input)
         return {};
     const size_t last = input.find_last_not_of(" \t\r\n");
     return input.substr(first, last - first + 1);
+}
+
+std::string normalize_experimental_token(const std::string &input)
+{
+    std::string normalized = trim_ascii(input);
+    for (char &ch : normalized) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (uch >= 'A' && uch <= 'Z')
+            ch = static_cast<char>(std::tolower(uch));
+    }
+    return normalized;
+}
+
+void parse_label_tokens(const std::string &raw, std::unordered_set<std::string> &out_tokens)
+{
+    out_tokens.clear();
+    const std::string fullwidth_comma = "\xEF\xBC\x8C";
+    size_t            pos             = 0;
+    while (pos <= raw.size()) {
+        const size_t ascii_comma = raw.find(',', pos);
+        const size_t cn_comma    = raw.find(fullwidth_comma, pos);
+        size_t       next        = std::string::npos;
+        size_t       sep_len     = 0;
+        if (ascii_comma != std::string::npos && (cn_comma == std::string::npos || ascii_comma < cn_comma)) {
+            next    = ascii_comma;
+            sep_len = 1;
+        } else if (cn_comma != std::string::npos) {
+            next    = cn_comma;
+            sep_len = fullwidth_comma.size();
+        }
+
+        const std::string piece = next == std::string::npos ? raw.substr(pos) : raw.substr(pos, next - pos);
+        const std::string token = normalize_experimental_token(piece);
+        if (!token.empty())
+            out_tokens.insert(token);
+
+        if (next == std::string::npos)
+            break;
+        pos = next + sep_len;
+    }
+}
+
+const std::unordered_set<std::string> &experimental_label_tokens()
+{
+    const std::string raw = experimental_features_labels();
+    if (!g_experimental_cache_initialized || raw != g_cached_experimental_raw) {
+        g_cached_experimental_raw = raw;
+        parse_label_tokens(raw, g_cached_experimental_tokens);
+        g_experimental_cache_initialized = true;
+    }
+    return g_cached_experimental_tokens;
+}
+
+const std::unordered_set<std::string> &wondermaker_label_tokens()
+{
+    const std::string raw = wondermaker_pref_labels();
+    if (!g_wondermaker_cache_initialized || raw != g_cached_wondermaker_raw) {
+        g_cached_wondermaker_raw = raw;
+        parse_label_tokens(raw, g_cached_wondermaker_tokens);
+        g_wondermaker_cache_initialized = true;
+    }
+    return g_cached_wondermaker_tokens;
+}
+
+bool matches_experimental_tokens(const std::unordered_set<std::string> &tokens, const std::string &candidate)
+{
+    if (candidate.empty())
+        return false;
+    return tokens.find(normalize_experimental_token(candidate)) != tokens.end();
+}
+
+std::string strip_trailing_colon(std::string text)
+{
+    const std::string fullwidth_colon = "\xEF\xBC\x9A";
+    for (;;) {
+        text = trim_ascii(text);
+        if (!text.empty() && text.back() == ':') {
+            text.pop_back();
+            continue;
+        }
+        if (text.size() >= fullwidth_colon.size() &&
+            text.compare(text.size() - fullwidth_colon.size(), fullwidth_colon.size(), fullwidth_colon) == 0) {
+            text.resize(text.size() - fullwidth_colon.size());
+            continue;
+        }
+        break;
+    }
+    return text;
+}
+
+bool matches_preference_candidates(const std::unordered_set<std::string> &tokens,
+                                   const std::string                     &en_label,
+                                   const wxString                        &localized_label,
+                                   const std::vector<std::string>        &param_keys)
+{
+    if (matches_experimental_tokens(tokens, en_label))
+        return true;
+    if (!en_label.empty() && matches_experimental_tokens(tokens, into_u8(_(en_label))))
+        return true;
+
+    const std::string loc_u8 = into_u8(localized_label);
+    if (matches_experimental_tokens(tokens, loc_u8))
+        return true;
+    const std::string loc_no_colon = strip_trailing_colon(loc_u8);
+    if (!loc_no_colon.empty() && loc_no_colon != loc_u8 && matches_experimental_tokens(tokens, loc_no_colon))
+        return true;
+
+    for (const std::string &key : param_keys) {
+        if (matches_experimental_tokens(tokens, key))
+            return true;
+    }
+    return false;
 }
 
 bool resolve_current_machine_and_vendor(const PresetBundle *bundle, std::string &machine_name, std::string &vendor_name)
@@ -1014,6 +1144,9 @@ bool update_nozzle_configuration_from_server(wxWindow *parent)
 
 bool validate_nozzle_configuration_against_server(wxWindow *parent)
 {
+    if (server_calibration_disabled())
+        return true;
+
     // An empty Mock Server box means the mock is not set up. Normal printing must not be blocked until the
     // real printer-server request exists, so the check is skipped in that case.
     if (mock_server_json().find_first_not_of(" \t\r\n") == std::string::npos)
@@ -1055,6 +1188,159 @@ bool validate_nozzle_configuration_against_server(wxWindow *parent)
         }
     }
     return true;
+}
+
+bool server_calibration_disabled()
+{
+    if (AppConfig *config = wxGetApp().app_config)
+        return config->get_bool(APP_CONFIG_SECTION, APP_CONFIG_DISABLE_SERVER_CALIBRATION);
+    return g_disable_server_calibration;
+}
+
+void set_server_calibration_disabled(bool disabled)
+{
+    g_disable_server_calibration = disabled;
+    if (AppConfig *config = wxGetApp().app_config)
+        config->set(APP_CONFIG_SECTION, APP_CONFIG_DISABLE_SERVER_CALIBRATION, disabled);
+    if (Plater *plater = wxGetApp().plater())
+        plater->sidebar().update_server_calibration_ui();
+}
+
+bool experimental_features_enabled()
+{
+    if (AppConfig *config = wxGetApp().app_config)
+        return config->get_bool(APP_CONFIG_SECTION, APP_CONFIG_EXPERIMENTAL_ENABLED);
+    return g_experimental_features_enabled;
+}
+
+void set_experimental_features_enabled(bool enabled, bool refresh_ui)
+{
+    g_experimental_features_enabled = enabled;
+    if (AppConfig *config = wxGetApp().app_config)
+        config->set(APP_CONFIG_SECTION, APP_CONFIG_EXPERIMENTAL_ENABLED, enabled);
+    if (refresh_ui)
+        refresh_experimental_features_ui();
+}
+
+std::string experimental_features_labels()
+{
+    if (AppConfig *config = wxGetApp().app_config)
+        return config->get(APP_CONFIG_SECTION, APP_CONFIG_EXPERIMENTAL_LABELS);
+    return g_experimental_features_labels;
+}
+
+void set_experimental_features_labels(const std::string &labels_csv, bool refresh_ui)
+{
+    g_experimental_features_labels = labels_csv;
+    if (AppConfig *config = wxGetApp().app_config)
+        config->set(APP_CONFIG_SECTION, APP_CONFIG_EXPERIMENTAL_LABELS, labels_csv);
+    if (refresh_ui)
+        refresh_experimental_features_ui();
+}
+
+bool is_option_hidden_by_experimental_features(const ConfigOptionDef &opt, const std::string &opt_id)
+{
+    if (experimental_features_enabled())
+        return false;
+
+    const std::unordered_set<std::string> &tokens = experimental_label_tokens();
+    if (tokens.empty())
+        return false;
+
+    std::string base_id = opt_id;
+    const size_t hash_pos = base_id.find('#');
+    if (hash_pos != std::string::npos)
+        base_id.resize(hash_pos);
+
+    if (matches_experimental_tokens(tokens, opt.opt_key) ||
+        matches_experimental_tokens(tokens, opt_id) ||
+        matches_experimental_tokens(tokens, base_id) ||
+        matches_experimental_tokens(tokens, opt.label) ||
+        matches_experimental_tokens(tokens, opt.full_label))
+        return true;
+
+    if (!opt.label.empty() && matches_experimental_tokens(tokens, into_u8(_(opt.label))))
+        return true;
+    if (!opt.full_label.empty() && matches_experimental_tokens(tokens, into_u8(_(opt.full_label))))
+        return true;
+
+    return false;
+}
+
+bool is_line_hidden_by_experimental_features(const Line &line)
+{
+    if (experimental_features_enabled())
+        return false;
+
+    const std::unordered_set<std::string> &tokens = experimental_label_tokens();
+    if (tokens.empty())
+        return false;
+
+    if (!line.label.IsEmpty() && matches_experimental_tokens(tokens, into_u8(line.label)))
+        return true;
+
+    for (const Option &option : line.get_options()) {
+        if (is_option_hidden_by_experimental_features(option.opt, option.opt_id))
+            return true;
+    }
+    return false;
+}
+
+bool is_preference_hidden_by_experimental_features(const std::string              &en_label,
+                                                   const wxString                 &localized_label,
+                                                   const std::vector<std::string> &param_keys)
+{
+    if (experimental_features_enabled())
+        return false;
+
+    const std::unordered_set<std::string> &tokens = experimental_label_tokens();
+    if (tokens.empty())
+        return false;
+
+    return matches_preference_candidates(tokens, en_label, localized_label, param_keys);
+}
+
+std::string wondermaker_pref_labels()
+{
+    if (AppConfig *config = wxGetApp().app_config)
+        return config->get(APP_CONFIG_SECTION, APP_CONFIG_WONDERMAKER_PREF_LABELS);
+    return g_wondermaker_pref_labels;
+}
+
+void set_wondermaker_pref_labels(const std::string &labels_csv)
+{
+    g_wondermaker_pref_labels = labels_csv;
+    if (AppConfig *config = wxGetApp().app_config)
+        config->set(APP_CONFIG_SECTION, APP_CONFIG_WONDERMAKER_PREF_LABELS, labels_csv);
+}
+
+bool is_preference_in_wondermaker_tab(const std::string              &en_label,
+                                      const wxString                 &localized_label,
+                                      const std::vector<std::string> &param_keys)
+{
+    const std::unordered_set<std::string> &tokens = wondermaker_label_tokens();
+    if (tokens.empty())
+        return false;
+
+    return matches_preference_candidates(tokens, en_label, localized_label, param_keys);
+}
+
+void refresh_experimental_features_ui()
+{
+    for (Tab *tab : wxGetApp().tabs_list) {
+        if (tab != nullptr) {
+            tab->update_visibility();
+            tab->Refresh();
+        }
+    }
+    for (Tab *tab : wxGetApp().model_tabs_list) {
+        if (tab != nullptr) {
+            tab->update_visibility();
+            tab->Refresh();
+        }
+    }
+    if (Plater *plater = wxGetApp().plater())
+        plater->sidebar().update_searcher();
 }
 
 } // namespace GUI

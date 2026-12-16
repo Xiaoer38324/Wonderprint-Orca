@@ -21083,6 +21083,30 @@ msgstr "Local-Z 混合子层的动态底部/顶部翻转阈值 X（0% 到 50%）
 "X）时，通道会动态翻转，以便较厚的组件打印在底部，较薄的组件打印在顶部，以获得更好的视觉突出效果。设置为 0%（默认）以禁用动态翻转；设置为 50% "
 "以启用所有非 50/50 比率的动态翻转。"
 
+msgid "Disable server calibration"
+msgstr "关闭服务器校准"
+
+msgid "Experimental features"
+msgstr "实验性功能"
+
+msgid "Experimental parameter labels (comma-separated)"
+msgstr "实验性功能参数标签（用逗号分隔）"
+
+msgid "Enter parameter labels (or keys) separated by commas. Shown when Experimental features is ON, hidden when OFF."
+msgstr "输入参数标签（或参数键名），用逗号分隔。开启实验性功能时显示这些参数的UI，关闭时隐藏。"
+
+msgid "Wondermaker"
+msgstr "Wondermaker"
+
+msgid "Wondermaker preferences parameters (comma-separated)"
+msgstr "Wondermaker 栏参数标签（用逗号分隔）"
+
+msgid "Enter Preferences parameter labels or keys separated by commas. Matching items will be moved to the Wondermaker tab in Preferences."
+msgstr "输入偏好设置参数的标签或键名，用逗号分隔。匹配的参数将移动到偏好设置的 Wondermaker 栏中。"
+
+msgid "No parameters configured in Wondermaker tab."
+msgstr "当前未在 Wondermaker 栏中配置参数。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想尝试Wonderprint-Orca Beta，您可以点击"
 

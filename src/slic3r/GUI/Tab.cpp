@@ -1293,6 +1293,12 @@ void Tab::update_visibility()
     if (m_type == Preset::TYPE_SLA_PRINT)
         update_description_lines();
 
+    if (m_page_view) {
+        m_page_view->FitInside();
+        m_page_view->Layout();
+        m_page_view->Refresh();
+    }
+
     //BBS: GUI refactor
     //Layout();
     m_parent->Layout();

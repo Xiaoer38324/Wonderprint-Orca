@@ -10,6 +10,7 @@
 #include <vector>
 #include <list>
 #include <map>
+#include <utility>
 #include "Widgets/ComboBox.hpp"
 #include "Widgets/CheckBox.hpp"
 #include "Widgets/TextInput.hpp"
@@ -121,6 +122,13 @@ public:
 
 private:
     std::tuple<wxBoxSizer*, ComboBox*> create_item_combobox_base(wxString title, wxString tooltip, std::string param, std::vector<wxString> vlist, unsigned int current_index);
+    void apply_hidden_items();
+    void add_preference_item(wxSizer *target_sizer, wxBoxSizer *item_sizer, const std::string &en_label, const wxString &localized_label,
+                             const std::vector<std::string> &param_keys, int *section_visible_count = nullptr, int flag = 0, int border = 0);
+
+    wxFlexGridSizer *m_wondermaker_sizer{ nullptr };
+    int              m_wondermaker_visible_count{ 0 };
+    std::vector<std::pair<wxSizer *, wxSizer *>> m_hidden_sizers;
 };
 
 }} // namespace Slic3r::GUI

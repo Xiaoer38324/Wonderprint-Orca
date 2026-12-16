@@ -204,6 +204,7 @@ public:
     void refresh_sidebar_from_state();
     // Orca: a mixed filament whose components are not the same material type is invalid.
     void update_filament_mix_compatibility();
+    void update_server_calibration_ui();
     bool has_incompatible_painted_filament_mix() const;
     bool has_incompatible_painted_filament_mix_on_plate(int plate_index);
     // Orca: repaint every occurrence of a virtual mixed filament with a real filament and

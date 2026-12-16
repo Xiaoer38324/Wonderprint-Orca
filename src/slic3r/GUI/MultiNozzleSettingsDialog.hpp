@@ -58,6 +58,10 @@ private:
     wxListView       *m_filament_table{ nullptr };
     // Debug: JSON the printer server would return. Read by the "update from printer server" action.
     wxTextCtrl       *m_mock_server_text{ nullptr };
+    ::CheckBox       *m_disable_server_calib_checkbox{ nullptr };
+    ::CheckBox       *m_experimental_checkbox{ nullptr };
+    wxTextCtrl       *m_experimental_labels_text{ nullptr };
+    wxTextCtrl       *m_wondermaker_pref_labels_text{ nullptr };
 
     std::vector<ExtruderRow> m_extruder_rows;
 };

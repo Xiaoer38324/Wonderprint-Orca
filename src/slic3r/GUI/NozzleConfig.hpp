@@ -9,9 +9,11 @@
 class wxWindow;
 
 namespace Slic3r {
+class ConfigOptionDef;
 class DynamicPrintConfig;
 class PresetBundle;
 namespace GUI {
+class Line;
 
 // One nozzle per extruder. A nozzle is described by its diameter and its flow type; both are edited in
 // the nozzle settings dialog and in the nozzle editor below the printer card in the sidebar.
@@ -122,6 +124,36 @@ bool update_nozzle_configuration_from_server(wxWindow *parent);
 // An empty Mock Server box means the mock is not configured and the check is skipped, so normal printing
 // is not blocked while the real request is missing.
 bool validate_nozzle_configuration_against_server(wxWindow *parent);
+
+// Debug toggle: when true, the "Update nozzle data from the printer server" button is hidden and
+// server nozzle calibration checks before printing are skipped.
+bool server_calibration_disabled();
+void set_server_calibration_disabled(bool disabled);
+
+// ---------------------------------------------------------------------------------------------------
+// Experimental features visibility (debug)
+// ---------------------------------------------------------------------------------------------------
+
+bool        experimental_features_enabled();
+void        set_experimental_features_enabled(bool enabled, bool refresh_ui = true);
+std::string experimental_features_labels();
+void        set_experimental_features_labels(const std::string &labels_csv, bool refresh_ui = true);
+bool        is_option_hidden_by_experimental_features(const ConfigOptionDef &opt, const std::string &opt_id = {});
+bool        is_line_hidden_by_experimental_features(const Line &line);
+bool        is_preference_hidden_by_experimental_features(const std::string              &en_label,
+                                                          const wxString                 &localized_label,
+                                                          const std::vector<std::string> &param_keys = {});
+void        refresh_experimental_features_ui();
+
+// ---------------------------------------------------------------------------------------------------
+// Wondermaker preferences tab filter (debug)
+// ---------------------------------------------------------------------------------------------------
+
+std::string wondermaker_pref_labels();
+void        set_wondermaker_pref_labels(const std::string &labels_csv);
+bool        is_preference_in_wondermaker_tab(const std::string              &en_label,
+                                             const wxString                 &localized_label,
+                                             const std::vector<std::string> &param_keys = {});
 
 } // namespace GUI
 } // namespace Slic3r

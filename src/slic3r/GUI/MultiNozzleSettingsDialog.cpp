@@ -34,13 +34,14 @@ int nearest_nozzle_size_index(double diameter)
 
 MultiNozzleSettingsDialog::MultiNozzleSettingsDialog(wxWindow *parent)
     : DPIDialog(parent ? parent : static_cast<wxWindow *>(wxGetApp().mainframe), wxID_ANY,
-                _L("Multi-head mixed printing Debug panel"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX)
+                _L("Multi-head mixed printing Debug panel"), wxDefaultPosition, wxDefaultSize,
+                wxCAPTION | wxCLOSE_BOX | wxRESIZE_BORDER)
 {
     SetBackgroundColour(*wxWHITE);
     SetFont(Label::Body_14);
     build_ui();
-    SetMinSize(wxSize(FromDIP(580), FromDIP(520)));
-    SetSize(wxSize(FromDIP(680), FromDIP(720)));
+    SetMinSize(wxSize(FromDIP(600), FromDIP(700)));
+    SetSize(wxSize(FromDIP(680), FromDIP(860)));
     Layout();
     CentreOnScreen();
 }
@@ -86,7 +87,7 @@ void MultiNozzleSettingsDialog::build_ui()
     auto *line = new StaticLine(this);
     main_sizer->Add(line, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
 
-    m_content = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(640), FromDIP(180)), wxVSCROLL);
+    m_content = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(640), FromDIP(110)), wxVSCROLL);
     m_content->SetScrollRate(0, FromDIP(10));
     m_content->SetBackgroundColour(*wxWHITE);
     m_content_sizer = new wxBoxSizer(wxVERTICAL);
@@ -114,7 +115,7 @@ void MultiNozzleSettingsDialog::build_ui()
     table_label->SetFont(Label::Body_14);
     main_sizer->Add(table_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
-    m_filament_table = new wxListView(this, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(150)),
+    m_filament_table = new wxListView(this, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(100)),
                                       wxLC_REPORT | wxLC_SINGLE_SEL | wxSIMPLE_BORDER);
     m_filament_table->InsertColumn(0, _L("Filament"), wxLIST_FORMAT_LEFT, FromDIP(85));
     m_filament_table->InsertColumn(1, _L("Preset"), wxLIST_FORMAT_LEFT, FromDIP(240));
@@ -132,13 +133,81 @@ void MultiNozzleSettingsDialog::build_ui()
     main_sizer->Add(mock_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
 
     m_mock_server_text = new wxTextCtrl(this, wxID_ANY, wxString::FromUTF8(mock_server_json().c_str()),
-                                        wxDefaultPosition, wxSize(-1, FromDIP(64)), wxTE_MULTILINE);
+                                        wxDefaultPosition, wxSize(-1, FromDIP(48)), wxTE_MULTILINE);
     m_mock_server_text->SetToolTip(
         _L("Enter the JSON the printer server would return, for example: {\"nozzle_diameter\":[0.4,0.4,0.8,0.4]}"));
     m_mock_server_text->Bind(wxEVT_TEXT, [this](wxCommandEvent &) {
         set_mock_server_json(into_u8(m_mock_server_text->GetValue()));
     });
     main_sizer->Add(m_mock_server_text, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
+
+    // Debug toggle: disable server nozzle calibration and hide the "Update from printer server" button.
+    auto *disable_calib_sizer       = new wxBoxSizer(wxHORIZONTAL);
+    m_disable_server_calib_checkbox = new ::CheckBox(this);
+    m_disable_server_calib_checkbox->SetValue(server_calibration_disabled());
+    auto *disable_calib_label = new Label(this, _L("Disable server calibration"));
+    disable_calib_label->SetFont(Label::Body_14);
+    disable_calib_sizer->Add(m_disable_server_calib_checkbox, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+    disable_calib_sizer->Add(disable_calib_label, 0, wxALIGN_CENTER_VERTICAL);
+    main_sizer->Add(disable_calib_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
+
+    m_disable_server_calib_checkbox->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent &) {
+        set_server_calibration_disabled(m_disable_server_calib_checkbox->GetValue());
+    });
+
+    auto *exp_line = new StaticLine(this);
+    main_sizer->Add(exp_line, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
+
+    // Debug toggle: experimental features visibility controlled by parameter label list.
+    auto *exp_sizer         = new wxBoxSizer(wxHORIZONTAL);
+    m_experimental_checkbox = new ::CheckBox(this);
+    m_experimental_checkbox->SetValue(experimental_features_enabled());
+    auto *exp_label = new Label(this, _L("Experimental features"));
+    exp_label->SetFont(Label::Body_14);
+    exp_sizer->Add(m_experimental_checkbox, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+    exp_sizer->Add(exp_label, 0, wxALIGN_CENTER_VERTICAL);
+    main_sizer->Add(exp_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
+
+    auto *exp_input_label = new Label(this, _L("Experimental parameter labels (comma-separated)"));
+    exp_input_label->SetFont(Label::Body_12);
+    exp_input_label->SetForegroundColour(wxColour(107, 107, 107));
+    main_sizer->Add(exp_input_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
+
+    m_experimental_labels_text = new wxTextCtrl(this, wxID_ANY, wxString::FromUTF8(experimental_features_labels().c_str()),
+                                                wxDefaultPosition, wxSize(-1, FromDIP(48)), wxTE_MULTILINE);
+    m_experimental_labels_text->SetToolTip(
+        _L("Enter parameter labels (or keys) separated by commas. Shown when Experimental features is ON, hidden when OFF."));
+    m_experimental_labels_text->Bind(wxEVT_TEXT, [this](wxCommandEvent &) {
+        set_experimental_features_labels(into_u8(m_experimental_labels_text->GetValue()), false);
+    });
+    m_experimental_labels_text->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent &evt) {
+        refresh_experimental_features_ui();
+        evt.Skip();
+    });
+    main_sizer->Add(m_experimental_labels_text, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
+
+    m_experimental_checkbox->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent &) {
+        if (m_experimental_labels_text != nullptr)
+            set_experimental_features_labels(into_u8(m_experimental_labels_text->GetValue()), false);
+        set_experimental_features_enabled(m_experimental_checkbox->GetValue(), true);
+    });
+
+    auto *wm_line = new StaticLine(this);
+    main_sizer->Add(wm_line, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
+
+    // Debug filter: Preferences parameters listed here are moved to the "Wondermaker" tab in Preferences.
+    auto *wm_input_label = new Label(this, _L("Wondermaker preferences parameters (comma-separated)"));
+    wm_input_label->SetFont(Label::Body_14);
+    main_sizer->Add(wm_input_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
+
+    m_wondermaker_pref_labels_text = new wxTextCtrl(this, wxID_ANY, wxString::FromUTF8(wondermaker_pref_labels().c_str()),
+                                                    wxDefaultPosition, wxSize(-1, FromDIP(48)), wxTE_MULTILINE);
+    m_wondermaker_pref_labels_text->SetToolTip(
+        _L("Enter Preferences parameter labels or keys separated by commas. Matching items will be moved to the Wondermaker tab in Preferences."));
+    m_wondermaker_pref_labels_text->Bind(wxEVT_TEXT, [this](wxCommandEvent &) {
+        set_wondermaker_pref_labels(into_u8(m_wondermaker_pref_labels_text->GetValue()));
+    });
+    main_sizer->Add(m_wondermaker_pref_labels_text, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
     auto *buttons = new DialogButtons(this, { "OK", "Cancel" });
     main_sizer->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(10));
@@ -319,6 +388,14 @@ void MultiNozzleSettingsDialog::apply_to_config()
 
     if (m_ams_checkbox != nullptr)
         set_multi_nozzle_ams_mode(m_ams_checkbox->GetValue(), false);
+    if (m_disable_server_calib_checkbox != nullptr)
+        set_server_calibration_disabled(m_disable_server_calib_checkbox->GetValue());
+    if (m_experimental_labels_text != nullptr)
+        set_experimental_features_labels(into_u8(m_experimental_labels_text->GetValue()), false);
+    if (m_experimental_checkbox != nullptr)
+        set_experimental_features_enabled(m_experimental_checkbox->GetValue(), true);
+    if (m_wondermaker_pref_labels_text != nullptr)
+        set_wondermaker_pref_labels(into_u8(m_wondermaker_pref_labels_text->GetValue()));
     apply_nozzle_configuration(configuration, this);
 }
 

@@ -1,4 +1,5 @@
 #include "Preferences.hpp"
+#include "NozzleConfig.hpp"
 #include "OptionsGroup.hpp"
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
@@ -1264,6 +1265,9 @@ void PreferencesDialog::create()
             m_pref_tabs->SetItemBold(i, i == selection);
             f_sizers[i]->Show(i == selection);
         }
+        apply_hidden_items();
+        m_parent->Layout();
+        m_parent->FitInside();
         Layout();
         Thaw();
     });
@@ -1314,6 +1318,39 @@ void PreferencesDialog::Split(const std::string &src, const std::string &separat
     dest.push_back(substring);
 }
 
+void PreferencesDialog::apply_hidden_items()
+{
+    for (const auto &[parent_sizer, child_sizer] : m_hidden_sizers) {
+        if (parent_sizer != nullptr && child_sizer != nullptr)
+            parent_sizer->Show(child_sizer, false, true);
+    }
+}
+
+void PreferencesDialog::add_preference_item(wxSizer *target_sizer, wxBoxSizer *item_sizer, const std::string &en_label,
+                                            const wxString &localized_label, const std::vector<std::string> &param_keys,
+                                            int *section_visible_count, int flag, int border)
+{
+    if (target_sizer == nullptr || item_sizer == nullptr)
+        return;
+
+    const bool to_wondermaker = is_preference_in_wondermaker_tab(en_label, localized_label, param_keys);
+    const bool hidden         = is_preference_hidden_by_experimental_features(en_label, localized_label, param_keys);
+
+    if (to_wondermaker && m_wondermaker_sizer != nullptr) {
+        m_wondermaker_sizer->Add(item_sizer);
+        if (hidden)
+            m_hidden_sizers.emplace_back(m_wondermaker_sizer, item_sizer);
+        else
+            ++m_wondermaker_visible_count;
+    } else {
+        target_sizer->Add(item_sizer, 0, flag, border);
+        if (hidden)
+            m_hidden_sizers.emplace_back(target_sizer, item_sizer);
+        else if (section_visible_count != nullptr)
+            ++(*section_visible_count);
+    }
+}
+
 void PreferencesDialog::create_items()
 {
     // ORCA
@@ -1321,9 +1358,34 @@ void PreferencesDialog::create_items()
     // Create functions for custom controls to keep list clean
     // Tooltips added automatically from related title if its empty
 
+    m_hidden_sizers.clear();
+    m_wondermaker_visible_count = 0;
+
     wxBoxSizer*sizer_page = new wxBoxSizer(wxVERTICAL);
     wxFlexGridSizer* g_sizer; // use same name on all sizers to make easier to ordering without renaming
     auto v_gap = FromDIP(4);
+
+    m_wondermaker_sizer = new wxFlexGridSizer(1, 1, v_gap, 0);
+    m_wondermaker_sizer->AddGrowableCol(0, 1);
+    m_wondermaker_sizer->Add(create_item_title(_L("Wondermaker")), 1, wxEXPAND);
+
+    wxFlexGridSizer *curr_section_parent = nullptr;
+    wxBoxSizer      *curr_section_title  = nullptr;
+    int              curr_section_count  = 0;
+    auto             end_section         = [&]() {
+        if (curr_section_parent != nullptr && curr_section_title != nullptr && curr_section_count == 0)
+            m_hidden_sizers.emplace_back(curr_section_parent, curr_section_title);
+        curr_section_parent = nullptr;
+        curr_section_title  = nullptr;
+        curr_section_count  = 0;
+    };
+    auto begin_section = [&](wxFlexGridSizer *parent_sizer, const wxString &title) {
+        end_section();
+        curr_section_parent = parent_sizer;
+        curr_section_title  = create_item_title(title);
+        curr_section_count  = 0;
+        parent_sizer->Add(curr_section_title, 1, wxEXPAND);
+    };
 
     //////////////////////////
     //// GENERAL TAB 
@@ -1334,22 +1396,22 @@ void PreferencesDialog::create_items()
     g_sizer->AddGrowableCol(0, 1);
 
     //// GENERAL > Settings
-    g_sizer->Add(create_item_title(_L("Settings")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Settings"));
 
     auto item_language         = create_item_language_combobox(_L("Language"), "");
-    g_sizer->Add(item_language);
+    add_preference_item(g_sizer, item_language, "Language", _L("Language"), {"language"}, &curr_section_count);
 
     std::vector<wxString>Units = {_L("Metric") + " (mm, g)", _L("Imperial") + " (in, oz)"};
     auto item_currency         = create_item_combobox(_L("Units"), "", "use_inches", Units);
-    g_sizer->Add(item_currency);
+    add_preference_item(g_sizer, item_currency, "Units", _L("Units"), {"use_inches"}, &curr_section_count);
 
     std::vector<wxString> DefaultPage = {_L("Home"), _L("Prepare")};
     auto item_default_page     = create_item_combobox(_L("Default page"), _L("Set the page opened on startup."), "default_page", DefaultPage);
-    g_sizer->Add(item_default_page);
+    add_preference_item(g_sizer, item_default_page, "Default page", _L("Default page"), {"default_page"}, &curr_section_count);
 
 #ifdef _WIN32
     auto item_darkmode         = create_item_darkmode(_L("Enable dark mode"), "", "dark_color_mode");
-    g_sizer->Add(item_darkmode);
+    add_preference_item(g_sizer, item_darkmode, "Enable dark mode", _L("Enable dark mode"), {"dark_color_mode"}, &curr_section_count);
 #endif
 
     auto item_single_instance  = create_item_checkbox(_L("Allow only one Wonderprint-Orca instance"),
@@ -1360,53 +1422,53 @@ void PreferencesDialog::create_items()
             _L("If this is enabled, when starting Wonderprint-Orca and another instance of the same Wonderprint-Orca is already running, that instance will be reactivated instead."),
     #endif
             "single_instance");
-    g_sizer->Add(item_single_instance);
+    add_preference_item(g_sizer, item_single_instance, "Allow only one Wonderprint-Orca instance", _L("Allow only one Wonderprint-Orca instance"), {"single_instance"}, &curr_section_count);
 
     auto item_show_splash_scr  = create_item_checkbox(_L("Show splash screen"), _L("Show the splash screen during startup."), "show_splash_screen");
-    g_sizer->Add(item_show_splash_scr);
+    add_preference_item(g_sizer, item_show_splash_scr, "Show splash screen", _L("Show splash screen"), {"show_splash_screen"}, &curr_section_count);
 
     //auto item_hints            = create_item_checkbox(_L("Show \"Daily Tips\" after start"), page, _L("If enabled, useful hints are displayed at startup."), "show_daily_tips");
     //g_sizer->Add(item_hints);
 
     auto item_downloads        = create_item_downloads(_L("Downloads folder") + ": ", _L("Target folder for downloaded items"));
-    g_sizer->Add(item_downloads);
+    add_preference_item(g_sizer, item_downloads, "Downloads folder", _L("Downloads folder") + ": ", {"download_path"}, &curr_section_count);
 
     //// GENERAL > Project
-    g_sizer->Add(create_item_title(_L("Project")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Project"));
 
     std::vector<wxString> projectLoadSettingsBehaviourOptions = {_L("Load All"), _L("Ask When Relevant"), _L("Always Ask"), _L("Load Geometry Only")};
     std::vector<string>   projectLoadSettingsConfigOptions    = { OPTION_PROJECT_LOAD_BEHAVIOUR_LOAD_ALL, OPTION_PROJECT_LOAD_BEHAVIOUR_ASK_WHEN_RELEVANT, OPTION_PROJECT_LOAD_BEHAVIOUR_ALWAYS_ASK, OPTION_PROJECT_LOAD_BEHAVIOUR_LOAD_GEOMETRY };
     auto item_project_load     = create_item_combobox(_L("Load behaviour"), _L("Should printer/filament/process settings be loaded when opening a 3MF file?"), SETTING_PROJECT_LOAD_BEHAVIOUR, projectLoadSettingsBehaviourOptions, projectLoadSettingsConfigOptions);
-    g_sizer->Add(item_project_load);
+    add_preference_item(g_sizer, item_project_load, "Load behaviour", _L("Load behaviour"), {SETTING_PROJECT_LOAD_BEHAVIOUR}, &curr_section_count);
 
     auto item_max_recent_count = create_item_input(_L("Maximum recent files"), "", _L("Maximum count of recent files"), "max_recent_count", [](wxString value) {
         long max = 0;
         if (value.ToLong(&max))
             wxGetApp().mainframe->set_max_recent_count(max);
     });
-    g_sizer->Add(item_max_recent_count);
+    add_preference_item(g_sizer, item_max_recent_count, "Maximum recent files", _L("Maximum recent files"), {"max_recent_count"}, &curr_section_count);
 
     auto item_recent_models    = create_item_checkbox(_L("Add STL/STEP files to recent files list"), "", "recent_models");
-    g_sizer->Add(item_recent_models);
+    add_preference_item(g_sizer, item_recent_models, "Add STL/STEP files to recent files list", _L("Add STL/STEP files to recent files list"), {"recent_models"}, &curr_section_count);
 
     auto item_gcodes_warning   = create_item_checkbox(_L("Don't warn when loading 3MF with modified G-code"), "", "no_warn_when_modified_gcodes");
-    g_sizer->Add(item_gcodes_warning);
+    add_preference_item(g_sizer, item_gcodes_warning, "Don't warn when loading 3MF with modified G-code", _L("Don't warn when loading 3MF with modified G-code"), {"no_warn_when_modified_gcodes"}, &curr_section_count);
 
     auto item_step_dialog      = create_item_checkbox(_L("Show options when importing STEP file"), _L("If enabled, a parameter settings dialog will appear during STEP file import."), "enable_step_mesh_setting");
-    g_sizer->Add(item_step_dialog);
+    add_preference_item(g_sizer, item_step_dialog, "Show options when importing STEP file", _L("Show options when importing STEP file"), {"enable_step_mesh_setting"}, &curr_section_count);
 
     auto item_backup           = create_item_backup(_L("Auto backup"), _L("Backup your project periodically for restoring from the occasional crash."));
-    g_sizer->Add(item_backup); 
+    add_preference_item(g_sizer, item_backup, "Auto backup", _L("Auto backup"), {"backup_switch", "backup_interval"}, &curr_section_count);
 
     //// GENERAL > Preset
-    g_sizer->Add(create_item_title(_L("Preset")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Preset"));
 
     auto item_remember_printer = create_item_checkbox(_L("Remember printer configuration"), _L("If enabled, Wonderprint-Orca will remember and switch filament/process configuration for each printer automatically."), "remember_printer_config");
-    g_sizer->Add(item_remember_printer);
+    add_preference_item(g_sizer, item_remember_printer, "Remember printer configuration", _L("Remember printer configuration"), {"remember_printer_config"}, &curr_section_count);
 
     auto item_filament_preset_grouping = create_item_combobox(_L("Group user filament presets"), _L("Group user filament presets based on selection"),
         "group_filament_presets", {_L("All"), _L("None"), _L("By type"), _L("By vendor")}, [](wxString value) {wxGetApp().plater()->sidebar().update_presets(Preset::TYPE_FILAMENT);});
-    g_sizer->Add(item_filament_preset_grouping);
+    add_preference_item(g_sizer, item_filament_preset_grouping, "Group user filament presets", _L("Group user filament presets"), {"group_filament_presets"}, &curr_section_count);
 
     // prevent burst calling on keyboard / spin events
     m_filament_height_timer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
@@ -1415,10 +1477,10 @@ void PreferencesDialog::create_items()
     });
     auto item_filament_area_height = create_item_spinctrl(_L("Optimize filaments area height for..."), "", _L("filaments"), _L("Optimizes filament area maximum height by chosen filament count."),
         "filaments_area_preferred_count", 8, 99, [this](int value) {m_filament_height_timer.StartOnce(500);});
-    g_sizer->Add(item_filament_area_height); 
+    add_preference_item(g_sizer, item_filament_area_height, "Optimize filaments area height for...", _L("Optimize filaments area height for..."), {"filaments_area_preferred_count"}, &curr_section_count);
 
     //// GENERAL > Features
-    g_sizer->Add(create_item_title(_L("Features")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Features"));
 
     // Snapmaker GPU toolpath pipeline vs. the original libvgcode renderer.
     // The value is read by GCodeViewer::render_toolpaths(), so the switch is
@@ -1439,10 +1501,10 @@ void PreferencesDialog::create_items()
                 canvas->request_extra_frame();
             }
         });
-    g_sizer->Add(item_preview_render_type);
+    add_preference_item(g_sizer, item_preview_render_type, "Preview renderer type", _L("Preview renderer type"), {"preview_render_type"}, &curr_section_count);
 
     auto item_multi_machine    = create_item_checkbox(_L("Multi device management"), _L("With this option enabled, you can send a task to multiple devices at the same time and manage multiple devices."), "enable_multi_machine", _L("(Requires restart)"));
-    g_sizer->Add(item_multi_machine);
+    add_preference_item(g_sizer, item_multi_machine, "Multi device management", _L("Multi device management"), {"enable_multi_machine"}, &curr_section_count);
 
 #if 0
     g_sizer->Add(create_item_title(_L("Filament Grouping")), 1, wxEXPAND);
@@ -1457,8 +1519,9 @@ void PreferencesDialog::create_items()
         _L("Controls the quantization bit depth used when compressing the mesh to Draco format.\n"
            "0 = lossless compression (geometry is preserved at full precision). Valid lossy values range from 8 to 30.\n"
            "Lower values produce smaller files but lose more geometric detail; higher values preserve more detail at the cost of larger files."));
-    g_sizer->Add(item_draco_bits);
+    add_preference_item(g_sizer, item_draco_bits, "Quality level for Draco export", _L("Quality level for Draco export"), {"drc_bits"}, &curr_section_count);
 
+    end_section();
     g_sizer->AddSpacer(FromDIP(10));
     sizer_page->Add(g_sizer, 0, wxEXPAND);
 
@@ -1471,74 +1534,75 @@ void PreferencesDialog::create_items()
     g_sizer->AddGrowableCol(0, 1);
 
     //// CONTROL > Behaviour
-    g_sizer->Add(create_item_title(_L("Behaviour")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Behaviour"));
 
     std::vector<wxString> FlushOptionLabels = {_L("All"),_L("Color"),_L("None")};
     std::vector<std::string> FlushOptionValues = { "all","color change","disabled" };
     auto item_auto_flush = create_item_combobox(_L("Auto flush after changing..."), _L("Auto calculate flushing volumes when selected values changed"), "auto_calculate_flush", FlushOptionLabels, FlushOptionValues);
-    g_sizer->Add(item_auto_flush);
+    add_preference_item(g_sizer, item_auto_flush, "Auto flush after changing...", _L("Auto flush after changing..."), {"auto_calculate_flush"}, &curr_section_count);
 
     auto item_auto_arrange     = create_item_checkbox(_L("Auto arrange plate after cloning"), "", "auto_arrange");
-    g_sizer->Add(item_auto_arrange);
+    add_preference_item(g_sizer, item_auto_arrange, "Auto arrange plate after cloning", _L("Auto arrange plate after cloning"), {"auto_arrange"}, &curr_section_count);
 
     //// CONTROL > Slicing
-    g_sizer->Add(create_item_title(_L("Slicing")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Slicing"));
 
     auto item_auto_reslice = create_item_auto_reslice(
         _L("Auto slice after changes"),
         _L("If enabled, Wonderprint-Orca will re-slice automatically whenever slicing-related settings change."),
         _L("Delay in seconds before auto slicing starts, allowing multiple edits to be grouped. Use 0 to slice immediately."));
-    g_sizer->Add(item_auto_reslice);
+    add_preference_item(g_sizer, item_auto_reslice, "Auto slice after changes", _L("Auto slice after changes"), {"auto_slice_after_change", "auto_slice_change_delay_seconds"}, &curr_section_count);
 
     auto item_mix_print_high_low_temperature = create_item_checkbox(_L("Remove mixed temperature restriction"), _L("With this option enabled, you can print materials with a large temperature difference together."), "enable_high_low_temp_mixed_printing");
-    g_sizer->Add(item_mix_print_high_low_temperature);
+    add_preference_item(g_sizer, item_mix_print_high_low_temperature, "Remove mixed temperature restriction", _L("Remove mixed temperature restriction"), {"enable_high_low_temp_mixed_printing"}, &curr_section_count);
 
     auto item_smart_nozzle_adaptation = create_item_checkbox(
         _L("Smart nozzle adaptation"),
         _L("When changing nozzle diameters, automatically load matching extruder parameters and update filament presets for each nozzle diameter."),
         "smart_nozzle_adaptation");
-    g_sizer->Add(item_smart_nozzle_adaptation);
+    add_preference_item(g_sizer, item_smart_nozzle_adaptation, "Smart nozzle adaptation", _L("Smart nozzle adaptation"), {"smart_nozzle_adaptation"}, &curr_section_count);
  
     //// CONTROL > Camera
-    g_sizer->Add(create_item_title(_L("Camera")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Camera"));
 
     std::vector<wxString> CameraNavStyle = {_L("Default"), _L("Touchpad")};
     auto item_camera_nav_style = create_item_combobox(_L("Camera style"), _L("Select camera navigation style.\nDefault: LMB+move for rotation, RMB/MMB+move for panning.\nTouchpad: Alt+move for rotation, Shift+move for panning."), "camera_navigation_style", CameraNavStyle);
-    g_sizer->Add(item_camera_nav_style);
+    add_preference_item(g_sizer, item_camera_nav_style, "Camera style", _L("Camera style"), {"camera_navigation_style"}, &curr_section_count);
 
     auto camera_orbit_mult     = create_camera_orbit_mult_input(_L("Orbit speed multiplier"), _L("Multiplies the orbit speed for finer or coarser camera movement."));
-    g_sizer->Add(camera_orbit_mult);
+    add_preference_item(g_sizer, camera_orbit_mult, "Orbit speed multiplier", _L("Orbit speed multiplier"), {"camera_orbit_mult"}, &curr_section_count);
 
     auto item_zoom_to_mouse    = create_item_checkbox(_L("Zoom to mouse position"), _L("Zoom in towards the mouse pointer's position in the 3D view, rather than the 2D window center."), "zoom_to_mouse");
-    g_sizer->Add(item_zoom_to_mouse);
+    add_preference_item(g_sizer, item_zoom_to_mouse, "Zoom to mouse position", _L("Zoom to mouse position"), {"zoom_to_mouse"}, &curr_section_count);
 
     auto item_use_free_camera  = create_item_checkbox(_L("Use free camera"), _L("If enabled, use free camera. If not enabled, use constrained camera."), "use_free_camera");
-    g_sizer->Add(item_use_free_camera);
+    add_preference_item(g_sizer, item_use_free_camera, "Use free camera", _L("Use free camera"), {"use_free_camera"}, &curr_section_count);
 
     auto swap_pan_rotate       = create_item_checkbox(_L("Swap pan and rotate mouse buttons"), _L("If enabled, swaps the left and right mouse buttons pan and rotate functions."), "swap_mouse_buttons");
-    g_sizer->Add(swap_pan_rotate);
+    add_preference_item(g_sizer, swap_pan_rotate, "Swap pan and rotate mouse buttons", _L("Swap pan and rotate mouse buttons"), {"swap_mouse_buttons"}, &curr_section_count);
 
     auto reverse_mouse_zoom    = create_item_checkbox(_L("Reverse mouse zoom"), _L("If enabled, reverses the direction of zoom with mouse wheel."), "reverse_mouse_wheel_zoom");
-    g_sizer->Add(reverse_mouse_zoom);
+    add_preference_item(g_sizer, reverse_mouse_zoom, "Reverse mouse zoom", _L("Reverse mouse zoom"), {"reverse_mouse_wheel_zoom"}, &curr_section_count);
 
     //// CONTROL > Clear my choice on ...
-    g_sizer->Add(create_item_title(_L("Clear my choice on...")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Clear my choice on..."));
 
     auto item_save_choise      = create_item_button(_L("Unsaved projects"), _L("Clear"), "", _L("Clear my choice on the unsaved projects."), []() {
         wxGetApp().app_config->set("save_project_choise", "");
     });
-    g_sizer->Add(item_save_choise);
+    add_preference_item(g_sizer, item_save_choise, "Unsaved projects", _L("Unsaved projects"), {"save_project_choise"}, &curr_section_count);
 
     auto item_save_presets     = create_item_button(_L("Unsaved presets"), _L("Clear"), "", _L("Clear my choice on the unsaved presets."), []() {
         wxGetApp().app_config->set("save_preset_choise", "");
     });
-    g_sizer->Add(item_save_presets);
+    add_preference_item(g_sizer, item_save_presets, "Unsaved presets", _L("Unsaved presets"), {"save_preset_choise"}, &curr_section_count);
 
     auto item_restore_hide_pop_ups = create_item_button(_L("Synchronizing printer preset"), _L("Clear"), L"", _L("Clear my choice for synchronizing printer preset after loading the file."), []() {
         wxGetApp().app_config->erase("app", "sync_after_load_file_show_flag");
     });
-    g_sizer->Add(item_restore_hide_pop_ups);
+    add_preference_item(g_sizer, item_restore_hide_pop_ups, "Synchronizing printer preset", _L("Synchronizing printer preset"), {"sync_after_load_file_show_flag"}, &curr_section_count);
 
+    end_section();
     g_sizer->AddSpacer(FromDIP(10));
     sizer_page->Add(g_sizer, 0, wxEXPAND);
 
@@ -1551,47 +1615,48 @@ void PreferencesDialog::create_items()
     g_sizer->AddGrowableCol(0, 1);
 
     //// ONLINE > Connection
-    g_sizer->Add(create_item_title(_L("Connection")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Connection"));
 
     auto item_region           = create_item_region_combobox(_L("Login region"), "");
-    g_sizer->Add(item_region);
+    add_preference_item(g_sizer, item_region, "Login region", _L("Login region"), {"region"}, &curr_section_count);
  
     auto item_stealth_mode     = create_item_checkbox(_L("Stealth mode"), _L("This stops the transmission of data to Bambu's cloud services. Users who don't use BBL machines or use LAN mode only can safely turn on this function."), "stealth_mode");
-    g_sizer->Add(item_stealth_mode);
+    add_preference_item(g_sizer, item_stealth_mode, "Stealth mode", _L("Stealth mode"), {"stealth_mode"}, &curr_section_count);
 
     auto item_network_test     = create_item_button(_L("Network test"), _L("Test") + " " + dots, "", _L("Open Network Test"), []() {
         NetworkTestDialog dlg(wxGetApp().mainframe);
         dlg.ShowModal();
     });
-    g_sizer->Add(item_network_test);
+    add_preference_item(g_sizer, item_network_test, "Network test", _L("Network test"), {}, &curr_section_count);
 
     //// ONLINE > Update & sync
-    g_sizer->Add(create_item_title(_L("Update & sync")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Update & sync"));
 
     auto item_stable_updates   = create_item_checkbox(_L("Check for stable updates only"), "", "check_stable_update_only");
-    g_sizer->Add(item_stable_updates);
+    add_preference_item(g_sizer, item_stable_updates, "Check for stable updates only", _L("Check for stable updates only"), {"check_stable_update_only"}, &curr_section_count);
 
     auto item_user_sync        = create_item_checkbox(_L("Auto sync user presets (Printer/Filament/Process)"), "", "sync_user_preset");
-    g_sizer->Add(item_user_sync);
+    add_preference_item(g_sizer, item_user_sync, "Auto sync user presets (Printer/Filament/Process)", _L("Auto sync user presets (Printer/Filament/Process)"), {"sync_user_preset"}, &curr_section_count);
 
     auto item_system_sync      = create_item_checkbox(_L("Update built-in Presets automatically."), "", "sync_system_preset");
-    g_sizer->Add(item_system_sync);
+    add_preference_item(g_sizer, item_system_sync, "Update built-in Presets automatically.", _L("Update built-in Presets automatically."), {"sync_system_preset"}, &curr_section_count);
 
     auto item_token_storage    = create_item_checkbox(_L("Use encrypted file for token storage"),
                                                       _L("Store authentication tokens in an encrypted file instead of the system keychain. (Requires restart)"),
                                                       SETTING_USE_ENCRYPTED_TOKEN_FILE);
-    g_sizer->Add(item_token_storage);
+    add_preference_item(g_sizer, item_token_storage, "Use encrypted file for token storage", _L("Use encrypted file for token storage"), {SETTING_USE_ENCRYPTED_TOKEN_FILE}, &curr_section_count);
 
     //// ONLINE > Filament Sync Options
-    g_sizer->Add(create_item_title(_L("Filament Sync Options")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Filament Sync Options"));
 
     auto item_filament_sync_mode = create_item_combobox(
         _L("Filament sync mode"),
         _L("Choose whether sync updates both filament preset and color, or only color."),
         "sync_ams_filament_mode",
         {_L("Filament & Color"), _L("Color only")});
-    g_sizer->Add(item_filament_sync_mode);
+    add_preference_item(g_sizer, item_filament_sync_mode, "Filament sync mode", _L("Filament sync mode"), {"sync_ams_filament_mode"}, &curr_section_count);
 
+    end_section();
     g_sizer->AddSpacer(FromDIP(10));
     sizer_page->Add(g_sizer, 0, wxEXPAND);
 
@@ -1605,32 +1670,33 @@ void PreferencesDialog::create_items()
     g_sizer->AddGrowableCol(0, 1);
 
     //// ASSOCIATE > Extensions
-    g_sizer->Add(create_item_title(_L("Associate files to Wonderprint-Orca")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Associate files to Wonderprint-Orca"));
 
     auto item_associate_3mf    = create_item_checkbox(_L("Associate 3MF files to Wonderprint-Orca"), _L("If enabled, sets Wonderprint-Orca as default application to open 3MF files.") , "associate_3mf");
-    g_sizer->Add(item_associate_3mf);
+    add_preference_item(g_sizer, item_associate_3mf, "Associate 3MF files to Wonderprint-Orca", _L("Associate 3MF files to Wonderprint-Orca"), {"associate_3mf"}, &curr_section_count);
 
     auto item_associate_drc = create_item_checkbox(_L("Associate DRC files to Wonderprint-Orca"), _L("If enabled, sets Wonderprint-Orca as default application to open DRC files."), "associate_drc");
-    g_sizer->Add(item_associate_drc);
+    add_preference_item(g_sizer, item_associate_drc, "Associate DRC files to Wonderprint-Orca", _L("Associate DRC files to Wonderprint-Orca"), {"associate_drc"}, &curr_section_count);
 
     auto item_associate_stl    = create_item_checkbox(_L("Associate STL files to Wonderprint-Orca"), _L("If enabled, sets Wonderprint-Orca as default application to open STL files.") , "associate_stl");
-    g_sizer->Add(item_associate_stl);
+    add_preference_item(g_sizer, item_associate_stl, "Associate STL files to Wonderprint-Orca", _L("Associate STL files to Wonderprint-Orca"), {"associate_stl"}, &curr_section_count);
 
     auto item_associate_step   = create_item_checkbox(_L("Associate STEP files to Wonderprint-Orca"), _L("If enabled, sets Wonderprint-Orca as default application to open STEP files."), "associate_step");
-    g_sizer->Add(item_associate_step);
+    add_preference_item(g_sizer, item_associate_step, "Associate STEP files to Wonderprint-Orca", _L("Associate STEP files to Wonderprint-Orca"), {"associate_step"}, &curr_section_count);
 
     //// ASSOCIATE > WebLinks
-    g_sizer->Add(create_item_title(_L("Associate web links to Wonderprint-Orca")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Associate web links to Wonderprint-Orca"));
 
     auto associate_url_prusa   = create_item_link_association(L"prusaslicer", "Printables.com");
-    g_sizer->Add(associate_url_prusa);
+    add_preference_item(g_sizer, associate_url_prusa, "Printables.com", wxString("Printables.com"), {"prusaslicer"}, &curr_section_count);
 
     auto associate_url_bambu   = create_item_link_association(L"bambustudio", "Makerworld.com");
-    g_sizer->Add(associate_url_bambu);
+    add_preference_item(g_sizer, associate_url_bambu, "Makerworld.com", wxString("Makerworld.com"), {"bambustudio"}, &curr_section_count);
 
     auto associate_url_cura    = create_item_link_association(L"cura", "Thingiverse.com");
-    g_sizer->Add(associate_url_cura);
+    add_preference_item(g_sizer, associate_url_cura, "Thingiverse.com", wxString("Thingiverse.com"), {"cura"}, &curr_section_count);
 
+    end_section();
     g_sizer->AddSpacer(FromDIP(10));
     sizer_page->Add(g_sizer, 0, wxEXPAND);
 #endif // _WIN32
@@ -1644,22 +1710,24 @@ void PreferencesDialog::create_items()
     g_sizer->AddGrowableCol(0, 1);
 
     //// DEVELOPER > Settings
-    g_sizer->Add(create_item_title(_L("Settings")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Settings"));
 
     auto item_develop_mode     = create_item_checkbox(_L("Develop mode"), "", "developer_mode");
-    g_sizer->Add(item_develop_mode);
+    add_preference_item(g_sizer, item_develop_mode, "Develop mode", _L("Develop mode"), {"developer_mode"}, &curr_section_count);
 
     auto item_ams_blacklist    = create_item_checkbox(_L("Skip AMS blacklist check"), "", "skip_ams_blacklist_check");
-    g_sizer->Add(item_ams_blacklist);
+    add_preference_item(g_sizer, item_ams_blacklist, "Skip AMS blacklist check", _L("Skip AMS blacklist check"), {"skip_ams_blacklist_check"}, &curr_section_count);
 
-    g_sizer->Add(create_item_title(_L("Storage")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Storage"));
     auto item_allow_abnormal_storage = create_item_checkbox(_L("Allow Abnormal Storage"), _L("This allows the use of Storage that is marked as abnormal by the Printer.\nUse at your own risk, can cause issues!"), "allow_abnormal_storage");
-    g_sizer->Add(item_allow_abnormal_storage);
+    add_preference_item(g_sizer, item_allow_abnormal_storage, "Allow Abnormal Storage", _L("Allow Abnormal Storage"), {"allow_abnormal_storage"}, &curr_section_count);
 
-    g_sizer->Add(create_item_title(_L("Log Level")), 1, wxEXPAND);
+    begin_section(g_sizer, _L("Log Level"));
     auto log_level_list  = std::vector<wxString>{_L("fatal"), _L("error"), _L("warning"), _L("info"), _L("debug"), _L("trace")};
     auto loglevel_combox = create_item_loglevel_combobox(_L("Log Level"), _L("Log Level"), log_level_list);
-    g_sizer->Add(loglevel_combox);
+    add_preference_item(g_sizer, loglevel_combox, "Log Level", _L("Log Level"), {"log_severity_level"}, &curr_section_count);
+
+    end_section();
 
     //// DEVELOPER > Debug
 #if !BBL_RELEASE_TO_PUBLIC
@@ -1671,6 +1739,23 @@ void PreferencesDialog::create_items()
     g_sizer->AddSpacer(FromDIP(10));
     sizer_page->Add(g_sizer, 0, wxEXPAND);
 
+    //////////////////////////
+    //// WONDERMAKER TAB
+    /////////////////////////////////////
+    m_pref_tabs->AppendItem(_L("Wondermaker"));
+    if (m_wondermaker_visible_count == 0) {
+        auto *empty_sizer = new wxBoxSizer(wxHORIZONTAL);
+        empty_sizer->AddSpacer(FromDIP(DESIGN_LEFT_MARGIN));
+        auto *empty_label = new wxStaticText(m_parent, wxID_ANY, _L("No parameters configured in Wondermaker tab."));
+        empty_label->SetForegroundColour(DESIGN_GRAY600_COLOR);
+        empty_label->SetFont(::Label::Body_14);
+        empty_sizer->Add(empty_label, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, FromDIP(6));
+        m_wondermaker_sizer->Add(empty_sizer);
+    }
+    m_wondermaker_sizer->AddSpacer(FromDIP(10));
+    f_sizers.push_back(m_wondermaker_sizer);
+    sizer_page->Add(m_wondermaker_sizer, 0, wxEXPAND);
+
     /////////////////////////////////////
     //////////////////////////
 
@@ -1679,6 +1764,7 @@ void PreferencesDialog::create_items()
     // Hide all tabs instead first one
     for (size_t i = 1; i < f_sizers.size(); ++i)
         f_sizers[i]->Show(false);
+    apply_hidden_items();
 
     /////////////////////////////////////
     //////////////////////////
@@ -1858,9 +1944,9 @@ wxBoxSizer* PreferencesDialog::create_debug_page()
         }
     });
 
-    bSizer->Add(enable_ssl_for_mqtt, 0, wxTOP, FromDIP(3));
-    bSizer->Add(enable_ssl_for_ftp, 0, wxTOP, FromDIP(3));
-    bSizer->Add(item_internal_developer, 0, wxTOP, FromDIP(3));
+    add_preference_item(bSizer, enable_ssl_for_mqtt, "Enable SSL(MQTT)", _L("Enable SSL(MQTT)"), {"enable_ssl_for_mqtt"}, nullptr, wxTOP, FromDIP(3));
+    add_preference_item(bSizer, enable_ssl_for_ftp, "Enable SSL(FTP)", _L("Enable SSL(FTP)"), {"enable_ssl_for_ftp"}, nullptr, wxTOP, FromDIP(3));
+    add_preference_item(bSizer, item_internal_developer, "Internal developer mode", _L("Internal developer mode"), {"internal_developer_mode"}, nullptr, wxTOP, FromDIP(3));
     bSizer->Add(title_host, 0, wxEXPAND | wxTOP, FromDIP(10));
     bSizer->Add(radio_group, 0, wxEXPAND | wxLEFT, FromDIP(DESIGN_LEFT_MARGIN));
     bSizer->Add(debug_button, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, FromDIP(15));

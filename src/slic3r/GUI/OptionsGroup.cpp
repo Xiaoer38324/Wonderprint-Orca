@@ -1,5 +1,6 @@
 #include "OptionsGroup.hpp"
 #include "ConfigExceptions.hpp"
+#include "NozzleConfig.hpp"
 #include "Plater.hpp"
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
@@ -783,6 +784,21 @@ bool ConfigOptionsGroup::is_visible(ConfigOptionMode mode)
 {
     if (m_options_mode.empty())
         return true;
+    if (!m_lines.empty()) {
+        for (const Line &line : m_lines) {
+            if (line.is_separator())
+                continue;
+            const std::vector<Option> &options = line.get_options();
+            if (options.empty()) {
+                if (!is_line_hidden_by_experimental_features(line))
+                    return true;
+                continue;
+            }
+            if (options.front().opt.mode <= mode && !is_line_hidden_by_experimental_features(line))
+                return true;
+        }
+        return false;
+    }
     if (m_options_mode.size() == 1)
         return m_options_mode[0] <= mode;
 
@@ -807,21 +823,34 @@ bool ConfigOptionsGroup::update_visibility(ConfigOptionMode mode)
 
 	int opt_mode_size = m_options_mode.size();
 	if (m_grid_sizer->GetEffectiveRowsCount() != opt_mode_size &&
-		opt_mode_size == 1)
-		return m_options_mode[0] <= mode;
+		opt_mode_size == 1) {
+        bool show = m_options_mode[0] <= mode;
+        if (!m_lines.empty())
+            show = show && !is_line_hidden_by_experimental_features(m_lines.front());
+        this->Show(show);
+        return show;
+    }
 
 	Show(true);
 
     int coef = 0;
     int hidden_row_cnt = 0;
     const int cols = m_grid_sizer->GetCols();
-    Line * line = &m_lines.front();
-    size_t line_opt_end = line->get_options().size();
+    size_t line_idx = 0;
+    auto advance_to_option_line = [&]() -> Line * {
+        while (line_idx < m_lines.size() && (m_lines[line_idx].is_separator() || m_lines[line_idx].get_options().empty()))
+            ++line_idx;
+        return line_idx < m_lines.size() ? &m_lines[line_idx] : nullptr;
+    };
+    Line * line = advance_to_option_line();
+    size_t line_opt_end = line != nullptr ? line->get_options().size() : 0;
     for (auto opt_mode : m_options_mode) {
-        const bool show = opt_mode <= mode && line->toggle_visible;
-        if (--line_opt_end == 0) {
-            ++line;
-            line_opt_end = line->get_options().size();
+        const bool line_visible = line == nullptr || (line->toggle_visible && !is_line_hidden_by_experimental_features(*line));
+        const bool show = opt_mode <= mode && line_visible;
+        if (line != nullptr && --line_opt_end == 0) {
+            ++line_idx;
+            line = advance_to_option_line();
+            line_opt_end = line != nullptr ? line->get_options().size() : 0;
         }
         if (!show) {
             hidden_row_cnt++;

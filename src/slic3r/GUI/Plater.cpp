@@ -624,6 +624,10 @@ void Sidebar::priv::layout_printer(bool isBBL, bool isDual)
     m_printer_connect->Show(!isBBL);
     //btn_sync_printer->Show(isBBL);
     m_printer_bbl_sync->Show(isBBL);
+    if (m_printer_server_refresh != nullptr)
+        m_printer_server_refresh->Show(!GUI::server_calibration_disabled());
+    if (m_panel_printer_title != nullptr)
+        m_panel_printer_title->Layout();
 
     // ORCA show plate type combo box only when its supported
     PresetBundle &preset_bundle = *wxGetApp().preset_bundle;
@@ -1730,6 +1734,7 @@ Sidebar::Sidebar(Plater *parent)
         h_sizer_title->SetMinSize(-1, 3 * em);
 
         p->m_panel_printer_title->SetSizer(h_sizer_title);
+        p->m_printer_server_refresh->Show(!GUI::server_calibration_disabled());
         p->m_panel_printer_title->Layout();
 
         // 1.2 Add spliters around title bar
@@ -3609,6 +3614,17 @@ void Sidebar::update_filament_mix_compatibility()
     // copying the flags into the existing rows) also covers rows that were added or removed since
     // the last refresh, which would otherwise keep a stale `incompatible` flag.
     apply_state_to_ui();
+}
+
+void Sidebar::update_server_calibration_ui()
+{
+    if (p->m_printer_server_refresh != nullptr) {
+        p->m_printer_server_refresh->Show(!GUI::server_calibration_disabled());
+        if (p->m_panel_printer_title != nullptr) {
+            p->m_panel_printer_title->Layout();
+            p->m_panel_printer_title->Refresh();
+        }
+    }
 }
 
 // Orca: the printer's filament types with a full_config() fallback for slots whose preset lookup
@@ -15694,10 +15710,6 @@ void Plater::apply_cut_object_to_model(size_t obj_idx, const ModelObjectPtrs& ne
 void Plater::export_gcode(bool prefer_removable)
 {
     if (p->model.objects.empty())
-        return;
-
-    // Nozzle settings have to match the printer server before a print file is produced.
-    if (!GUI::validate_nozzle_configuration_against_server(this))
         return;
 
     //if (get_view3D_canvas3D()->get_gizmos_manager().is_in_editing_mode(true))

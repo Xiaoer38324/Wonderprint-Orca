@@ -1,5 +1,6 @@
 #include "OG_CustomCtrl.hpp"
 #include "OptionsGroup.hpp"
+#include "NozzleConfig.hpp"
 #include "MarkdownTip.hpp"
 #include "Plater.hpp"
 #include "GUI_App.hpp"
@@ -515,6 +516,7 @@ bool OG_CustomCtrl::update_visibility(ConfigOptionMode mode)
     if (v_pos < label_sz.y) v_pos = label_sz.y;
 
     this->SetMinSize(wxSize(h_pos, v_pos));
+    this->Refresh();
 
     return has_visible_lines;
 }
@@ -718,8 +720,8 @@ void OG_CustomCtrl::CtrlLine::update_visibility(ConfigOptionMode mode)
         return;
     const std::vector<Option>& option_set = og_line.get_options();
 
-    const ConfigOptionMode& line_mode = option_set.front().opt.mode;
-    is_visible = og_line.toggle_visible && line_mode <= mode;
+    const ConfigOptionMode line_mode = option_set.empty() ? comSimple : option_set.front().opt.mode;
+    is_visible = og_line.toggle_visible && line_mode <= mode && !is_line_hidden_by_experimental_features(og_line);
 
     if (draw_just_act_buttons)
         return;
