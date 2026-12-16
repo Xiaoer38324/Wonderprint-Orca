@@ -362,6 +362,24 @@ public:
     bool has_errors() const;
 
 private:
+    // Mount the VendorProfile and the system parent presets referenced by a project which
+    // comes from a vendor that is not activated in AppConfig. Everything is kept in memory
+    // only and flagged transient, so it is never persisted and disappears with the project.
+    void                        ensure_project_vendor_profiles_from_config(const DynamicPrintConfig &project_config);
+    void                        ensure_project_vendor_profiles_from_presets(const std::vector<Preset*> &project_presets);
+    void                        ensure_project_references_resolved(const std::string &printer_model,
+                                                                  const std::vector<std::pair<Preset::Type, std::string>> &references,
+                                                                  bool try_load_vendor, bool synthesize_missing,
+                                                                  PrinterTechnology printer_technology);
+    bool                        is_project_preset_reference_resolved(Preset::Type type, const std::string &name) const;
+    void                        add_transient_system_preset(PresetCollection &collection, const Preset &source,
+                                                            const VendorProfile *vendor);
+    void                        add_synthetic_parent_preset(PresetCollection &collection, const std::string &name,
+                                                            Preset::Type type, PrinterTechnology printer_technology);
+    void                        clear_transient_vendor_profiles();
+    PresetCollection*           preset_collection_for_type(Preset::Type type);
+    const PresetCollection*     preset_collection_for_type(Preset::Type type) const;
+
     //std::pair<PresetsConfigSubstitutions, std::string> load_system_presets(ForwardCompatibilitySubstitutionRule compatibility_rule);
     //BBS: add json related logic
     std::pair<PresetsConfigSubstitutions, std::string> load_system_presets_from_json(ForwardCompatibilitySubstitutionRule compatibility_rule);

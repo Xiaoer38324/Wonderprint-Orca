@@ -394,6 +394,11 @@ void PresetComboBox::update(std::string select_preset_name)
     for (size_t i = presets.front().is_visible ? 0 : m_collection->num_default_presets(); i < presets.size(); ++i)
     {
         const Preset& preset = presets[i];
+        // System presets mounted transiently for a project from an inactive vendor are only
+        // visible while they are the current selection.
+        if (preset.is_transient && preset.name != select_preset_name &&
+            preset.name != Preset::remove_suffix_modified(select_preset_name))
+            continue;
         if (!m_show_all && (!preset.is_visible || !preset.is_compatible))
             continue;
 
@@ -1170,6 +1175,8 @@ void PlaterPresetComboBox::update()
                             m_type == Preset::TYPE_PRINTER && m_preset_bundle->physical_printers.has_selection() ? false :
                             i == m_collection->get_selected_idx();
 
+        if (preset.is_transient && !is_selected)
+            continue;
         if (!is_selected && !preset.is_visible)
         {
             continue;
@@ -1617,6 +1624,8 @@ void TabPresetComboBox::update()
     for (size_t i = presets.front().is_visible ? 0 : m_collection->num_default_presets(); i < presets.size(); ++i)
     {
         const Preset& preset = presets[i];
+        if (preset.is_transient && i != idx_selected)
+            continue;
         if (!preset.is_visible || (!show_incompatible && !preset.is_compatible && i != idx_selected))
             continue;
 
@@ -1897,6 +1906,8 @@ void GUI::CalibrateFilamentComboBox::update()
         const Preset& preset = presets[i];
         auto display_name = get_preset_name(preset);
         bool          is_selected   = m_selected_preset == &preset;
+        if (preset.is_transient && !is_selected)
+            continue;
         if (m_preset_bundle->calibrate_filaments.empty()) {
             Thaw();
             return;

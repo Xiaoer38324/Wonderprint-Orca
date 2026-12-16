@@ -150,6 +150,11 @@ public:
 
     std::set<std::string>              default_filaments;
     std::set<std::string>              default_sla_materials;
+    // Set for vendor profiles which were mounted in memory on demand while loading a project
+    // whose presets reference a vendor that is not activated in AppConfig. Such profiles are
+    // never persisted to the application configuration and never added to the resident
+    // printer list.
+    bool                                transient = false;
 
     VendorProfile() {}
     VendorProfile(std::string id) : id(std::move(id)) {}
@@ -227,6 +232,11 @@ public:
 
     //BBS: add type for project-embedded
     bool                is_project_embedded = false;
+    // Set for system presets which were mounted in memory on demand from resources/profiles
+    // while loading a project. Transient presets are not persisted, are hidden from the
+    // resident lists unless they are the current selection, and are removed when the project
+    // is closed.
+    bool                is_transient = false;
     ConfigSubstitutions *loading_substitutions{nullptr};
     bool                is_user() const { return ! this->is_default && ! this->is_system && ! this->is_project_embedded; }
     //bool                is_user() const { return ! this->is_default && ! this->is_system; }
@@ -653,7 +663,7 @@ public:
         int    match_quality = -1;
         for (; i < n; ++i)
             // Since we use the filament selection from Wizard, it's needed to control the preset visibility too
-            if (m_presets[i].is_compatible) {
+            if (! m_presets[i].is_transient && m_presets[i].is_compatible) {
                 int this_match_quality = prefered_condition(m_presets[i]);
                 if (this_match_quality > match_quality) {
                     if (match_quality == std::numeric_limits<int>::max())

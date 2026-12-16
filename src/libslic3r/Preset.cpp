@@ -575,7 +575,7 @@ void Preset::save_info(std::string file)
 void Preset::remove_files()
 {
     //BBS: add project embedded preset logic
-    if (this->is_project_embedded)
+    if (this->is_project_embedded || this->is_transient)
         return;
     // Erase the preset file.
     boost::nowide::remove(this->file.c_str());
@@ -589,7 +589,7 @@ void Preset::remove_files()
 void Preset::save(DynamicPrintConfig* parent_config)
 {
     //BBS: add project embedded preset logic
-    if (this->is_project_embedded)
+    if (this->is_project_embedded || this->is_transient)
         return;
     //BBS: change to json format
     //this->config.save(this->file);
@@ -2355,6 +2355,7 @@ Preset& PresetCollection::load_preset(const std::string &path, const std::string
     preset.config = std::move(config);
     preset.loaded = true;
     preset.is_dirty = false;
+    preset.is_transient = false;
 
     //BBS
     if (file_version.valid())
@@ -2383,6 +2384,7 @@ bool PresetCollection::clone_presets(std::vector<Preset const *> const &presets,
         preset.is_external = false;
         preset.is_visible = true;
         preset.is_project_embedded = false;
+        preset.is_transient = false;
         modifier(preset, m_type);
         if (find_preset(preset.name) && !force_rewritten) {
             failures.push_back(preset.name);
@@ -2553,6 +2555,7 @@ void PresetCollection::save_current_preset(const std::string &new_name, bool det
         preset.file        = this->path_for_preset(preset);
         // The newly saved preset will be activated -> make it visible.
         preset.is_visible  = true;
+        preset.is_transient = false;
         // Just system presets have aliases
         preset.alias.clear();
         //BBS: add project embedded preset logic
@@ -2820,7 +2823,8 @@ size_t PresetCollection::first_visible_idx() const
     size_t first_visible = -1;
     size_t idx = m_default_suppressed ? m_num_default_presets : 0;
     for (; idx < m_presets.size(); ++ idx)
-        if (m_presets[idx].is_visible && m_presets[idx].get_printer_id() == PresetBundle::ORCA_FILAMENT_LIBRARY) {
+        if (! m_presets[idx].is_transient && m_presets[idx].is_visible &&
+            m_presets[idx].get_printer_id() == PresetBundle::ORCA_FILAMENT_LIBRARY) {
             if (first_visible == -1)
                 first_visible = idx;
             if (m_type != Preset::TYPE_FILAMENT)
@@ -2837,6 +2841,11 @@ size_t PresetCollection::first_visible_idx() const
             first_visible = m_presets.size() == m_num_default_presets ? 0 : m_num_default_presets;
         else
             first_visible = 0;
+        // Never fall back onto a transient project preset.
+        while (first_visible < m_presets.size() && m_presets[first_visible].is_transient)
+            ++first_visible;
+        if (first_visible >= m_presets.size())
+            first_visible = 0;
     }
     return first_visible;
 }
@@ -2849,7 +2858,7 @@ size_t PresetCollection::first_visible_idx_by_type(const std::string& filament_t
     auto find_by_type = [&](const std::string& target) -> size_t {
         for (size_t i = start; i < m_presets.size(); ++i) {
             const auto& p = m_presets[i];
-            if (p.is_visible && p.is_compatible && p.is_system
+            if (! p.is_transient && p.is_visible && p.is_compatible && p.is_system
                 && get_preset_base(p) == &p
                 && p.config.opt_string("filament_type", 0u) == target)
                 return i;
@@ -3140,6 +3149,12 @@ Preset& PresetCollection::select_preset(size_t idx)
     if (idx >= m_presets.size())
         idx = first_visible_idx();
     m_idx_selected = idx;
+    // Transient system presets mounted for a project are only shown while they are the
+    // current selection. Once the user switches to another preset they disappear from the
+    // dropdowns again.
+    for (size_t i = 0; i < m_presets.size(); ++ i)
+        if (m_presets[i].is_transient && i != idx)
+            m_presets[i].is_visible = false;
     m_edited_preset = m_presets[idx];
     update_saved_preset_from_current_preset();
     bool default_visible = ! m_default_suppressed || m_idx_selected < m_num_default_presets;

@@ -204,9 +204,15 @@ public:
 	bool                get_variant(const std::string &vendor, const std::string &model, const std::string &variant) const;
 	void                set_variant(const std::string &vendor, const std::string &model, const std::string &variant, bool enable);
 	void                set_vendors(const AppConfig &from);
-	void 				set_vendors(const VendorMap &vendors) { m_vendors = vendors; m_dirty = true; }
-	void 				set_vendors(VendorMap &&vendors) { m_vendors = std::move(vendors); m_dirty = true; }
+	void 				set_vendors(const VendorMap &vendors) { m_vendors = vendors; m_transient_vendors.clear(); m_dirty = true; }
+	void 				set_vendors(VendorMap &&vendors) { m_vendors = std::move(vendors); m_transient_vendors.clear(); m_dirty = true; }
 	const VendorMap&    vendors() const { return m_vendors; }
+	// Vendor profiles mounted transiently for a project must never leak into OrcaSlicer.conf.
+	void                set_transient_vendors(const std::set<std::string> &vendors) { m_transient_vendors = vendors; }
+	bool                is_vendor_transient(const std::string &vendor) const
+	{
+		return m_transient_vendors.find(vendor) != m_transient_vendors.end();
+	}
 
 	// Orca printer settings
     typedef std::map<std::string, nlohmann::json> MachineSettingMap;
@@ -396,6 +402,8 @@ private:
 
 	// Map of enabled vendors / models / variants
 	VendorMap                                                   m_vendors;
+	// Vendor ids which were only mounted in memory for the currently opened project.
+	std::set<std::string>                                       m_transient_vendors;
 
 	// Preset for each machine
 	MachineSettingMap											m_printer_settings;

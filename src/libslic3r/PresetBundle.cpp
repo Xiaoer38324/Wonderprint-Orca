@@ -69,6 +69,110 @@ const char *PresetBundle::ORCA_DEFAULT_PRINTER_VARIANT = "0.4";
 const char *PresetBundle::ORCA_DEFAULT_FILAMENT = "Generic PLA @System";
 const char *PresetBundle::ORCA_FILAMENT_LIBRARY = "OrcaFilamentLibrary";
 
+namespace {
+
+// Append a project preset reference only once. The same name may be referenced both as the
+// project preset id and as its parent ("inherits") value.
+static void append_project_reference(std::vector<std::pair<Preset::Type, std::string>> &references,
+                                     std::set<std::string> &seen, Preset::Type type, const std::string &name)
+{
+    if (name.empty())
+        return;
+    const std::string key = std::to_string(int(type)) + "|" + name;
+    if (seen.insert(key).second)
+        references.emplace_back(type, name);
+}
+
+static bool vendor_json_list_has_name(const json &root, const char *list_key, const std::string &name)
+{
+    auto list_it = root.find(list_key);
+    if (list_it == root.end() || !list_it->is_array())
+        return false;
+    for (const auto &item : *list_it) {
+        if (!item.is_object())
+            continue;
+        auto name_it = item.find(BBL_JSON_KEY_NAME);
+        if (name_it != item.end() && name_it->is_string() && name_it->get<std::string>() == name)
+            return true;
+    }
+    return false;
+}
+
+// Score how well a vendor root JSON matches the project. A printer_model match is by far the
+// strongest signal; machine preset names are next, process/filament preset names last.
+static int match_project_vendor_json(const json &root, const std::string &printer_model,
+                                     const std::vector<std::string> &reference_names)
+{
+    if (!printer_model.empty() && vendor_json_list_has_name(root, BBL_JSON_KEY_MACHINE_MODEL_LIST, printer_model))
+        return 100;
+    int score = 0;
+    for (const std::string &name : reference_names) {
+        if (name.empty())
+            continue;
+        if (vendor_json_list_has_name(root, BBL_JSON_KEY_MACHINE_LIST, name))
+            score = std::max(score, 30);
+        else if (vendor_json_list_has_name(root, BBL_JSON_KEY_PROCESS_LIST, name) ||
+                 vendor_json_list_has_name(root, BBL_JSON_KEY_FILAMENT_LIST, name))
+            score = std::max(score, 10);
+    }
+    return score;
+}
+
+// Find a vendor profile inside resources/profiles first and the installed system directory
+// second. The vendor need not be activated in AppConfig.
+static bool find_project_vendor_profile(const std::string &printer_model,
+                                        const std::vector<std::string> &reference_names,
+                                        std::string &vendor_id, std::string &vendor_profile_dir)
+{
+    const std::vector<std::string> search_dirs = {
+        (boost::filesystem::path(resources_dir()) / "profiles").make_preferred().string(),
+        (boost::filesystem::path(data_dir()) / PRESET_SYSTEM_DIR).make_preferred().string(),
+    };
+    int          best_score = 0;
+    std::string  best_vendor_id;
+    std::string  best_dir;
+    for (const std::string &dir_path : search_dirs) {
+        boost::filesystem::path dir(dir_path);
+        if (!boost::filesystem::is_directory(dir))
+            continue;
+        for (const auto &entry : boost::filesystem::directory_iterator(dir)) {
+            const std::string file_path = entry.path().string();
+            if (!Slic3r::is_json_file(file_path))
+                continue;
+            std::string candidate_id = entry.path().filename().string();
+            candidate_id.erase(candidate_id.size() - 5);
+            json root;
+            try {
+                boost::nowide::ifstream ifs(file_path);
+                if (!ifs.good())
+                    continue;
+                ifs >> root;
+            } catch (...) {
+                continue;
+            }
+            const int score = match_project_vendor_json(root, printer_model, reference_names);
+            if (score > best_score) {
+                best_score   = score;
+                best_vendor_id = candidate_id;
+                best_dir = dir_path;
+                if (best_score >= 100) {
+                    vendor_id          = best_vendor_id;
+                    vendor_profile_dir = best_dir;
+                    return true;
+                }
+            }
+        }
+    }
+    if (best_score > 0) {
+        vendor_id          = best_vendor_id;
+        vendor_profile_dir = best_dir;
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 static size_t default_filament_count_for_printer(const Preset &printer)
 {
     const auto *default_filaments = printer.config.option<ConfigOptionStrings>("default_filament_profile");
@@ -442,6 +546,392 @@ void PresetBundle::reset(bool delete_files)
     this->obsolete_presets.printers.clear();
 }
 
+PresetCollection* PresetBundle::preset_collection_for_type(Preset::Type type)
+{
+    switch (type) {
+    case Preset::TYPE_PRINT:        return &this->prints;
+    case Preset::TYPE_SLA_PRINT:    return &this->sla_prints;
+    case Preset::TYPE_FILAMENT:     return &this->filaments;
+    case Preset::TYPE_SLA_MATERIAL: return &this->sla_materials;
+    case Preset::TYPE_PRINTER:      return &this->printers;
+    default:                        return nullptr;
+    }
+}
+
+const PresetCollection* PresetBundle::preset_collection_for_type(Preset::Type type) const
+{
+    return const_cast<PresetBundle*>(this)->preset_collection_for_type(type);
+}
+
+bool PresetBundle::is_project_preset_reference_resolved(Preset::Type type, const std::string &name) const
+{
+    if (name.empty())
+        return true;
+    const PresetCollection *collection = this->preset_collection_for_type(type);
+    if (collection == nullptr)
+        return false;
+    if (const_cast<PresetCollection*>(collection)->find_preset(name, false, true) != nullptr)
+        return true;
+    // System presets may have been renamed; the renamed map is updated together with the
+    // preset collections in update_system_maps().
+    return collection->get_preset_name_renamed(name) != nullptr;
+}
+
+void PresetBundle::add_transient_system_preset(PresetCollection &collection, const Preset &source, const VendorProfile *vendor)
+{
+    if (source.name.empty() || collection.find_preset(source.name, false, true) != nullptr)
+        return;
+
+    auto &presets = collection.m_presets;
+    auto  it      = collection.find_preset_internal(source.name);
+    if (it != presets.end() && it->name == source.name)
+        return;
+
+    Preset preset       = source;
+    preset.vendor       = vendor;
+    preset.is_default   = false;
+    preset.is_system    = true;
+    preset.is_external  = false;
+    preset.is_project_embedded = false;
+    preset.is_transient = true;
+    preset.is_visible   = false;
+    preset.is_dirty     = false;
+    preset.loading_substitutions = nullptr;
+
+    const size_t insert_idx = size_t(it - presets.begin());
+    if (collection.m_idx_selected != size_t(-1) && collection.m_idx_selected >= insert_idx)
+        ++collection.m_idx_selected;
+    presets.emplace(it, std::move(preset));
+
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": mounted transient system preset \"" << source.name
+                            << "\" (" << Preset::get_type_string(collection.type()) << "), vendor "
+                            << (vendor ? vendor->id : std::string("<synthetic>"));
+}
+
+void PresetBundle::add_synthetic_parent_preset(PresetCollection &collection, const std::string &name,
+                                               Preset::Type type, PrinterTechnology printer_technology)
+{
+    if (name.empty() || collection.find_preset(name, false, true) != nullptr)
+        return;
+
+    // A completely unknown vendor has no JSON definition. Build a virtual system parent
+    // from the default template of the same technology so that the project preset still has
+    // a valid reference baseline and a non-empty dirty diff.
+    Preset synthetic(type, name, false);
+    if (type == Preset::TYPE_PRINTER) {
+        synthetic.config = this->printers.default_preset(0).config;
+        synthetic.printer_technology_ref() = printer_technology;
+    } else {
+        synthetic.config = collection.default_preset().config;
+    }
+    synthetic.is_system    = true;
+    synthetic.is_transient = true;
+    synthetic.vendor       = nullptr;
+    synthetic.inherits().clear();
+
+    BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": no vendor definition found for project preset \""
+                               << name << "\" (" << Preset::get_type_string(type)
+                               << "), synthesizing a transient parent from the default template";
+    this->add_transient_system_preset(collection, synthetic, nullptr);
+}
+
+void PresetBundle::ensure_project_references_resolved(const std::string &printer_model,
+                                                      const std::vector<std::pair<Preset::Type, std::string>> &references,
+                                                      bool try_load_vendor, bool synthesize_missing,
+                                                      PrinterTechnology printer_technology)
+{
+    if (references.empty())
+        return;
+
+    std::vector<std::pair<Preset::Type, std::string>> missing;
+    for (const auto &reference : references) {
+        if (reference.second.empty() || this->is_project_preset_reference_resolved(reference.first, reference.second))
+            continue;
+        if (std::find(missing.begin(), missing.end(), reference) == missing.end())
+            missing.push_back(reference);
+    }
+    if (missing.empty())
+        return;
+
+    if (try_load_vendor) {
+        std::vector<std::string> reference_names;
+        reference_names.reserve(missing.size());
+        for (const auto &reference : missing)
+            reference_names.emplace_back(reference.second);
+
+        std::string vendor_id, vendor_profile_dir;
+        if (find_project_vendor_profile(printer_model, reference_names, vendor_id, vendor_profile_dir)) {
+            auto vendor_it = this->vendors.find(vendor_id);
+            // A resident vendor already has all of its system presets loaded. Only vendor
+            // profiles that are absent (or only transiently mounted) are loaded on demand.
+            if (vendor_it == this->vendors.end() || vendor_it->second.transient) {
+                try {
+                    PresetBundle vendor_bundle;
+                    vendor_bundle.load_vendor_configs_from_json(vendor_profile_dir, vendor_id, PresetBundle::LoadSystem,
+                                                                ForwardCompatibilitySubstitutionRule::EnableSilent, this);
+                    auto loaded_vendor_it = vendor_bundle.vendors.find(vendor_id);
+                    if (loaded_vendor_it != vendor_bundle.vendors.end()) {
+                        if (vendor_it == this->vendors.end()) {
+                            VendorProfile profile = loaded_vendor_it->second;
+                            profile.transient = true;
+                            vendor_it = this->vendors.emplace(vendor_id, std::move(profile)).first;
+                        }
+                        const VendorProfile *vendor = &vendor_it->second;
+                        bool                 added  = false;
+                        for (const auto &reference : missing) {
+                            if (this->is_project_preset_reference_resolved(reference.first, reference.second))
+                                continue;
+                            PresetCollection *source_collection = vendor_bundle.preset_collection_for_type(reference.first);
+                            PresetCollection *target_collection = this->preset_collection_for_type(reference.first);
+                            if (source_collection == nullptr || target_collection == nullptr)
+                                continue;
+                            Preset *source = source_collection->find_preset(reference.second, false, true);
+                            if (source == nullptr)
+                                source = source_collection->find_preset2(reference.second, false);
+                            if (source == nullptr)
+                                continue;
+                            this->add_transient_system_preset(*target_collection, *source, vendor);
+                            added = true;
+                        }
+                        if (added)
+                            this->update_system_maps();
+                    }
+                } catch (const std::exception &err) {
+                    BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": failed to mount transient vendor \""
+                                               << vendor_id << "\" for project: " << err.what();
+                }
+            }
+        }
+    }
+
+    if (synthesize_missing) {
+        for (const auto &reference : missing) {
+            if (this->is_project_preset_reference_resolved(reference.first, reference.second))
+                continue;
+            PresetCollection *target_collection = this->preset_collection_for_type(reference.first);
+            if (target_collection == nullptr)
+                continue;
+            this->add_synthetic_parent_preset(*target_collection, reference.second, reference.first, printer_technology);
+        }
+        this->update_system_maps();
+    }
+}
+
+void PresetBundle::ensure_project_vendor_profiles_from_config(const DynamicPrintConfig &project_config)
+{
+    const PrinterTechnology printer_technology = Preset::printer_technology(project_config);
+    const Preset::Type      print_type         = (printer_technology == ptSLA) ? Preset::TYPE_SLA_PRINT : Preset::TYPE_PRINT;
+    const Preset::Type      filament_type      = (printer_technology == ptSLA) ? Preset::TYPE_SLA_MATERIAL : Preset::TYPE_FILAMENT;
+    const std::string       printer_model      = project_config.has("printer_model") ?
+                                                     project_config.opt_string("printer_model") : std::string();
+
+    std::vector<std::pair<Preset::Type, std::string>> original_references;
+    std::vector<std::pair<Preset::Type, std::string>> parent_references;
+    std::set<std::string>                             seen_original, seen_parent;
+
+    // Settings ids identify the project's own presets. The printer/print/filament preset
+    // names stored by the project are the system parent names that must be available.
+    if (printer_technology == ptSLA) {
+        if (project_config.has("sla_print_settings_id"))
+            append_project_reference(original_references, seen_original, Preset::TYPE_SLA_PRINT,
+                                     project_config.opt_string("sla_print_settings_id"));
+        if (project_config.has("sla_material_settings_id"))
+            append_project_reference(original_references, seen_original, Preset::TYPE_SLA_MATERIAL,
+                                     project_config.opt_string("sla_material_settings_id"));
+    } else {
+        if (project_config.has("print_settings_id"))
+            append_project_reference(original_references, seen_original, Preset::TYPE_PRINT,
+                                     project_config.opt_string("print_settings_id"));
+        if (const auto *filament_settings = project_config.option<ConfigOptionStrings>("filament_settings_id")) {
+            for (const std::string &name : filament_settings->values)
+                append_project_reference(original_references, seen_original, Preset::TYPE_FILAMENT, name);
+        }
+    }
+    if (project_config.has("printer_settings_id"))
+        append_project_reference(original_references, seen_original, Preset::TYPE_PRINTER,
+                                 project_config.opt_string("printer_settings_id"));
+
+    // inherits_group layout: [print (or sla_print), filament_1 ... filament_n (or sla_material), printer].
+    if (const auto *inherits_group = project_config.option<ConfigOptionStrings>("inherits_group")) {
+        const std::vector<std::string> &values = inherits_group->values;
+        for (size_t i = 0; i < values.size(); ++ i) {
+            if (values[i].empty())
+                continue;
+            Preset::Type type = filament_type;
+            if (i == 0)
+                type = print_type;
+            else if (i + 1 == values.size())
+                type = Preset::TYPE_PRINTER;
+            append_project_reference(parent_references, seen_parent, type, values[i]);
+        }
+    }
+
+    std::set<Preset::Type> types_with_original;
+    for (const auto &reference : original_references)
+        types_with_original.insert(reference.first);
+
+    // Do not scan the profile index when every project preset already has a valid parent.
+    // This keeps the common case of a project from an activated vendor scan-free.
+    bool needs_mount = false;
+    for (const auto &reference : original_references) {
+        if (this->is_project_preset_reference_resolved(reference.first, reference.second))
+            continue;
+        bool has_resolved_parent = false;
+        for (const auto &parent : parent_references) {
+            if (parent.first == reference.first &&
+                this->is_project_preset_reference_resolved(parent.first, parent.second)) {
+                has_resolved_parent = true;
+                break;
+            }
+        }
+        if (!has_resolved_parent) {
+            needs_mount = true;
+            break;
+        }
+    }
+    if (!needs_mount) {
+        for (const auto &reference : parent_references) {
+            if (types_with_original.find(reference.first) != types_with_original.end())
+                continue;
+            if (!this->is_project_preset_reference_resolved(reference.first, reference.second)) {
+                needs_mount = true;
+                break;
+            }
+        }
+    }
+    if (!needs_mount)
+        return;
+
+    // First try to mount the real vendor system presets for every referenced name.
+    std::vector<std::pair<Preset::Type, std::string>> all_references;
+    std::set<std::string>                             seen_all;
+    for (const auto &reference : original_references)
+        append_project_reference(all_references, seen_all, reference.first, reference.second);
+    for (const auto &reference : parent_references)
+        append_project_reference(all_references, seen_all, reference.first, reference.second);
+    this->ensure_project_references_resolved(printer_model, all_references, true, false, printer_technology);
+
+    // Fallback for projects with no vendor JSON definition: synthesize a baseline parent for
+    // each still unresolved project preset, unless a real parent of the same type is already
+    // available (for example a user preset inheriting a mounted system parent).
+    std::vector<std::pair<Preset::Type, std::string>> synthetic_references;
+    std::set<std::string>                             seen_synthetic;
+    for (const auto &reference : original_references) {
+        if (this->is_project_preset_reference_resolved(reference.first, reference.second))
+            continue;
+        bool has_resolved_parent = false;
+        for (const auto &parent : parent_references) {
+            if (parent.first == reference.first &&
+                this->is_project_preset_reference_resolved(parent.first, parent.second)) {
+                has_resolved_parent = true;
+                break;
+            }
+        }
+        if (!has_resolved_parent)
+            append_project_reference(synthetic_references, seen_synthetic, reference.first, reference.second);
+    }
+    // If a project has no explicit settings id for a type, still provide the parent the
+    // embedded presets would look up.
+    for (const auto &reference : parent_references) {
+        if (types_with_original.find(reference.first) != types_with_original.end())
+            continue;
+        if (!this->is_project_preset_reference_resolved(reference.first, reference.second))
+            append_project_reference(synthetic_references, seen_synthetic, reference.first, reference.second);
+    }
+    if (!synthetic_references.empty())
+        this->ensure_project_references_resolved(printer_model, synthetic_references, false, true, printer_technology);
+}
+
+void PresetBundle::ensure_project_vendor_profiles_from_presets(const std::vector<Preset*> &project_presets)
+{
+    std::vector<std::pair<Preset::Type, std::string>> parent_references;
+    std::set<std::string>                             seen_parent;
+    std::string                                       printer_model;
+    PrinterTechnology                                 printer_technology = ptFFF;
+
+    for (const Preset *preset : project_presets) {
+        if (preset == nullptr)
+            continue;
+        if (printer_model.empty() && preset->config.has("printer_model"))
+            printer_model = preset->config.opt_string("printer_model");
+        if (preset->config.has("printer_technology") &&
+            preset->config.option<ConfigOptionEnumGeneric>("printer_technology")->value == ptSLA)
+            printer_technology = ptSLA;
+        if (preset->type == Preset::TYPE_SLA_PRINT || preset->type == Preset::TYPE_SLA_MATERIAL)
+            printer_technology = ptSLA;
+        const std::string &inherits = preset->inherits();
+        if (!inherits.empty())
+            append_project_reference(parent_references, seen_parent, preset->type, inherits);
+    }
+
+    if (parent_references.empty())
+        return;
+    // Project embedded presets only store their diff. Mounting the real system parent (or a
+    // default baseline for unknown vendors) is required before their config can be expanded.
+    this->ensure_project_references_resolved(printer_model, parent_references, true, true, printer_technology);
+}
+
+void PresetBundle::clear_transient_vendor_profiles()
+{
+    if (this->calibrate_printer != nullptr && this->calibrate_printer->is_transient)
+        this->calibrate_printer = nullptr;
+    for (auto it = this->calibrate_filaments.begin(); it != this->calibrate_filaments.end();) {
+        if (*it != nullptr && (*it)->is_transient)
+            it = this->calibrate_filaments.erase(it);
+        else
+            ++it;
+    }
+
+    bool any_reselected = false;
+    bool removed_any    = false;
+    auto remove_transient = [&any_reselected, &removed_any](PresetCollection &collection) {
+        bool      selected_removed = false;
+        auto     &presets          = collection.m_presets;
+        for (auto it = presets.begin(); it != presets.end();) {
+            if (!it->is_transient) {
+                ++it;
+                continue;
+            }
+            removed_any = true;
+            const size_t idx = size_t(it - presets.begin());
+            if (collection.m_idx_selected == idx) {
+                collection.m_idx_selected = size_t(-1);
+                selected_removed          = true;
+            } else if (collection.m_idx_selected != size_t(-1) && collection.m_idx_selected > idx) {
+                --collection.m_idx_selected;
+            }
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": removing transient preset \"" << it->name
+                                    << "\" (" << Preset::get_type_string(collection.type()) << ")";
+            it = presets.erase(it);
+        }
+        if (selected_removed) {
+            collection.select_preset(collection.first_visible_idx());
+            any_reselected = true;
+        }
+    };
+    remove_transient(this->printers);
+    remove_transient(this->prints);
+    remove_transient(this->sla_prints);
+    remove_transient(this->filaments);
+    remove_transient(this->sla_materials);
+
+    for (auto it = this->vendors.begin(); it != this->vendors.end();) {
+        if (it->second.transient) {
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": removing transient vendor profile \"" << it->first << "\"";
+            removed_any = true;
+            it = this->vendors.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (removed_any)
+        this->update_system_maps();
+    if (any_reselected) {
+        this->update_multi_material_filament_presets();
+        this->update_compatible(PresetSelectCompatibleType::Never);
+    }
+}
+
 void PresetBundle::setup_directories()
 {
     boost::filesystem::path data_dir = boost::filesystem::path(Slic3r::data_dir());
@@ -724,6 +1214,11 @@ PresetsConfigSubstitutions PresetBundle::load_project_embedded_presets(std::vect
     std::string errors_cummulative;
 
     BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(" enter, substitution_rule %1%, preset toltal count %2%")%substitution_rule% project_presets.size();
+    // The embedded presets are diffs against system parents. If the project comes from a
+    // vendor that is not activated locally, mount those parents in memory before expanding
+    // the embedded presets, otherwise every embedded preset would be skipped.
+    if (! project_presets.empty())
+        this->ensure_project_vendor_profiles_from_presets(project_presets);
     try {
         this->prints.load_project_embedded_presets(project_presets, PRESET_PRINT_NAME, substitutions, substitution_rule);
     } catch (const std::runtime_error &err) {
@@ -809,6 +1304,10 @@ void PresetBundle::reset_project_embedded_presets()
     }
 
     //this->update_multi_material_filament_presets();
+
+    // Drop the vendor profiles/parents that were mounted only for the project which is
+    // being closed, so they cannot linger in the resident printer list.
+    this->clear_transient_vendor_profiles();
 
     //update filament_presets
     for (size_t i = 0; i < filament_presets.size(); ++ i)
@@ -2237,6 +2736,33 @@ void PresetBundle::export_selections(AppConfig &config)
 {
 	assert(this->printers.get_edited_preset().printer_technology() != ptFFF || filament_presets.size() >= 1);
 	//assert(this->printers.get_edited_preset().printer_technology() != ptFFF || filament_presets.size() > 1 || filaments.get_selected_preset_name() == filament_presets.front());
+    // Remember which vendor profiles are only mounted in memory for the current project so
+    // AppConfig::save() can never persist their [vendor:XXX] sections.
+    std::set<std::string> transient_vendors;
+    for (const auto &vendor : this->vendors)
+        if (vendor.second.transient)
+            transient_vendors.insert(vendor.first);
+    config.set_transient_vendors(transient_vendors);
+
+    // Do not persist a printer preset which only exists transiently for the opened project.
+    // Keeping the previous resident selection avoids leaving a dangling printer name in
+    // OrcaSlicer.conf after the project is closed or the application restarts.
+    const Preset                 &selected_printer                  = this->printers.get_selected_preset();
+    const PresetWithVendorProfile selected_printer_with_vendor_profile =
+        this->printers.get_preset_with_vendor_profile(selected_printer);
+    bool selected_uses_transient_parent = false;
+    for (const Preset *parent = this->printers.get_preset_parent(selected_printer);
+         parent != nullptr && ! selected_uses_transient_parent;
+         parent = this->printers.get_preset_parent(*parent))
+        selected_uses_transient_parent = parent->is_transient;
+    if (selected_printer.is_transient ||
+        selected_uses_transient_parent ||
+        (selected_printer_with_vendor_profile.vendor != nullptr && selected_printer_with_vendor_profile.vendor->transient)) {
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": skip persisting selections for transient printer \""
+                                << selected_printer.name << "\"";
+        return;
+    }
+
     config.clear_section("presets");
     auto printer_name = printers.get_selected_preset_name();
     config.set("presets", PRESET_PRINTER_NAME, printer_name);
@@ -3578,6 +4104,11 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
 
     //BBS: add config related logs
     BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": , name_or_path %1%, is_external %2%, num_filaments %3%") % name_or_path % is_external % num_filaments;
+    if (is_external)
+        // The project may reference a vendor which is not activated in AppConfig. Mount its
+        // VendorProfile and system parent presets in memory so the external presets still
+        // resolve their inheritance chain and produce a correct dirty diff.
+        this->ensure_project_vendor_profiles_from_config(config);
     // Make a copy of the "compatible_machine_expression_group" and "inherits_group" vectors, which
     // accumulate values over all presets (print, filaments, printers).
     // These values will be distributed into their particular presets when loading.

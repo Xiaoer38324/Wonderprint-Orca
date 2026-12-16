@@ -913,6 +913,8 @@ void AppConfig::save()
 
     // Write vendor sections
     for (const auto& vendor : m_vendors) {
+        if (is_vendor_transient(vendor.first))
+            continue;
         size_t size_sum = 0;
         for (const auto& model : vendor.second) { size_sum += model.second.size(); }
         if (size_sum == 0) { continue; }
@@ -1136,6 +1138,8 @@ void AppConfig::save()
 	}
     // Write vendor sections
     for (const auto &vendor : m_vendors) {
+        if (is_vendor_transient(vendor.first))
+            continue;
         size_t size_sum = 0;
         for (const auto &model : vendor.second) { size_sum += model.second.size(); }
         if (size_sum == 0) { continue; }
@@ -1196,6 +1200,8 @@ bool AppConfig::get_variant(const std::string &vendor, const std::string &model,
 void AppConfig::set_variant(const std::string &vendor, const std::string &model, const std::string &variant, bool enable)
 {
     if (enable) {
+        // A vendor explicitly enabled by the user is no longer considered transient.
+        m_transient_vendors.erase(vendor);
         if (get_variant(vendor, model, variant)) { return; }
         m_vendors[vendor][model].insert(variant);
     } else {
@@ -1214,6 +1220,7 @@ void AppConfig::set_variant(const std::string &vendor, const std::string &model,
 void AppConfig::set_vendors(const AppConfig &from)
 {
     m_vendors = from.m_vendors;
+    m_transient_vendors.clear();
     m_dirty = true;
 }
 
