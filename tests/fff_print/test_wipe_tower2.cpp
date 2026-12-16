@@ -2511,6 +2511,55 @@ TEST_CASE("WipeTower2 local-Z toolchanges without nominal toolchanges attach out
         REQUIRE(res[2][0].initial_tool == 0);
         REQUIRE(res[2][0].new_tool == 1);
     }
+
+    SECTION("local_z multi-period silent middle layer keeps wipe tower Z continuous")
+    {
+        PrintConfig config = make_test_print_config({0.4, 0.4}, false);
+        config.prime_tower_width.value = 24.0;
+        config.wipe_tower_no_sparse_layers.value = false;
+        PrintRegionConfig rc = make_test_region_config();
+
+        WipeTower2 wt(config, rc, 0, Vec3d::Zero(), make_wiping_matrix(2, 30.f), 0);
+        wt.set_extruder(0, config);
+        wt.set_extruder(1, config);
+        wt.set_tower_nozzle_diameter(0.4f);
+        wt.set_use_bambu_blocks(true);
+        wt.set_tower_grid_reference_nozzle(0.4f);
+        wt.set_tower_grid_layer_height(0.2f);
+
+        // Layer 0 (0.2): tool 0; Layer 1 (0.4): Local-Z 0->1; Layers 2..3 (0.6, 0.8): silent middle layers; Layer 4 (1.0): Local-Z 1->0.
+        wt.plan_toolchange(0.2f, 0.2f, 0, 0, 0.f);
+        wt.plan_toolchange(0.4f, 0.2f, 0, 0, 0.f);
+        wt.plan_local_z_toolchange(0.4f, 0.2f, 0, 1, 30.f);
+        wt.plan_toolchange(0.6f, 0.2f, 1, 1, 0.f);
+        wt.plan_toolchange(0.8f, 0.2f, 1, 1, 0.f);
+        wt.plan_toolchange(1.0f, 0.2f, 1, 1, 0.f);
+        wt.plan_local_z_toolchange(1.0f, 0.2f, 1, 0, 30.f);
+
+        std::vector<std::vector<WipeTower::ToolChangeResult>> res, lz_res;
+        wt.generate(res, lz_res);
+        REQUIRE(res.size() == 5);
+        REQUIRE(lz_res.size() == 5);
+
+        REQUIRE(lz_res[1].size() == 1);
+        REQUIRE(lz_res[1][0].initial_tool == 0);
+        REQUIRE(lz_res[1][0].new_tool == 1);
+
+        REQUIRE(lz_res[4].size() == 1);
+        REQUIRE(lz_res[4][0].initial_tool == 1);
+        REQUIRE(lz_res[4][0].new_tool == 0);
+
+        // Silent middle layers (indices 2 and 3) must still emit wipe tower geometry at consecutive 0.2mm Z steps.
+        REQUIRE(!res[2].empty());
+        REQUIRE(!res[3].empty());
+        for (size_t i = 0; i < 5; ++i) {
+            const float expected_z = 0.2f * float(i + 1);
+            if (!res[i].empty())
+                REQUIRE(res[i].front().print_z == Catch::Approx(expected_z));
+            if (!lz_res[i].empty())
+                REQUIRE(lz_res[i].front().print_z == Catch::Approx(expected_z));
+        }
+    }
 }
 
 TEST_CASE("WipeTower2 dissimilar rear fill uses fast inside speed and a slow solid anchor-bead entry", "[WipeTower2]")

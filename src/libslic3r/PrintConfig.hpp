@@ -1280,8 +1280,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     // Orca: Local-Z mixed filament sublayer splitting.
     ((ConfigOptionFloat,               mixed_color_layer_height_a))
     ((ConfigOptionFloat,               mixed_color_layer_height_b))
-    ((ConfigOptionFloat,               mixed_filament_height_lower_bound))
-    ((ConfigOptionFloat,               mixed_filament_height_upper_bound))
+    ((ConfigOptionFloat,               mixed_filament_safe_local_layer_height))
+    ((ConfigOptionBool,                mixed_filament_local_z_continuous_step))
     ((ConfigOptionBool,                dithering_local_z_mode))
     ((ConfigOptionBool,                dithering_local_z_whole_objects))
     ((ConfigOptionBool,                dithering_local_z_infill))

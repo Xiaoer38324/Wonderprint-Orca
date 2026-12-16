@@ -9,6 +9,7 @@
 #include "Flow.hpp"
 #include "Geometry/ConvexHull.hpp"
 #include "I18N.hpp"
+#include "LocalZCycleSolver.hpp"
 #include "ShortestPath.hpp"
 #include "Thread.hpp"
 #include "Time.hpp"
@@ -236,8 +237,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "bed_temperature_formula",
         "filament_notes",
         "process_notes",
-        "printer_notes",
-        "dithering_local_z_infill"
+        "printer_notes"
     };
 
     static std::unordered_set<std::string> steps_ignore;
@@ -286,8 +286,11 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "precise_z_height"
             || opt_key == "mixed_color_layer_height_a"
             || opt_key == "mixed_color_layer_height_b"
-            || opt_key == "mixed_filament_height_lower_bound"
-            || opt_key == "mixed_filament_height_upper_bound"
+            || opt_key == "mixed_filament_safe_local_layer_height"
+            || opt_key == "mixed_filament_local_z_continuous_step"
+            || opt_key == "dithering_local_z_mode"
+            || opt_key == "dithering_local_z_whole_objects"
+            || opt_key == "dithering_local_z_direct_multicolor"
             // Spiral Vase forces different kind of slicing than the normal model:
             // In Spiral Vase mode, holes are closed and only the largest area contour is kept at each layer.
             // Therefore toggling the Spiral Vase on / off requires complete reslicing.
@@ -381,6 +384,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "purge_in_prime_tower"
             || opt_key == "z_offset"
             || opt_key == "support_multi_bed_types"
+            || opt_key == "dithering_local_z_infill"
             ) {
             steps.emplace_back(psWipeTower);
             steps.emplace_back(psSkirtBrim);
@@ -1401,29 +1405,103 @@ StringObjectException Print::validate(StringObjectException *warning, Polygons* 
                 nozzle_diameters.push_back(nozzle_diameter_for_filament(m_full_print_config, unsigned(i + 1)));
 
             std::vector<unsigned int> used_virtual_filaments;
+            std::map<unsigned int, std::vector<const PrintObject *>> objects_by_virtual_id;
             for (const PrintObject *object : m_objects) {
                 const ModelObject *model_object = object->model_object();
                 if (model_object == nullptr)
                     continue;
                 for (const ModelVolume *volume : model_object->volumes)
                     for (int extruder_id : volume->get_extruders())
-                        if (extruder_id > int(physical_count))
+                        if (extruder_id > int(physical_count)) {
                             used_virtual_filaments.emplace_back(unsigned(extruder_id));
+                            objects_by_virtual_id[unsigned(extruder_id)].push_back(object);
+                        }
             }
             sort_remove_duplicates(used_virtual_filaments);
 
-            const std::vector<MixedFilament> &mixed_filaments = m_mixed_filament_mgr.mixed_filaments();
+            const bool local_z_active = !m_config.spiral_mode.value &&
+                                        m_mixed_filament_mgr.local_z_gradient_enabled(m_config.dithering_local_z_mode.value);
+            const bool   multi_diameter  = this->uses_multiple_nozzle_diameters();
+            const bool   continuous_step = m_config.mixed_filament_local_z_continuous_step.value;
+            const double safe_local_h    = double(m_config.mixed_filament_safe_local_layer_height.value);
+            const double preferred_a     = std::max(0.0, double(m_config.mixed_color_layer_height_a.value));
+            const double preferred_b     = std::max(0.0, double(m_config.mixed_color_layer_height_b.value));
+
             for (unsigned int virtual_id : used_virtual_filaments) {
-                const size_t index = size_t(virtual_id) - physical_count - 1;
-                if (index >= mixed_filaments.size())
+                const MixedFilament *mf_ptr = m_mixed_filament_mgr.mixed_filament_from_id(virtual_id, physical_count);
+                if (mf_ptr == nullptr)
                     continue;
-                const MixedFilament &mf = mixed_filaments[index];
+                const MixedFilament &mf = *mf_ptr;
                 if (! mf.enabled || mf.deleted)
                     continue;
                 if (mixed_filament_mixes_nozzle_diameters(mf, nozzle_diameters))
                     return { L("Color Mixing rows cannot combine filaments printed with different nozzle diameters. "
                                "Please select filaments that use the same nozzle size."),
                              nullptr, "mixed_filament_definitions" };
+
+                if (local_z_active && is_simple_gradient(mf) &&
+                    mf.component_a >= 1 && mf.component_a <= physical_count &&
+                    mf.component_b >= 1 && mf.component_b <= physical_count) {
+                    const NozzleLayerHeightBounds bounds =
+                        nozzle_layer_height_bounds(m_config, mf.component_a, mf.component_b, multi_diameter);
+                    const double eff_h_min =
+                        LocalZCycleSolver::effective_min_layer_height(safe_local_h, bounds.min_height);
+                    if (safe_local_h < -LocalZCycleSolver::kHeightEpsilon ||
+                        eff_h_min > bounds.max_height + LocalZCycleSolver::kHeightEpsilon) {
+                        return { L("Unable to find a valid Local-Z layer height. Please check the safe local layer height, base layer height, or nozzle configuration."),
+                                 nullptr, "mixed_filament_safe_local_layer_height" };
+                    }
+                    if (preferred_a > LocalZCycleSolver::kHeightEpsilon || preferred_b > LocalZCycleSolver::kHeightEpsilon) {
+                        double row_nozzle = double(nozzle_diameter_for_filament(m_config, mf.component_a));
+                        if (row_nozzle <= EPSILON)
+                            row_nozzle = double(nozzle_diameter_for_filament(m_config, mf.component_b));
+                        for (const PrintObject *obj : objects_by_virtual_id[virtual_id]) {
+                            const double sliced_lh = obj->slicing_parameters().valid
+                                ? obj->slicing_parameters().layer_height
+                                : obj->compute_slicing_parameters(m_single_diameter_layering_nozzle).layer_height;
+                            double unit_lh       = sliced_lh;
+                            int    nominal_steps = local_z_base_grid_subdivision(row_nozzle);
+                            if (multi_diameter) {
+                                double min_nozzle = layer_grid_nozzle_diameter(this->full_print_config());
+                                if (min_nozzle <= EPSILON)
+                                    min_nozzle = row_nozzle;
+                                const size_t band_size =
+                                    adaptive_layer_band_size(row_nozzle, min_nozzle, sliced_lh);
+                                nominal_steps = int(std::max<size_t>(1, band_size));
+                                unit_lh       = double(band_size) * sliced_lh;
+                            }
+                            double fixed_ratio_a = 0.0;
+                            if (resolve_fixed_cadence_ratio(preferred_a, preferred_b, unit_lh, fixed_ratio_a) != LocalZCadenceKind::FixedCadenceValid) {
+                                return { L("Unable to find a valid Local-Z layer height. Please check the safe local layer height, base layer height, or nozzle configuration."),
+                                         nullptr, "mixed_filament_safe_local_layer_height" };
+                            }
+                            LocalZCycleInput input;
+                            input.base_layer_height       = unit_lh;
+                            input.ratio_a                 = fixed_ratio_a;
+                            input.nozzle_min_layer_height = bounds.min_height;
+                            input.nozzle_max_layer_height = bounds.max_height;
+                            input.safe_local_layer_height = safe_local_h;
+                            input.max_period_layers       = LocalZCycleSolver::kDefaultMaxPeriodLayers;
+                            bool solved = false;
+                            if (continuous_step) {
+                                const double max_period_h = double(LocalZCycleSolver::kDefaultMaxPeriodLayers) * unit_lh;
+                                solved = LocalZCycleSolver::solve_continuous(input, max_period_h, max_period_h).status ==
+                                    LocalZCycleStatus::Solved;
+                            } else {
+                                const double              step_h = unit_lh / double(std::max(1, nominal_steps));
+                                const size_t              total  = size_t(LocalZCycleSolver::kDefaultMaxPeriodLayers) * size_t(std::max(1, nominal_steps));
+                                const std::vector<double> step_hs(total, step_h);
+                                const std::vector<double> step_rs(total, fixed_ratio_a);
+                                solved = LocalZCycleSolver::solve_stepped(input, step_hs, step_rs, nominal_steps).status ==
+                                    LocalZCycleStatus::Solved;
+                            }
+                            if (!solved) {
+                                return { L("Unable to find a valid Local-Z layer height. Please check the safe local layer height, base layer height, or nozzle configuration."),
+                                         nullptr, "mixed_filament_safe_local_layer_height" };
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -3839,7 +3917,7 @@ void Print::_make_wipe_tower()
             }
         }
         if (wiping_overrides_active) {
-            BOOST_LOG_TRIVIAL(info) << "Local-Z plans disabled: wiping overrides are active";
+            BOOST_LOG_TRIVIAL(info) << "[LocalZ-SliceResult] Local-Z plans disabled: wiping overrides are active";
             for (PrintObject *object : m_objects)
                 object->clear_local_z_plan();
         }

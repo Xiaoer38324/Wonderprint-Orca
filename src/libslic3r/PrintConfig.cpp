@@ -2509,7 +2509,7 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Dithering cadence height A");
     def->category = L("Material");
     def->tooltip = L("Optional thickness of component A for one Local-Z pass. "
-                     "Set to 0 to derive the pass thickness from the mixed ratio and the Local-Z height bounds.");
+                     "Set to 0 to derive the pass thickness from the mixed ratio, safe local layer height, and nozzle printable layer height range.");
     def->sidetext = "mm";
     def->min = 0.;
     def->mode = comAdvanced;
@@ -2519,31 +2519,33 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Dithering cadence height B");
     def->category = L("Material");
     def->tooltip = L("Optional thickness of component B for one Local-Z pass. "
-                     "Set to 0 to derive the pass thickness from the mixed ratio and the Local-Z height bounds.");
+                     "Set to 0 to derive the pass thickness from the mixed ratio, safe local layer height, and nozzle printable layer height range.");
     def->sidetext = "mm";
     def->min = 0.;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0.0));
 
-    def = this->add("mixed_filament_height_lower_bound", coFloat);
-    def->label = L("Local-Z lower height bound");
+    def = this->add("mixed_filament_safe_local_layer_height", coFloat);
+    def->label = L("Safe local layer height");
     def->category = L("Material");
-    def->tooltip = L("Lower bound used when Local-Z mixed-filament dithering chooses per-color sublayer heights. "
-                     "Smaller values let Local-Z use thinner sublayers for a color when needed.");
+    def->tooltip = L("Minimum safe pass thickness allowed for a single Local-Z color-mixing pass (default 0.1 mm). "
+                     "When a single-layer split falls below this value, the slicer automatically merges multiple base layers and splits thick passes to preserve print stability. "
+                     "Set to 0 to disable the minimum pass thickness limit and ignore the nozzle's minimum layer height (allowing arbitrarily thin single-layer splits when printer precision permits). "
+                     "Modify with caution: lowering this value may cause uneven thin-layer extrusion or color swallowing by thicker adjacent layers (requiring very tight XY/Z calibration); "
+                     "raising this value lengthens the mixing period and makes surface banding more visible.");
     def->sidetext = "mm";
-    def->min = 0.01;
+    def->min = 0.0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(0.04));
+    def->set_default_value(new ConfigOptionFloat(0.1));
 
-    def = this->add("mixed_filament_height_upper_bound", coFloat);
-    def->label = L("Local-Z upper height bound");
+    def = this->add("mixed_filament_local_z_continuous_step", coBool);
+    def->label = L("Local-Z continuous stepping");
     def->category = L("Material");
-    def->tooltip = L("Upper bound used when Local-Z mixed-filament dithering chooses per-color sublayer heights. "
-                     "Larger values let Local-Z use thicker sublayers for a color when needed.");
-    def->sidetext = "mm";
-    def->min = 0.01;
+    def->tooltip = L("When disabled (default), Local-Z merges upward using the nozzle's multi-diameter base-grid step "
+                     "(nozzle_diameter / min(nozzle_diameter, 0.2) subdivision, e.g. 0.10 mm steps for a 0.4 mm nozzle at 0.20 mm layer height). "
+                     "When enabled, Local-Z computes the continuous minimum valid cycle height flush against the safe local layer height limit.");
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(0.16));
+    def->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("dithering_local_z_mode", coBool);
     def->label = L("Subdivide Mix Layer");
@@ -8155,6 +8157,7 @@ void PrintConfigDef::handle_legacy(t_config_option_key &opt_key, std::string &va
         "internal_bridge_support_thickness", "top_area_threshold", "reduce_wall_solid_infill","filament_load_time","filament_unload_time",
         "smooth_coefficient", "overhang_totally_speed", "silent_mode",
         "overhang_speed_classic",
+        "mixed_filament_height_lower_bound", "mixed_filament_height_upper_bound",
     };
 
     if (ignore.find(opt_key) != ignore.end()) {

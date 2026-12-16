@@ -314,22 +314,55 @@ TEST_CASE("Color Mixing print options are registered in Preset::print_options an
     };
 
     REQUIRE(has_key("dithering_local_z_infill"));
-    REQUIRE(has_key("mixed_filament_height_lower_bound"));
-    REQUIRE(has_key("mixed_filament_height_upper_bound"));
+    REQUIRE(has_key("mixed_filament_safe_local_layer_height"));
+    REQUIRE(has_key("mixed_filament_local_z_continuous_step"));
     REQUIRE(has_key("mixed_color_layer_height_a"));
     REQUIRE(has_key("mixed_color_layer_height_b"));
 
     PresetBundle bundle;
     const DynamicPrintConfig &cfg = bundle.prints.default_preset().config;
     REQUIRE(cfg.has("dithering_local_z_infill"));
-    REQUIRE(cfg.has("mixed_filament_height_lower_bound"));
-    REQUIRE(cfg.has("mixed_filament_height_upper_bound"));
+    REQUIRE(cfg.has("mixed_filament_safe_local_layer_height"));
+    REQUIRE(cfg.has("mixed_filament_local_z_continuous_step"));
     REQUIRE(cfg.has("mixed_color_layer_height_a"));
     REQUIRE(cfg.has("mixed_color_layer_height_b"));
 
     REQUIRE(cfg.opt_bool("dithering_local_z_infill") == true);
-    REQUIRE(cfg.opt_float("mixed_filament_height_lower_bound") == Catch::Approx(0.04));
-    REQUIRE(cfg.opt_float("mixed_filament_height_upper_bound") == Catch::Approx(0.16));
+    REQUIRE(cfg.opt_bool("mixed_filament_local_z_continuous_step") == false);
+    REQUIRE(cfg.opt_float("mixed_filament_safe_local_layer_height") == Catch::Approx(0.1));
     REQUIRE(cfg.opt_float("mixed_color_layer_height_a") == Catch::Approx(0.0));
     REQUIRE(cfg.opt_float("mixed_color_layer_height_b") == Catch::Approx(0.0));
+
+    const ConfigOptionDef *cont_def = print_config_def.get("mixed_filament_local_z_continuous_step");
+    REQUIRE(cont_def != nullptr);
+    REQUIRE(cont_def->mode == comAdvanced);
+}
+
+TEST_CASE("Legacy Local-Z height bound options are ignored on load", "[Config]")
+{
+    DynamicPrintConfig cfg;
+    ConfigSubstitutionContext ctx(ForwardCompatibilitySubstitutionRule::Enable);
+
+    t_config_option_key key_lo = "mixed_filament_height_lower_bound";
+    std::string val_lo = "0.04";
+    PrintConfigDef::handle_legacy(key_lo, val_lo);
+    REQUIRE(key_lo.empty());
+
+    t_config_option_key key_hi = "mixed_filament_height_upper_bound";
+    std::string val_hi = "0.16";
+    PrintConfigDef::handle_legacy(key_hi, val_hi);
+    REQUIRE(key_hi.empty());
+
+    REQUIRE_NOTHROW(cfg.set_deserialize("mixed_filament_height_lower_bound", "0.04", ctx));
+    REQUIRE_NOTHROW(cfg.set_deserialize("mixed_filament_height_upper_bound", "0.16", ctx));
+    REQUIRE_NOTHROW(cfg.set_deserialize("mixed_filament_safe_local_layer_height", "0.12", ctx));
+    REQUIRE_FALSE(cfg.has("mixed_filament_height_lower_bound"));
+    REQUIRE_FALSE(cfg.has("mixed_filament_height_upper_bound"));
+    REQUIRE(cfg.opt_float("mixed_filament_safe_local_layer_height") == Catch::Approx(0.12));
+
+    const ConfigOptionDef *safe_def = print_config_def.get("mixed_filament_safe_local_layer_height");
+    REQUIRE(safe_def != nullptr);
+    REQUIRE(safe_def->min == Catch::Approx(0.0));
+    REQUIRE_NOTHROW(cfg.set_deserialize("mixed_filament_safe_local_layer_height", "0", ctx));
+    REQUIRE(cfg.opt_float("mixed_filament_safe_local_layer_height") == Catch::Approx(0.0));
 }

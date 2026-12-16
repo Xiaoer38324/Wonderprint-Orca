@@ -17,6 +17,7 @@
 #include <boost/log/trivial.hpp>
 #include "nlohmann/json.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/LocalZCycleSolver.hpp"
 #include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
@@ -782,9 +783,15 @@ MixedFilamentDisplayContext build_mixed_filament_display_context(const std::vect
         return fallback;
     };
 
-    context.preview_settings.mixed_lower_bound    = std::max(0.01, double(get_mixed_float("mixed_filament_height_lower_bound", 0.04f)));
-    context.preview_settings.mixed_upper_bound    = std::max(context.preview_settings.mixed_lower_bound,
-                                                             double(get_mixed_float("mixed_filament_height_upper_bound", 0.16f)));
+    context.preview_settings.safe_local_layer_height = std::max(0.0, double(get_mixed_float("mixed_filament_safe_local_layer_height", 0.1f)));
+    const double ref_nozzle = !context.nozzle_diameters.empty() ? context.nozzle_diameters.front() : 0.4;
+    context.preview_settings.nozzle_diameter = ref_nozzle;
+    const DynamicPrintConfig &printer_cfg = preset_bundle->printers.get_edited_preset().config;
+    const double cfg_min_lh = printer_cfg.has("min_layer_height") ? printer_cfg.opt_float("min_layer_height", 0) : 0.0;
+    const double cfg_max_lh = printer_cfg.has("max_layer_height") ? printer_cfg.opt_float("max_layer_height", 0) : 0.0;
+    const NozzleLayerHeightBounds nozzle_bounds = nozzle_layer_height_bounds_from_values(ref_nozzle, cfg_min_lh, cfg_max_lh);
+    context.preview_settings.nozzle_min_layer_height = nozzle_bounds.min_height;
+    context.preview_settings.nozzle_max_layer_height = nozzle_bounds.max_height;
     context.preview_settings.preferred_a_height   = std::max(0.0, double(get_mixed_float("mixed_color_layer_height_a", 0.f)));
     context.preview_settings.preferred_b_height   = std::max(0.0, double(get_mixed_float("mixed_color_layer_height_b", 0.f)));
     context.preview_settings.nominal_layer_height = 0.2;
@@ -793,6 +800,7 @@ MixedFilamentDisplayContext build_mixed_filament_display_context(const std::vect
     if (print_cfg != nullptr && print_cfg->has("wall_loops"))
         context.preview_settings.wall_loops = std::max<size_t>(1, size_t(std::max(1, print_cfg->opt_int("wall_loops"))));
     context.preview_settings.local_z_mode              = get_mixed_bool("dithering_local_z_mode", false);
+    context.preview_settings.local_z_continuous_step   = get_mixed_bool("mixed_filament_local_z_continuous_step", false);
     context.preview_settings.local_z_direct_multicolor = get_mixed_bool("dithering_local_z_direct_multicolor", false) &&
                                                          context.preview_settings.preferred_a_height <= EPSILON &&
                                                          context.preview_settings.preferred_b_height <= EPSILON;

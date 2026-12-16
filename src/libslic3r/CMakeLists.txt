@@ -307,6 +307,8 @@ set(lisbslic3r_sources
     Model.hpp
     MixedFilament.cpp
     MixedFilament.hpp
+    LocalZCycleSolver.cpp
+    LocalZCycleSolver.hpp
     MixedFilamentConfigRemap.hpp
     VirtualFilamentState.cpp
     VirtualFilamentState.hpp

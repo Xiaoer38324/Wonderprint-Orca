@@ -678,6 +678,7 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
     // from the wipe tower, so the tower planned only the base filament.
 
     // Collect the object extruders.
+    int last_lz_extruder = -1;
     for (auto layer : object.layers()) {
         // A layer swallowed by a multi-diameter adaptive band prints nothing: its material is extruded on
         // the band top. It must not contribute tools, first-layer filaments or wipe tower bookkeeping.
@@ -776,9 +777,10 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                         const bool differs_from_nominal = std::any_of(
                             layer_tools.extruders.begin(), layer_tools.extruders.end(),
                             [first_lz_1based](unsigned int eid) { return eid != 0 && eid != first_lz_1based; });
-                        if (differs_from_nominal)
+                        if (differs_from_nominal || (last_lz_extruder >= 0 && int(lz_seq.front()) != last_lz_extruder))
                             lz_switches = 1;
                     }
+                    last_lz_extruder = int(lz_seq.back());
                     layer_tools.local_z_wipe_tower_partitions += lz_switches;
                 }
             }

@@ -5,7 +5,14 @@
 
 #include "libslic3r/GCode.hpp"
 #include "libslic3r/GCode/CoolingBuffer.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "test_data.hpp"
+
+#include <boost/filesystem.hpp>
+#include <fstream>
 
 using namespace Slic3r;
 
@@ -108,5 +115,182 @@ SCENARIO("Origin manipulation", "[GCode]") {
 		THEN("origin returns reference to point") {
     		REQUIRE(gcodegen.origin() == Vec2d(15,5));
     	}
+    }
+}
+
+SCENARIO("Toggling dithering_local_z_infill invalidates wipe tower and re-exports without toolchange mismatch", "[GCode][LocalZ]")
+{
+    DynamicPrintConfig config;
+    config.apply_only(FullPrintConfig::defaults(), FullPrintConfig::defaults().keys());
+    for (const auto &kvp : print_config_def.options)
+        if (kvp.second.shortcut.empty())
+            config.option(kvp.first, true);
+    config.set_num_extruders(2);
+    config.set_num_filaments(2);
+    config.set_deserialize_strict({
+        { "printer_technology",               "FFF" },
+        { "gcode_flavor",                     "klipper" },
+        { "printer_variant",                  "0.4" },
+        { "machine_start_gcode",              "" },
+        { "machine_end_gcode",                "" },
+        { "before_layer_change_gcode",        "" },
+        { "layer_change_gcode",               "" },
+        { "multi_nozzle_diameter_mode",       false },
+        { "initial_layer_print_height",       0.2 },
+        { "layer_height",                     0.2 },
+        { "enable_prime_tower",               true },
+        { "wipe_tower_type",                  "type2" },
+        { "single_extruder_multi_material",   false },
+        { "use_relative_e_distances",         true },
+        { "brim_width",                       0.0 },
+        { "skirt_loops",                      0 },
+        { "prime_tower_brim_width",           0.0 },
+        { "prime_tower_width",                20.0 },
+        { "dithering_local_z_mode",           true },
+        { "dithering_local_z_infill",         false },
+        { "sparse_infill_density",            "20%" },
+        { "mixed_filament_safe_local_layer_height", 0.1 },
+        { "mixed_filament_definitions",       "1,2,1,1,50,0,m0,z2,u1,r1/0.8/0.2" }
+    });
+    config.option<ConfigOptionPoints>("printable_area", true)->values                    = {{0., 0.}, {250., 0.}, {250., 250.}, {0., 250.}};
+    config.option<ConfigOptionFloats>("wipe_tower_x", true)->values                      = {30.0};
+    config.option<ConfigOptionFloats>("wipe_tower_y", true)->values                      = {30.0};
+    config.option<ConfigOptionFloats>("nozzle_diameter", true)->values                   = {0.4, 0.4};
+    config.option<ConfigOptionFloats>("min_layer_height", true)->values                  = {0.08, 0.08};
+    config.option<ConfigOptionFloats>("max_layer_height", true)->values                  = {0.28, 0.28};
+    config.option<ConfigOptionFloats>("retraction_length", true)->values                 = {0.8, 0.8};
+    config.option<ConfigOptionBools>("retract_when_changing_layer", true)->values        = {true, true};
+    config.option<ConfigOptionFloats>("z_hop", true)->values                             = {0.4, 0.4};
+    config.option<ConfigOptionFloats>("filament_diameter", true)->values                 = {1.75, 1.75};
+    config.option<ConfigOptionFloats>("filament_density", true)->values                  = {1.26, 1.26};
+    config.option<ConfigOptionStrings>("filament_colour", true)->values                  = {"#FFFFFF", "#FF0000"};
+    config.option<ConfigOptionStrings>("filament_type", true)->values                    = {"PLA", "PLA"};
+    config.option<ConfigOptionBools>("filament_soluble", true)->values                   = {false, false};
+    config.option<ConfigOptionFloats>("filament_max_volumetric_speed", true)->values     = {15.0, 15.0};
+    config.option<ConfigOptionFloats>("filament_minimal_purge_on_wipe_tower", true)->values = {15.0, 15.0};
+    config.option<ConfigOptionInts>("nozzle_temperature", true)->values                  = {210, 210};
+    config.option<ConfigOptionInts>("nozzle_temperature_initial_layer", true)->values    = {210, 210};
+    config.option<ConfigOptionInts>("nozzle_temperature_range_high", true)->values       = {240, 240};
+    config.option<ConfigOptionInts>("filament_adhesiveness_category", true)->values      = {0, 0};
+    config.option<ConfigOptionFloats>("pressure_advance", true)->values                  = {0.034, 0.034};
+    config.option<ConfigOptionBools>("enable_pressure_advance", true)->values            = {true, true};
+    config.option<ConfigOptionInts>("filament_self_index", true)->values                 = {1, 2};
+    config.option<ConfigOptionStrings>("filament_extruder_variant", true)->values        = {"Direct Drive Standard", "Direct Drive Standard"};
+    config.option<ConfigOptionFloats>("flush_volumes_matrix", true)->values              = {0., 140., 140., 0.};
+    config.option<ConfigOptionFloats>("flush_volumes_vector", true)->values              = {140., 140., 140., 140.};
+    config.option<ConfigOptionInts>("filament_map", true)->values                        = {1, 2};
+    config.set_deserialize_strict({
+        { "z_hop_types",        "Spiral Lift,Auto Lift" },
+        { "extruder_type",      "Direct Drive,Direct Drive" },
+        { "nozzle_volume_type", "Standard,Standard" }
+    });
+
+    Slic3r::Model model;
+    TriangleMesh mesh = Slic3r::make_cube(20.0, 20.0, 6.0);
+    ModelObject *obj  = model.add_object();
+    obj->name         = "local_z_toggle_cube.stl";
+    obj->add_volume(std::move(mesh));
+    ModelInstance *inst = obj->add_instance();
+    inst->set_offset(Vec3d(100.0, 100.0, 0.0));
+    obj->config.set("extruder", 3);
+    obj->ensure_on_bed();
+
+    Slic3r::Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+
+    auto run_export = [&print](const char *stage) -> std::string {
+        INFO("stage=" << stage << " phase=validate");
+        StringObjectException warning;
+        const StringObjectException status = print.validate(&warning);
+        INFO("validate_status=" << status.string << " warning=" << warning.string);
+        REQUIRE(status.string.empty());
+        INFO("stage=" << stage << " phase=process");
+        print.process();
+        INFO("stage=" << stage << " phase=export_gcode");
+        const boost::filesystem::path temp_path =
+            boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("test_lz_infill_toggle_%%%%-%%%%.gcode");
+        GCodeProcessorResult gcode_result;
+        const std::string exported_path = print.export_gcode(temp_path.string(), &gcode_result, nullptr);
+        std::ifstream t(exported_path);
+        std::string out((std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
+        t.close();
+        boost::system::error_code ec;
+        boost::filesystem::remove(exported_path, ec);
+        return out;
+    };
+
+    auto verify_cycle = [&](const char *mode_label) {
+        // 1) Fresh slice starting with dithering_local_z_infill = true
+        {
+            DynamicPrintConfig fresh_cfg = config;
+            fresh_cfg.set_deserialize_strict({ { "dithering_local_z_infill", true } });
+            Slic3r::Print fresh_print;
+            fresh_print.is_BBL_printer() = false;
+            fresh_print.set_status_silent();
+            fresh_print.apply(model, fresh_cfg);
+
+            INFO("mode=" << mode_label << " phase=fresh_true_validate");
+            StringObjectException warning;
+            const StringObjectException status = fresh_print.validate(&warning);
+            INFO("validate_status=" << status.string << " warning=" << warning.string);
+            REQUIRE(status.string.empty());
+            INFO("mode=" << mode_label << " phase=fresh_true_process");
+            REQUIRE_NOTHROW(fresh_print.process());
+            const boost::filesystem::path temp_path =
+                boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("test_lz_infill_fresh_%%%%-%%%%.gcode");
+            GCodeProcessorResult gcode_result;
+            std::string exported_path;
+            INFO("mode=" << mode_label << " phase=fresh_true_export");
+            REQUIRE_NOTHROW(exported_path = fresh_print.export_gcode(temp_path.string(), &gcode_result, nullptr));
+            std::ifstream t(exported_path);
+            std::string gcode_fresh((std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
+            t.close();
+            boost::system::error_code ec;
+            boost::filesystem::remove(exported_path, ec);
+            REQUIRE(gcode_fresh.find("; local-z pass") != std::string::npos);
+            REQUIRE(fresh_print.is_step_done(psWipeTower));
+        }
+
+        // 2) Reuse Print instance and toggle false -> true -> false
+        INFO("mode=" << mode_label << " step=apply(initial infill=false)");
+        print.apply(model, config);
+        std::string gcode_false;
+        REQUIRE_NOTHROW(gcode_false = run_export("initial_false"));
+        REQUIRE(gcode_false.find("; local-z pass") != std::string::npos);
+        REQUIRE(print.is_step_done(psWipeTower));
+
+        // Toggle dithering_local_z_infill false -> true on the same Print instance:
+        // must invalidate psWipeTower so WipeTowerIntegration matches the infill-split G-code passes.
+        INFO("mode=" << mode_label << " step=apply(toggle infill=true)");
+        config.set_deserialize_strict({ { "dithering_local_z_infill", true } });
+        print.apply(model, config);
+        REQUIRE_FALSE(print.is_step_done(psWipeTower));
+
+        std::string gcode_true;
+        REQUIRE_NOTHROW(gcode_true = run_export("toggled_true"));
+        REQUIRE(gcode_true.find("; local-z pass") != std::string::npos);
+        REQUIRE(print.is_step_done(psWipeTower));
+
+        // Toggle dithering_local_z_infill true -> false back again cleanly.
+        INFO("mode=" << mode_label << " step=apply(toggle infill=false)");
+        config.set_deserialize_strict({ { "dithering_local_z_infill", false } });
+        print.apply(model, config);
+        REQUIRE_FALSE(print.is_step_done(psWipeTower));
+
+        std::string gcode_back;
+        REQUIRE_NOTHROW(gcode_back = run_export("toggled_false_back"));
+        REQUIRE(gcode_back.find("; local-z pass") != std::string::npos);
+    };
+
+    SECTION("Multi-extruder type2 prime tower")
+    {
+        verify_cycle("multi_extruder_type2");
+    }
+
+    SECTION("Single-extruder multi-material (SEMM/AMS) prime tower")
+    {
+        config.set_deserialize_strict({ { "single_extruder_multi_material", true } });
+        verify_cycle("semm_type2");
     }
 }

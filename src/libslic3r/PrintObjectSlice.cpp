@@ -3,6 +3,7 @@
 #include <tbb/parallel_for.h>
 
 #include <atomic>
+#include <iomanip>
 #include <map>
 #include <sstream>
 
@@ -12,6 +13,7 @@
 #include "Exception.hpp"
 #include "I18N.hpp"
 #include "Layer.hpp"
+#include "LocalZCycleSolver.hpp"
 #include "MultiMaterialSegmentation.hpp"
 #include "Print.hpp"
 //BBS
@@ -1103,89 +1105,97 @@ static void schedule_local_z_passes(std::vector<SubLayerPlan> &plans, size_t beg
     last_tool = current_tool;
 }
 
-static bool local_z_clamp_gradient_pass_heights(double base_height,
-                                                double lower_bound,
-                                                double upper_bound,
-                                                double requested_a,
-                                                double requested_b,
-                                                double &h_a_out,
-                                                double &h_b_out)
+struct LocalZPlanBuildResult
 {
-    const double lo = std::max<double>(0.01, lower_bound);
-    const double hi_base = std::max<double>(lo, upper_bound);
-    // For thin nominal layers (for example 0.08 mm with the default 0.04 mm
-    // lower bound) a strict [lo, hi] window leaves only one possible split,
-    // so A and B end up with the same pass height. Relax the lower bound
-    // proportionally for those layers only; the configured bound still applies
-    // to normal layer heights.
-    const bool   thin_layer = base_height <= 2.0 * lo + EPSILON;
-    const double lo_effective = thin_layer ? std::max<double>(0.01, base_height * 0.25) : lo;
-    const double hi = std::max<double>(lo_effective, hi_base);
-    if (base_height <= EPSILON || base_height < 2.0 * lo_effective - EPSILON)
-        return false;
+    std::map<std::pair<size_t, size_t>, unsigned int> degraded_dominant_overrides;
+    std::set<std::pair<size_t, size_t>>               covered_by_local_z;
+};
 
-    const double sum = requested_a + requested_b;
-    if (sum <= EPSILON)
-        return false;
+struct LocalZPrintUnit
+{
+    size_t bottom_idx { 0 };
+    size_t top_idx { 0 };
+    double z_lo { 0.0 };
+    double z_hi { 0.0 };
+    double height { 0.0 };
+};
 
-    // Keep the requested A/B proportion, but clamp both passes to the
-    // printable Local-Z height window.
-    const double a_min = std::max(lo_effective, base_height - hi);
-    const double a_max = std::min(hi, base_height - lo_effective);
-    if (a_min > a_max + EPSILON)
-        return false;
-
-    double h_a = std::clamp(base_height * (requested_a / sum), a_min, a_max);
-    double h_b = base_height - h_a;
-    if (h_a < lo_effective - EPSILON || h_a > hi + EPSILON || h_b < lo_effective - EPSILON || h_b > hi + EPSILON)
-        return false;
-
-    h_a_out = h_a;
-    h_b_out = h_b;
-    return true;
+// Nozzle a Colour Mixing row is actually printed with, matching PrintObjectMultiDiameter.cpp's
+// nozzle_of_filament(): a row is treated as printed through the finest nozzle among all of its
+// physical components.
+double mixed_row_band_nozzle(const PrintConfig &print_config,
+                             const MixedFilamentManager &mixed_mgr,
+                             unsigned int filament_id,
+                             size_t num_physical)
+{
+    std::vector<int> components{ int(filament_id) };
+    mixed_mgr.expand_virtual_extruder_ids(components, num_physical);
+    double nozzle = 0.;
+    for (int component : components) {
+        if (component <= 0)
+            continue;
+        const double candidate = nozzle_diameter_for_filament(print_config, unsigned(component));
+        if (candidate > EPSILON && (nozzle <= EPSILON || candidate < nozzle))
+            nozzle = candidate;
+    }
+    return nozzle;
 }
 
 } // namespace
 
 template<typename ThrowOnCancel>
-static void build_local_z_plan(PrintObject &print_object,
-                               const std::vector<std::vector<ExPolygons>> &segmentation,
-                               ThrowOnCancel throw_on_cancel)
+static LocalZPlanBuildResult build_local_z_plan(PrintObject &print_object,
+                                                const std::vector<std::vector<ExPolygons>> &segmentation,
+                                                ThrowOnCancel throw_on_cancel)
 {
+    LocalZPlanBuildResult result;
     print_object.clear_local_z_plan();
 
     const Print *print = print_object.print();
     if (print == nullptr || print_object.layer_count() == 0 || segmentation.size() != print_object.layer_count())
-        return;
+        return result;
 
     const PrintConfig &print_cfg = print->config();
     const MixedFilamentManager &mixed_mgr = print->mixed_filament_manager();
     const size_t num_physical = print_cfg.filament_colour.size();
     if (num_physical == 0 || print_cfg.spiral_mode.value)
-        return;
+        return result;
     if (!mixed_mgr.local_z_gradient_enabled(print_cfg.dithering_local_z_mode.value))
-        return;
+        return result;
     // The Local-Z wipe-tower path is implemented for WipeTower2 in ByLayer
     // mode. Keep the conventional layer-height gradient for other tower
     // configurations so their toolchange sequence is not disturbed.
     if (print_cfg.enable_prime_tower.value &&
         (print->wipe_tower_type() != WipeTowerType::Type2 || print_cfg.print_sequence != PrintSequence::ByLayer))
-        return;
+        return result;
 
     const std::vector<MixedFilament> &mixed_rows = mixed_mgr.mixed_filaments();
     if (mixed_rows.empty())
-        return;
+        return result;
 
-    const double lower_bound = std::max<double>(0.01, print_cfg.mixed_filament_height_lower_bound.value);
-    const double upper_bound = std::max<double>(lower_bound, print_cfg.mixed_filament_height_upper_bound.value);
-    const double preferred_a = std::max<double>(0.0, print_cfg.mixed_color_layer_height_a.value);
-    const double preferred_b = std::max<double>(0.0, print_cfg.mixed_color_layer_height_b.value);
+    const bool   continuous_step = print_cfg.mixed_filament_local_z_continuous_step.value;
+    const double safe_local_h    = double(print_cfg.mixed_filament_safe_local_layer_height.value);
+    const double preferred_a     = std::max<double>(0.0, double(print_cfg.mixed_color_layer_height_a.value));
+    const double preferred_b     = std::max<double>(0.0, double(print_cfg.mixed_color_layer_height_b.value));
+    const bool   fixed_cadence   = (preferred_a > LocalZCycleSolver::kHeightEpsilon ||
+                                    preferred_b > LocalZCycleSolver::kHeightEpsilon);
+    const bool   multi_diameter  = print->uses_multiple_nozzle_diameters();
+    const size_t layer_count     = print_object.layer_count();
 
-    // Collect the continuous layer run painted by each gradient row. Filling
-    // the gaps makes the gradient interpolation independent of small unpainted
-    // holes inside the painted Z range.
-    std::vector<std::vector<int>> row_painted_layers(mixed_rows.size());
-    for (size_t layer_idx = 0; layer_idx < segmentation.size(); ++layer_idx) {
+    auto throw_invalid_local_z = [&print_object]() {
+        throw Slic3r::SlicingError(
+            _u8L("Unable to find a valid Local-Z layer height. Please check the safe local layer height, base layer height, or nozzle configuration."),
+            print_object.id().id);
+    };
+
+    // Collect per-layer painted masks and the continuous layer run for each eligible gradient row.
+    std::vector<std::vector<int>>        row_painted_layers(mixed_rows.size());
+    std::vector<std::vector<ExPolygons>> row_layer_masks(mixed_rows.size(), std::vector<ExPolygons>(layer_count));
+    std::vector<uint8_t>                 multi_row_layer_flags(layer_count, 0);
+
+    for (size_t layer_idx = 0; layer_idx < layer_count; ++layer_idx) {
+        throw_on_cancel();
+        size_t active_rows = 0;
         for (size_t ch = 0; ch < segmentation[layer_idx].size(); ++ch) {
             if (segmentation[layer_idx][ch].empty())
                 continue;
@@ -1198,212 +1208,758 @@ static void build_local_z_plan(PrintObject &print_object,
             const MixedFilament &mf = mixed_rows[size_t(mixed_idx)];
             if (!local_z_gradient_row_eligible(mf, num_physical))
                 continue;
-            row_painted_layers[size_t(mixed_idx)].push_back(int(layer_idx));
+            ExPolygons &mask = row_layer_masks[size_t(mixed_idx)][layer_idx];
+            const bool  first_for_row = mask.empty();
+            append(mask, segmentation[layer_idx][ch]);
+            if (first_for_row) {
+                row_painted_layers[size_t(mixed_idx)].push_back(int(layer_idx));
+                ++active_rows;
+            }
         }
+        if (active_rows > 1)
+            multi_row_layer_flags[layer_idx] = 1;
     }
-    for (std::vector<int> &layers : row_painted_layers) {
+
+    for (size_t row_idx = 0; row_idx < mixed_rows.size(); ++row_idx) {
+        std::vector<int> &layers = row_painted_layers[row_idx];
         std::sort(layers.begin(), layers.end());
         layers.erase(std::unique(layers.begin(), layers.end()), layers.end());
         layers = fill_continuous_layer_range(layers);
+        for (size_t layer_idx = 0; layer_idx < layer_count; ++layer_idx) {
+            if (row_layer_masks[row_idx][layer_idx].size() > 1)
+                row_layer_masks[row_idx][layer_idx] = union_ex(row_layer_masks[row_idx][layer_idx]);
+        }
+    }
+
+    std::vector<double> layer_heights(layer_count, 0.0);
+    std::vector<double> layer_interval_z_lo(layer_count, 0.0);
+    for (size_t layer_idx = 0; layer_idx < layer_count; ++layer_idx) {
+        const Layer *layer = print_object.get_layer(int(layer_idx));
+        layer_heights[layer_idx]       = layer->height;
+        layer_interval_z_lo[layer_idx] = layer->print_z - layer->height;
+    }
+
+    std::vector<std::vector<SubLayerPlan>> layer_plans(layer_count);
+    std::vector<ExPolygons>                layer_exclude_masks(layer_count);
+
+    auto fmt_mm = [](double val) {
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(3) << val;
+        return oss.str();
+    };
+    auto fmt_pct = [](double ratio) {
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(1) << (ratio * 100.0);
+        return oss.str();
+    };
+    const std::string obj_name =
+        print_object.model_object() ? print_object.model_object()->name : std::string("<unknown>");
+    const double grid_lh = print_object.slicing_parameters().layer_height;
+
+    size_t split_layer_count     = 0;
+    size_t degraded_layer_count  = 0;
+    size_t multi_period_cycles   = 0;
+    double h_a_min = 1e9, h_a_max = -1e9;
+    double h_b_min = 1e9, h_b_max = -1e9;
+    double r_a_min = 1e9, r_a_max = -1e9;
+
+    for (size_t row_idx = 0; row_idx < mixed_rows.size(); ++row_idx) {
+        const std::vector<int> &painted_layers = row_painted_layers[row_idx];
+        if (painted_layers.empty())
+            continue;
+
+        const MixedFilament &mf = mixed_rows[row_idx];
+        const NozzleLayerHeightBounds bounds =
+            nozzle_layer_height_bounds(print_cfg, mf.component_a, mf.component_b, multi_diameter);
+        const double eff_h_min =
+            LocalZCycleSolver::effective_min_layer_height(safe_local_h, bounds.min_height);
+        if (safe_local_h < -LocalZCycleSolver::kHeightEpsilon ||
+            eff_h_min > bounds.max_height + LocalZCycleSolver::kHeightEpsilon) {
+            throw_invalid_local_z();
+        }
+
+        // Build printed units: raw layers in single-diameter mode, or AdaptiveLayerBands in multi-diameter mode
+        // so every cycle period aligns strictly to this nozzle's merged band boundaries on the common grid.
+        const unsigned int state_id = unsigned(num_physical + row_idx + 1);
+        double row_nozzle = mixed_row_band_nozzle(print_cfg, mixed_mgr, state_id, num_physical);
+        if (row_nozzle <= EPSILON)
+            row_nozzle = double(nozzle_diameter_for_filament(print_cfg, mf.component_a));
+        size_t row_band_size = 1;
+        std::vector<LocalZPrintUnit> units;
+        if (!multi_diameter) {
+            units.reserve(layer_count);
+            for (size_t l = 0; l < layer_count; ++l) {
+                const Layer *l_ptr = print_object.get_layer(int(l));
+                units.push_back({ l, l, l_ptr->print_z - l_ptr->height, l_ptr->print_z, l_ptr->height });
+            }
+        } else {
+            double min_nozzle = layer_grid_nozzle_diameter(print->full_print_config());
+            if (min_nozzle <= EPSILON)
+                min_nozzle = row_nozzle;
+            row_band_size = (row_nozzle > EPSILON && min_nozzle > EPSILON && grid_lh > EPSILON)
+                ? adaptive_layer_band_size(row_nozzle, min_nozzle, grid_lh)
+                : 1;
+            std::vector<AdaptiveLayerBand> bands;
+            if (row_band_size >= 2)
+                bands = build_adaptive_layer_bands(layer_heights, row_band_size, adaptive_layer_height_range(row_nozzle));
+            if (!bands.empty()) {
+                units.reserve(bands.size());
+                for (const AdaptiveLayerBand &b : bands) {
+                    const Layer *bot_l = print_object.get_layer(int(b.bottom_idx));
+                    const Layer *top_l = print_object.get_layer(int(b.top_idx));
+                    const double z_lo  = bot_l->print_z - bot_l->height;
+                    const double z_hi  = top_l->print_z;
+                    units.push_back({ b.bottom_idx, b.top_idx, z_lo, z_hi, std::max(0.0, z_hi - z_lo) });
+                }
+            } else {
+                row_band_size = 1;
+                units.reserve(layer_count);
+                for (size_t l = 0; l < layer_count; ++l) {
+                    const Layer *l_ptr = print_object.get_layer(int(l));
+                    units.push_back({ l, l, l_ptr->print_z - l_ptr->height, l_ptr->print_z, l_ptr->height });
+                }
+            }
+        }
+
+        std::vector<int> painted_units;
+        for (size_t u_idx = 0; u_idx < units.size(); ++u_idx) {
+            if (!row_layer_masks[row_idx][units[u_idx].top_idx].empty())
+                painted_units.push_back(int(u_idx));
+        }
+        if (painted_units.empty())
+            continue;
+
+        const int first_unit = painted_units.front();
+        const int last_unit  = painted_units.back();
+        const int span_units = last_unit - first_unit + 1;
+        if (span_units <= 0)
+            continue;
+
+        const int    nominal_steps = multi_diameter
+            ? int(std::max<size_t>(1, row_band_size))
+            : local_z_base_grid_subdivision(row_nozzle);
+        const double base_step_h   = multi_diameter
+            ? grid_lh
+            : local_z_base_grid_step_height(row_nozzle, grid_lh);
+
+        const double eff_h_max = bounds.max_height;
+        {
+            std::ostringstream cadence_oss;
+            if (fixed_cadence) {
+                cadence_oss << "fixed(a=" << fmt_mm(preferred_a) << "mm,b=" << fmt_mm(preferred_b) << "mm)";
+            } else {
+                cadence_oss << "auto_gradient(A:" << fmt_pct(mf.gradient_start) << "%->A:" << fmt_pct(mf.gradient_end)
+                            << "%, B:" << fmt_pct(1.0 - double(mf.gradient_start)) << "%->B:"
+                            << fmt_pct(1.0 - double(mf.gradient_end)) << "%)";
+            }
+            std::ostringstream step_oss;
+            if (continuous_step) {
+                step_oss << "continuous(B)";
+            } else {
+                step_oss << "base_grid(A,sub=" << nominal_steps << ",step=" << fmt_mm(base_step_h) << "mm)";
+            }
+            BOOST_LOG_TRIVIAL(info)
+                << "[LocalZ-SliceResult] object=" << obj_name
+                << " row=" << row_idx
+                << " compA=F" << mf.component_a
+                << " compB=F" << mf.component_b
+                << " mode=" << (multi_diameter ? "multi_diameter" : "single_diameter")
+                << " stepping=" << step_oss.str()
+                << " nozzle=" << fmt_mm(row_nozzle) << "mm"
+                << " band_size=" << row_band_size
+                << " grid_lh=" << fmt_mm(grid_lh) << "mm"
+                << " safe_h=" << fmt_mm(safe_local_h) << "mm"
+                << " nozzle_h=[" << fmt_mm(bounds.min_height) << "," << fmt_mm(bounds.max_height) << "]mm"
+                << " eff_h=[" << fmt_mm(eff_h_min) << "," << fmt_mm(eff_h_max) << "]mm"
+                << " cadence=" << cadence_oss.str()
+                << " painted_units=" << painted_units.size() << "[" << first_unit << ".." << last_unit << "]"
+                << " painted_layers=[" << painted_layers.front() << ".." << painted_layers.back() << "]";
+        }
+
+        const double z_grad_start = units[size_t(first_unit)].z_lo;
+        const double z_grad_end   = units[size_t(last_unit)].z_hi;
+        const double z_grad_span  = z_grad_end - z_grad_start;
+
+        auto ratio_at_z = [&](double z, double unit_h_for_fixed) -> double {
+            if (fixed_cadence) {
+                double fixed_ratio_a = 0.5;
+                if (resolve_fixed_cadence_ratio(preferred_a, preferred_b, unit_h_for_fixed, fixed_ratio_a) !=
+                    LocalZCadenceKind::FixedCadenceValid)
+                    throw_invalid_local_z();
+                return fixed_ratio_a;
+            }
+            const double t = (z_grad_span > EPSILON) ? std::clamp((z - z_grad_start) / z_grad_span, 0.0, 1.0) : 0.5;
+            return std::clamp(double(mf.gradient_start) + (double(mf.gradient_end) - double(mf.gradient_start)) * t, 0.0, 1.0);
+        };
+
+        // First-layer / first-band protection: keep bed-resting unit monolithic and never add it to base_exclude_masks or multi-period merging.
+        if (!units.empty() && units[0].bottom_idx == 0) {
+            bool unit0_has_mask = false;
+            for (size_t l = units[0].bottom_idx; l <= units[0].top_idx && l < layer_count; ++l) {
+                if (!row_layer_masks[row_idx][l].empty()) {
+                    unit0_has_mask = true;
+                    break;
+                }
+            }
+            if (unit0_has_mask) {
+                const double       r_a_0 = ratio_at_z(units[0].z_lo + 0.5 * units[0].height, units[0].height);
+                const unsigned int dom_0 = (r_a_0 >= 0.5) ? mf.component_a : mf.component_b;
+                for (size_t l = units[0].bottom_idx; l <= units[0].top_idx && l < layer_count; ++l)
+                    result.degraded_dominant_overrides[{l, row_idx}] = dom_0;
+                const double actual_h_a = (dom_0 == mf.component_a) ? units[0].height : 0.0;
+                const double actual_h_b = units[0].height - actual_h_a;
+                const double actual_r_a = (units[0].height > EPSILON && dom_0 == mf.component_a) ? 1.0 : 0.0;
+                BOOST_LOG_TRIVIAL(info)
+                    << "[LocalZ-SliceResult]   unit=0 layers=[" << units[0].bottom_idx << ".." << units[0].top_idx << "]"
+                    << " z=[" << fmt_mm(units[0].z_lo) << "," << fmt_mm(units[0].z_hi) << "]"
+                    << " unit_h=" << fmt_mm(units[0].height) << "mm"
+                    << " | FIRST_LAYER_PROTECTED target_ratio=(A:" << fmt_pct(r_a_0) << "% / B:" << fmt_pct(1.0 - r_a_0) << "%)"
+                    << " -> dominant=F" << dom_0
+                    << " actual_h=(A:" << fmt_mm(actual_h_a) << "mm, B:" << fmt_mm(actual_h_b) << "mm)"
+                    << " actual_ratio=(A:" << fmt_pct(actual_r_a) << "% / B:" << fmt_pct(1.0 - actual_r_a) << "%)";
+            }
+        }
+
+        bool                 row_had_candidate_layers = false;
+        bool                 row_had_any_valid_cycle  = false;
+        unsigned int         last_component           = 0;
+        size_t               row_pass_seq             = 0;
+        size_t               row_solved_cycles        = 0;
+        size_t               row_k1_cycles            = 0;
+        size_t               row_multi_k_cycles       = 0;
+        size_t               row_degraded_units       = 0;
+        double               row_h_a_min = 1e9, row_h_a_max = -1e9;
+        double               row_h_b_min = 1e9, row_h_b_max = -1e9;
+        std::string          first_cycle_summary;
+        std::vector<uint8_t> unit_excluded(units.size(), 0);
+
+        const size_t start_u = (!units.empty() && units[0].bottom_idx == 0) ? 1 : 0;
+        for (size_t span_u_begin = start_u; span_u_begin < units.size();) {
+            throw_on_cancel();
+            if (row_layer_masks[row_idx][units[span_u_begin].top_idx].empty()) {
+                ++span_u_begin;
+                continue;
+            }
+            row_had_candidate_layers = true;
+
+            size_t span_u_end = span_u_begin;
+            while (span_u_end + 1 < units.size() &&
+                   !row_layer_masks[row_idx][units[span_u_end + 1].top_idx].empty() &&
+                   units[span_u_end + 1].bottom_idx == units[span_u_end].top_idx + 1) {
+                ++span_u_end;
+            }
+
+            const double z_span_lo = units[span_u_begin].z_lo;
+            const double z_span_hi = units[span_u_end].z_hi;
+
+            auto unit_for_z = [&](double z) -> size_t {
+                for (size_t u = span_u_begin; u <= span_u_end; ++u) {
+                    if (z < units[u].z_hi - 1e-4)
+                        return u;
+                }
+                return span_u_end;
+            };
+
+            auto emit_passes_for_span = [&](const std::vector<LocalZCyclePass> &cycle_passes,
+                                            double                              period_z_lo,
+                                            double                              period_z_hi,
+                                            float                               intended_ratio_a,
+                                            std::set<size_t>                   &owners_with_passes,
+                                            std::vector<size_t>                &silent_owners,
+                                            double                             &actual_h_a,
+                                            double                             &actual_h_b,
+                                            std::ostringstream                 &passes_oss) {
+                for (size_t p_idx = 0; p_idx < cycle_passes.size(); ++p_idx) {
+                    const LocalZCyclePass &cp = cycle_passes[p_idx];
+                    if (cp.height <= EPSILON)
+                        continue;
+
+                    size_t owner_u = span_u_end;
+                    for (size_t u = span_u_begin; u <= span_u_end; ++u) {
+                        if (cp.z_hi <= units[u].z_hi + 1e-4) {
+                            owner_u = u;
+                            break;
+                        }
+                    }
+
+                    const size_t       owner_layer_idx = units[owner_u].top_idx;
+                    const Layer       &owner_layer     = *print_object.get_layer(int(owner_layer_idx));
+                    const unsigned int comp_id         = cp.is_component_a ? mf.component_a : mf.component_b;
+
+                    if (cp.is_component_a)
+                        actual_h_a += cp.height;
+                    else
+                        actual_h_b += cp.height;
+                    owners_with_passes.insert(owner_layer_idx);
+                    if (!passes_oss.str().empty())
+                        passes_oss << ", ";
+                    passes_oss << "#" << p_idx << ":" << (cp.is_component_a ? "A" : "B")
+                               << "(F" << comp_id << ") z=[" << fmt_mm(cp.z_lo) << "," << fmt_mm(cp.z_hi) << "]"
+                               << " h=" << fmt_mm(cp.height) << "mm @L" << owner_layer_idx;
+
+                    SubLayerPlan plan;
+                    plan.layer_id         = owner_layer.id();
+                    plan.pass_index       = row_pass_seq;
+                    plan.split_interval   = true;
+                    plan.z_lo             = cp.z_lo;
+                    plan.z_hi             = cp.z_hi;
+                    plan.print_z          = cp.z_hi;
+                    plan.flow_height      = cp.height;
+                    plan.gradient_ratio_a = intended_ratio_a;
+                    plan.dependency_group = row_idx;
+                    plan.dependency_order = row_pass_seq++;
+                    plan.painted_masks_by_extruder.assign(num_physical, ExPolygons());
+                    plan.painted_masks_by_extruder[size_t(comp_id - 1)] = row_layer_masks[row_idx][owner_layer_idx];
+                    layer_plans[owner_layer_idx].emplace_back(std::move(plan));
+                }
+
+                for (size_t u = span_u_begin; u <= span_u_end; ++u) {
+                    if (units[u].z_hi > period_z_lo + 1e-4 && units[u].z_lo < period_z_hi - 1e-4) {
+                        if (!unit_excluded[u]) {
+                            unit_excluded[u] = 1;
+                            append(layer_exclude_masks[units[u].top_idx], row_layer_masks[row_idx][units[u].top_idx]);
+                            layer_interval_z_lo[units[u].top_idx] =
+                                std::min(layer_interval_z_lo[units[u].top_idx], units[u].z_lo);
+                            for (size_t l = units[u].bottom_idx; l <= units[u].top_idx && l < layer_count; ++l)
+                                result.covered_by_local_z.insert({l, row_idx});
+                        }
+                        if (owners_with_passes.count(units[u].top_idx) == 0)
+                            silent_owners.push_back(units[u].top_idx);
+                    }
+                }
+            };
+
+            auto emit_dominant_cap = [&](double cap_z_lo, double cap_z_hi, unsigned int dom_comp, double target_r_a) {
+                const double cap_h = cap_z_hi - cap_z_lo;
+                if (cap_h <= EPSILON)
+                    return;
+                const int n_passes = std::max(1, int(std::ceil((cap_h - 1e-6) / std::max(1e-4, bounds.max_height))));
+                const double pass_h = cap_h / double(n_passes);
+                std::vector<LocalZCyclePass> cap_passes;
+                cap_passes.reserve(size_t(n_passes));
+                double z_c = cap_z_lo;
+                for (int i = 0; i < n_passes; ++i) {
+                    const double z_hi_i = (i + 1 == n_passes) ? cap_z_hi : std::min(cap_z_hi, z_c + pass_h);
+                    cap_passes.push_back(LocalZCyclePass{ dom_comp == mf.component_a, z_c, z_hi_i, std::max(0.0, z_hi_i - z_c) });
+                    z_c = z_hi_i;
+                }
+                std::set<size_t>    owners_with_passes;
+                std::vector<size_t> silent_owners;
+                double              actual_h_a = 0.0;
+                double              actual_h_b = 0.0;
+                std::ostringstream  passes_oss;
+                const float intended_ratio_a = float(std::clamp(target_r_a, 0.01, 0.99));
+                emit_passes_for_span(cap_passes, cap_z_lo, cap_z_hi, intended_ratio_a,
+                                     owners_with_passes, silent_owners, actual_h_a, actual_h_b, passes_oss);
+                last_component = dom_comp;
+                const double actual_r_a = (cap_h > EPSILON) ? (actual_h_a / cap_h) : 0.0;
+                BOOST_LOG_TRIVIAL(info)
+                    << "[LocalZ-SliceResult]   unit=[" << unit_for_z(cap_z_lo) << ".." << unit_for_z(cap_z_hi - 1e-4) << "]"
+                    << " z=[" << fmt_mm(cap_z_lo) << "," << fmt_mm(cap_z_hi) << "]"
+                    << " cap_h=" << fmt_mm(cap_h) << "mm"
+                    << " | DEGRADED_CAP target_ratio=(A:" << fmt_pct(target_r_a) << "% / B:" << fmt_pct(1.0 - target_r_a) << "%)"
+                    << " -> dominant=F" << dom_comp
+                    << " actual_h=(A:" << fmt_mm(actual_h_a) << "mm, B:" << fmt_mm(actual_h_b) << "mm)"
+                    << " actual_ratio=(A:" << fmt_pct(actual_r_a) << "% / B:" << fmt_pct(1.0 - actual_r_a) << "%)"
+                    << " passes=[" << passes_oss.str() << "]";
+            };
+
+            auto log_solved_cycle = [&](const LocalZCycleSolution &sol,
+                                        size_t                     first_u,
+                                        size_t                     last_u,
+                                        double                     period_z_lo,
+                                        double                     period_z_hi,
+                                        double                     start_ratio_a,
+                                        double                     actual_h_a,
+                                        double                     actual_h_b,
+                                        const std::ostringstream  &passes_oss,
+                                        const std::vector<size_t> &silent_owners) {
+                const double period_h       = period_z_hi - period_z_lo;
+                const double actual_ratio_a = (period_h > EPSILON) ? (actual_h_a / period_h) : 0.0;
+                const double actual_ratio_b = 1.0 - actual_ratio_a;
+                const bool   is_grad_start  = (row_solved_cycles == 1);
+
+                std::ostringstream cycle_oss;
+                cycle_oss << "unit=[" << first_u << ".." << last_u << "]"
+                          << " k=" << sol.period_layers
+                          << (sol.used_single_layer_fast_path ? "(fast_1L)" : (continuous_step ? "(cont)" : "(stepped)"))
+                          << " layers=[" << units[first_u].bottom_idx << ".." << units[last_u].top_idx << "]"
+                          << " z=[" << fmt_mm(period_z_lo) << "," << fmt_mm(period_z_hi) << "]"
+                          << " period_h=" << fmt_mm(period_h) << "mm"
+                          << " | start_ratio=(A:" << fmt_pct(start_ratio_a) << "% / B:" << fmt_pct(1.0 - start_ratio_a) << "%)"
+                          << " target_ratio=(A:" << fmt_pct(sol.resolved_ratio_a) << "% / B:" << fmt_pct(1.0 - sol.resolved_ratio_a) << "%)"
+                          << " | actual_ratio=(A:" << fmt_pct(actual_ratio_a) << "% / B:" << fmt_pct(actual_ratio_b) << "%)"
+                          << " actual_h=(A:" << fmt_mm(actual_h_a) << "mm [" << sol.passes_a << "x" << fmt_mm(sol.pass_height_a) << "mm],"
+                          << " B:" << fmt_mm(actual_h_b) << "mm [" << sol.passes_b << "x" << fmt_mm(sol.pass_height_b) << "mm])"
+                          << " passes=[" << passes_oss.str() << "]";
+                if (!silent_owners.empty()) {
+                    cycle_oss << " silent_layers=[";
+                    for (size_t s_i = 0; s_i < silent_owners.size(); ++s_i) {
+                        if (s_i > 0)
+                            cycle_oss << ",";
+                        cycle_oss << silent_owners[s_i];
+                    }
+                    cycle_oss << "]";
+                }
+                if (is_grad_start)
+                    first_cycle_summary = cycle_oss.str();
+
+                BOOST_LOG_TRIVIAL(info)
+                    << "[LocalZ-SliceResult]   " << (is_grad_start ? "GRADIENT_START " : "") << cycle_oss.str();
+            };
+
+            if (!continuous_step) {
+                // Mode A: step upward in multi-diameter base-grid increments (nominal_steps per nominal layer).
+                struct FineStep {
+                    double z_lo { 0.0 };
+                    double z_hi { 0.0 };
+                    double height { 0.0 };
+                    double ratio_a { 0.5 };
+                };
+                std::vector<FineStep> fine_steps;
+                for (size_t u = span_u_begin; u <= span_u_end; ++u) {
+                    if (multi_diameter) {
+                        for (size_t l = units[u].bottom_idx; l <= units[u].top_idx && l < layer_count; ++l) {
+                            const Layer *l_ptr = print_object.get_layer(int(l));
+                            const double s_lo  = l_ptr->print_z - l_ptr->height;
+                            const double s_hi  = l_ptr->print_z;
+                            const double s_h   = std::max(0.0, s_hi - s_lo);
+                            fine_steps.push_back({ s_lo, s_hi, s_h, ratio_at_z(s_lo + 0.5 * s_h, units[u].height) });
+                        }
+                    } else {
+                        const int    sub = std::max(1, nominal_steps);
+                        const double sh  = units[u].height / double(sub);
+                        for (int s = 0; s < sub; ++s) {
+                            const double s_lo = units[u].z_lo + double(s) * sh;
+                            const double s_hi = (s + 1 == sub) ? units[u].z_hi : (units[u].z_lo + double(s + 1) * sh);
+                            const double s_h  = std::max(0.0, s_hi - s_lo);
+                            fine_steps.push_back({ s_lo, s_hi, s_h, ratio_at_z(s_lo + 0.5 * s_h, units[u].height) });
+                        }
+                    }
+                }
+
+                const size_t max_steps = size_t(LocalZCycleSolver::kDefaultMaxPeriodLayers) * size_t(std::max(1, nominal_steps));
+                for (size_t step_idx = 0; step_idx < fine_steps.size();) {
+                    throw_on_cancel();
+                    const size_t cur_u = unit_for_z(fine_steps[step_idx].z_lo);
+
+                    std::vector<double> avail_sh;
+                    std::vector<double> avail_sr;
+                    const size_t count = std::min(max_steps, fine_steps.size() - step_idx);
+                    avail_sh.reserve(count);
+                    avail_sr.reserve(count);
+                    for (size_t i = 0; i < count; ++i) {
+                        avail_sh.push_back(fine_steps[step_idx + i].height);
+                        avail_sr.push_back(fine_steps[step_idx + i].ratio_a);
+                    }
+
+                    LocalZCycleInput input;
+                    input.base_layer_height       = units[cur_u].height;
+                    input.ratio_a                 = avail_sr.front();
+                    input.nozzle_min_layer_height = bounds.min_height;
+                    input.nozzle_max_layer_height = bounds.max_height;
+                    input.safe_local_layer_height = safe_local_h;
+                    input.max_period_layers       = LocalZCycleSolver::kDefaultMaxPeriodLayers;
+
+                    const LocalZCycleSolution sol = LocalZCycleSolver::solve_stepped(input, avail_sh, avail_sr, nominal_steps);
+                    if (sol.status == LocalZCycleStatus::ConfigInvalid)
+                        throw_invalid_local_z();
+
+                    if (sol.status == LocalZCycleStatus::Solved) {
+                        row_had_any_valid_cycle = true;
+                        ++row_solved_cycles;
+                        if (sol.used_single_layer_fast_path) {
+                            ++row_k1_cycles;
+                        } else {
+                            ++multi_period_cycles;
+                            ++row_multi_k_cycles;
+                        }
+
+                        const size_t k_steps     = size_t(sol.period_layers);
+                        const double period_z_lo = fine_steps[step_idx].z_lo;
+                        const double period_z_hi = fine_steps[step_idx + k_steps - 1].z_hi;
+
+                        const bool start_with_a = (!sol.used_single_layer_fast_path && last_component != 0)
+                            ? (last_component == mf.component_a)
+                            : false;
+                        const std::vector<LocalZCyclePass> cycle_passes =
+                            LocalZCycleSolver::build_cycle_passes(sol, period_z_lo, period_z_hi, start_with_a);
+
+                        h_a_min = std::min(h_a_min, sol.pass_height_a);
+                        h_a_max = std::max(h_a_max, sol.pass_height_a);
+                        h_b_min = std::min(h_b_min, sol.pass_height_b);
+                        h_b_max = std::max(h_b_max, sol.pass_height_b);
+                        row_h_a_min = std::min(row_h_a_min, sol.pass_height_a);
+                        row_h_a_max = std::max(row_h_a_max, sol.pass_height_a);
+                        row_h_b_min = std::min(row_h_b_min, sol.pass_height_b);
+                        row_h_b_max = std::max(row_h_b_max, sol.pass_height_b);
+                        r_a_min = std::min(r_a_min, sol.resolved_ratio_a);
+                        r_a_max = std::max(r_a_max, sol.resolved_ratio_a);
+
+                        std::ostringstream  passes_oss;
+                        std::set<size_t>    owners_with_passes;
+                        std::vector<size_t> silent_owners;
+                        double              actual_h_a = 0.0;
+                        double              actual_h_b = 0.0;
+                        const float intended_ratio_a = float(std::clamp(sol.resolved_ratio_a, 0.01, 0.99));
+                        emit_passes_for_span(cycle_passes, period_z_lo, period_z_hi, intended_ratio_a,
+                                             owners_with_passes, silent_owners, actual_h_a, actual_h_b, passes_oss);
+
+                        if (!cycle_passes.empty())
+                            last_component = cycle_passes.back().is_component_a ? mf.component_a : mf.component_b;
+
+                        log_solved_cycle(sol, cur_u, unit_for_z(period_z_hi - 1e-4), period_z_lo, period_z_hi,
+                                         avail_sr.front(), actual_h_a, actual_h_b, passes_oss, silent_owners);
+
+                        step_idx += k_steps;
+                        continue;
+                    }
+
+                    if (fixed_cadence) {
+                        const double              step_h = units[cur_u].height / double(std::max(1, nominal_steps));
+                        const std::vector<double> full_sh(max_steps, step_h);
+                        const std::vector<double> full_sr(max_steps, input.ratio_a);
+                        if (LocalZCycleSolver::solve_stepped(input, full_sh, full_sr, nominal_steps).status != LocalZCycleStatus::Solved)
+                            throw_invalid_local_z();
+                    }
+
+                    size_t step_end_of_cur_u = step_idx + 1;
+                    while (step_end_of_cur_u < fine_steps.size() &&
+                           fine_steps[step_end_of_cur_u].z_lo < units[cur_u].z_hi - 1e-4) {
+                        ++step_end_of_cur_u;
+                    }
+
+                    const double       r_a_cur = avail_sr.front();
+                    const unsigned int dom_cur = (r_a_cur >= 0.5) ? mf.component_a : mf.component_b;
+                    if (std::abs(fine_steps[step_idx].z_lo - units[cur_u].z_lo) <= 1e-4 && !unit_excluded[cur_u]) {
+                        for (size_t l = units[cur_u].bottom_idx; l <= units[cur_u].top_idx && l < layer_count; ++l)
+                            result.degraded_dominant_overrides[{l, row_idx}] = dom_cur;
+                        const double actual_h_a = (dom_cur == mf.component_a) ? units[cur_u].height : 0.0;
+                        const double actual_h_b = units[cur_u].height - actual_h_a;
+                        const double actual_r_a = (units[cur_u].height > EPSILON && dom_cur == mf.component_a) ? 1.0 : 0.0;
+                        BOOST_LOG_TRIVIAL(info)
+                            << "[LocalZ-SliceResult]   unit=" << cur_u
+                            << " layers=[" << units[cur_u].bottom_idx << ".." << units[cur_u].top_idx << "]"
+                            << " z=[" << fmt_mm(units[cur_u].z_lo) << "," << fmt_mm(units[cur_u].z_hi) << "]"
+                            << " unit_h=" << fmt_mm(units[cur_u].height) << "mm"
+                            << " | DEGRADED target_ratio=(A:" << fmt_pct(r_a_cur) << "% / B:" << fmt_pct(1.0 - r_a_cur) << "%)"
+                            << " -> dominant=F" << dom_cur
+                            << " actual_h=(A:" << fmt_mm(actual_h_a) << "mm, B:" << fmt_mm(actual_h_b) << "mm)"
+                            << " actual_ratio=(A:" << fmt_pct(actual_r_a) << "% / B:" << fmt_pct(1.0 - actual_r_a) << "%)";
+                    } else {
+                        emit_dominant_cap(fine_steps[step_idx].z_lo, units[cur_u].z_hi, dom_cur, r_a_cur);
+                    }
+                    ++row_degraded_units;
+                    ++degraded_layer_count;
+                    step_idx = step_end_of_cur_u;
+                }
+            } else {
+                // Mode B: continuous minimum valid cycle height flush against effective h_min.
+                for (double z_cursor = z_span_lo; z_cursor < z_span_hi - 1e-4;) {
+                    throw_on_cancel();
+                    const size_t cur_u     = unit_for_z(z_cursor);
+                    const double h_nominal = units[cur_u].height;
+                    const double h_max_per = double(LocalZCycleSolver::kDefaultMaxPeriodLayers) * h_nominal;
+                    const double avail_h   = z_span_hi - z_cursor;
+                    const double r_start   = ratio_at_z(z_cursor + 0.5 * std::min(h_nominal, avail_h), h_nominal);
+
+                    LocalZCycleInput input;
+                    input.base_layer_height       = h_nominal;
+                    input.ratio_a                 = r_start;
+                    input.nozzle_min_layer_height = bounds.min_height;
+                    input.nozzle_max_layer_height = bounds.max_height;
+                    input.safe_local_layer_height = safe_local_h;
+                    input.max_period_layers       = LocalZCycleSolver::kDefaultMaxPeriodLayers;
+
+                    LocalZCycleSolution sol = LocalZCycleSolver::solve_continuous(input, h_max_per, avail_h);
+                    if (sol.status == LocalZCycleStatus::ConfigInvalid)
+                        throw_invalid_local_z();
+
+                    if (sol.status == LocalZCycleStatus::Solved && !fixed_cadence && !sol.used_single_layer_fast_path) {
+                        LocalZCycleInput refined = input;
+                        refined.ratio_a = ratio_at_z(z_cursor + 0.5 * sol.period_height, h_nominal);
+                        const LocalZCycleSolution refined_sol = LocalZCycleSolver::solve_continuous(refined, h_max_per, avail_h);
+                        if (refined_sol.status == LocalZCycleStatus::Solved)
+                            sol = refined_sol;
+                    }
+
+                    if (sol.status == LocalZCycleStatus::Solved) {
+                        const double rem = z_span_hi - (z_cursor + sol.period_height);
+                        if (rem > 1e-4 && rem < std::max(eff_h_min, 0.05)) {
+                            LocalZCycleInput stretch_in = input;
+                            if (!fixed_cadence)
+                                stretch_in.ratio_a = ratio_at_z(0.5 * (z_cursor + z_span_hi), h_nominal);
+                            const LocalZCycleSolution stretch_sol =
+                                LocalZCycleSolver::solve_continuous_exact_height(stretch_in, avail_h);
+                            if (stretch_sol.status == LocalZCycleStatus::Solved)
+                                sol = stretch_sol;
+                        }
+
+                        row_had_any_valid_cycle = true;
+                        ++row_solved_cycles;
+                        if (sol.used_single_layer_fast_path) {
+                            ++row_k1_cycles;
+                        } else {
+                            ++multi_period_cycles;
+                            ++row_multi_k_cycles;
+                        }
+
+                        const double period_z_lo = z_cursor;
+                        const double period_z_hi = (std::abs((z_cursor + sol.period_height) - z_span_hi) <= 1e-4)
+                            ? z_span_hi
+                            : std::min(z_span_hi, z_cursor + sol.period_height);
+
+                        const bool start_with_a = (!sol.used_single_layer_fast_path && last_component != 0)
+                            ? (last_component == mf.component_a)
+                            : false;
+                        const std::vector<LocalZCyclePass> cycle_passes =
+                            LocalZCycleSolver::build_cycle_passes(sol, period_z_lo, period_z_hi, start_with_a);
+
+                        h_a_min = std::min(h_a_min, sol.pass_height_a);
+                        h_a_max = std::max(h_a_max, sol.pass_height_a);
+                        h_b_min = std::min(h_b_min, sol.pass_height_b);
+                        h_b_max = std::max(h_b_max, sol.pass_height_b);
+                        row_h_a_min = std::min(row_h_a_min, sol.pass_height_a);
+                        row_h_a_max = std::max(row_h_a_max, sol.pass_height_a);
+                        row_h_b_min = std::min(row_h_b_min, sol.pass_height_b);
+                        row_h_b_max = std::max(row_h_b_max, sol.pass_height_b);
+                        r_a_min = std::min(r_a_min, sol.resolved_ratio_a);
+                        r_a_max = std::max(r_a_max, sol.resolved_ratio_a);
+
+                        std::ostringstream  passes_oss;
+                        std::set<size_t>    owners_with_passes;
+                        std::vector<size_t> silent_owners;
+                        double              actual_h_a = 0.0;
+                        double              actual_h_b = 0.0;
+                        const float intended_ratio_a = float(std::clamp(sol.resolved_ratio_a, 0.01, 0.99));
+                        emit_passes_for_span(cycle_passes, period_z_lo, period_z_hi, intended_ratio_a,
+                                             owners_with_passes, silent_owners, actual_h_a, actual_h_b, passes_oss);
+
+                        if (!cycle_passes.empty())
+                            last_component = cycle_passes.back().is_component_a ? mf.component_a : mf.component_b;
+
+                        log_solved_cycle(sol, cur_u, unit_for_z(period_z_hi - 1e-4), period_z_lo, period_z_hi,
+                                         r_start, actual_h_a, actual_h_b, passes_oss, silent_owners);
+
+                        z_cursor = period_z_hi;
+                        continue;
+                    }
+
+                    if (fixed_cadence) {
+                        if (LocalZCycleSolver::solve_continuous(input, h_max_per, h_max_per).status != LocalZCycleStatus::Solved)
+                            throw_invalid_local_z();
+                    }
+
+                    const unsigned int dom_cur = (r_start >= 0.5) ? mf.component_a : mf.component_b;
+                    if (std::abs(z_cursor - units[cur_u].z_lo) <= 1e-4 && !unit_excluded[cur_u]) {
+                        for (size_t l = units[cur_u].bottom_idx; l <= units[cur_u].top_idx && l < layer_count; ++l)
+                            result.degraded_dominant_overrides[{l, row_idx}] = dom_cur;
+                        const double actual_h_a = (dom_cur == mf.component_a) ? units[cur_u].height : 0.0;
+                        const double actual_h_b = units[cur_u].height - actual_h_a;
+                        const double actual_r_a = (units[cur_u].height > EPSILON && dom_cur == mf.component_a) ? 1.0 : 0.0;
+                        BOOST_LOG_TRIVIAL(info)
+                            << "[LocalZ-SliceResult]   unit=" << cur_u
+                            << " layers=[" << units[cur_u].bottom_idx << ".." << units[cur_u].top_idx << "]"
+                            << " z=[" << fmt_mm(units[cur_u].z_lo) << "," << fmt_mm(units[cur_u].z_hi) << "]"
+                            << " unit_h=" << fmt_mm(units[cur_u].height) << "mm"
+                            << " | DEGRADED target_ratio=(A:" << fmt_pct(r_start) << "% / B:" << fmt_pct(1.0 - r_start) << "%)"
+                            << " -> dominant=F" << dom_cur
+                            << " actual_h=(A:" << fmt_mm(actual_h_a) << "mm, B:" << fmt_mm(actual_h_b) << "mm)"
+                            << " actual_ratio=(A:" << fmt_pct(actual_r_a) << "% / B:" << fmt_pct(1.0 - actual_r_a) << "%)";
+                        z_cursor = units[cur_u].z_hi;
+                    } else {
+                        double cap_z_hi = units[cur_u].z_hi;
+                        if (cap_z_hi - z_cursor < eff_h_min - 1e-4 &&
+                            cur_u + 1 <= span_u_end &&
+                            units[cur_u + 1].z_hi - z_cursor <= bounds.max_height + 1e-4) {
+                            cap_z_hi = units[cur_u + 1].z_hi;
+                        }
+                        emit_dominant_cap(z_cursor, cap_z_hi, dom_cur, r_start);
+                        z_cursor = cap_z_hi;
+                    }
+                    ++row_degraded_units;
+                    ++degraded_layer_count;
+                }
+            }
+
+            span_u_begin = span_u_end + 1;
+        }
+
+        if (row_had_candidate_layers && !row_had_any_valid_cycle) {
+            throw_invalid_local_z();
+        }
+
+        BOOST_LOG_TRIVIAL(info)
+            << "[LocalZ-SliceResult] Summary object=" << obj_name
+            << " row=" << row_idx
+            << " solved_cycles=" << row_solved_cycles
+            << " (k1=" << row_k1_cycles << ", multi_k=" << row_multi_k_cycles << ")"
+            << " degraded_units=" << row_degraded_units
+            << " | gradient_start: " << (first_cycle_summary.empty() ? std::string("<none>") : first_cycle_summary)
+            << " | pass_h_range: A=[" << fmt_mm(row_h_a_min) << "," << fmt_mm(row_h_a_max) << "]mm"
+            << " B=[" << fmt_mm(row_h_b_min) << "," << fmt_mm(row_h_b_max) << "]mm";
     }
 
     std::vector<LocalZInterval> intervals;
     std::vector<SubLayerPlan>   plans;
-    intervals.reserve(print_object.layer_count());
+    intervals.reserve(layer_count);
     size_t multi_row_layers = 0;
-    size_t unsplit_mixed_layers = 0;
-    size_t split_layer_count        = 0;
-    size_t skipped_height_layers    = 0;
-    size_t thin_bound_layers        = 0;
-    double h_a_min = 1e9, h_a_max = -1e9;
-    double h_b_min = 1e9, h_b_max = -1e9;
-    double r_a_min = 1e9, r_a_max = -1e9;
     int    last_local_z_tool = -1;
 
-    for (size_t layer_idx = 0; layer_idx < print_object.layer_count(); ++layer_idx) {
-        throw_on_cancel();
-        // Keep the first layer monolithic for adhesion and first-layer calibration.
-        if (layer_idx == 0)
+    for (size_t layer_idx = 1; layer_idx < layer_count; ++layer_idx) {
+        if (layer_plans[layer_idx].empty() && layer_exclude_masks[layer_idx].empty())
             continue;
+        if (multi_row_layer_flags[layer_idx] != 0)
+            ++multi_row_layers;
 
         const Layer &layer = *print_object.get_layer(int(layer_idx));
-        size_t       active_rows = 0;
-        std::vector<ExPolygons> row_masks(mixed_rows.size());
+        const size_t plans_before = plans.size();
+        for (SubLayerPlan &p : layer_plans[layer_idx])
+            plans.emplace_back(std::move(p));
 
-        for (size_t ch = 0; ch < segmentation[layer_idx].size(); ++ch) {
-            const ExPolygons &state_masks = segmentation[layer_idx][ch];
-            if (state_masks.empty())
-                continue;
-            const unsigned int state_id = unsigned(ch) + 1;
-            if (state_id <= num_physical || !mixed_mgr.is_mixed(state_id, num_physical))
-                continue;
-            const int mixed_idx = mixed_mgr.mixed_index_from_filament_id(state_id, num_physical);
-            if (mixed_idx < 0 || size_t(mixed_idx) >= mixed_rows.size())
-                continue;
-            if (!local_z_gradient_row_eligible(mixed_rows[size_t(mixed_idx)], num_physical))
-                continue;
-            ExPolygons &row_mask = row_masks[size_t(mixed_idx)];
-            const bool   first_channel = row_mask.empty();
-            append(row_mask, state_masks);
-            if (first_channel)
-                ++active_rows;
+        const size_t added_count = plans.size() - plans_before;
+        if (added_count > 1) {
+            schedule_local_z_passes(plans, plans_before, plans.size(), last_local_z_tool);
+        } else if (added_count == 1) {
+            plans[plans_before].pass_index = 0;
+            const int tool = local_z_plan_extruder(plans[plans_before]);
+            if (tool >= 0)
+                last_local_z_tool = tool;
         }
 
-        if (active_rows > 1)
-            ++multi_row_layers;
-        if (active_rows == 0)
-            continue;
-
-        auto note_unsplit_layer = [&](const char *reason) {
-            if (unsplit_mixed_layers < 12)
-                BOOST_LOG_TRIVIAL(warning) << "Local-Z layer not split: layer=" << layer_idx
-                                           << " z=" << layer.print_z
-                                           << " base_height=" << layer.height
-                                           << " reason=" << reason;
-            ++unsplit_mixed_layers;
-        };
-
-        const double z_lo = layer.print_z - layer.height;
-        const double z_hi = layer.print_z;
+        if (layer_exclude_masks[layer_idx].size() > 1)
+            layer_exclude_masks[layer_idx] = union_ex(layer_exclude_masks[layer_idx]);
 
         LocalZInterval interval;
         interval.layer_id           = layer.id();
-        interval.z_lo               = z_lo;
-        interval.z_hi               = z_hi;
-        interval.base_height        = layer.height;
-        interval.sublayer_height    = layer.height;
+        interval.z_lo               = layer_interval_z_lo[layer_idx];
+        interval.z_hi               = layer.print_z;
+        interval.base_height        = std::max(layer.height, interval.z_hi - interval.z_lo);
+        interval.sublayer_height    = interval.base_height;
+        for (size_t i = plans_before; i < plans.size(); ++i)
+            interval.sublayer_height = std::min(interval.sublayer_height, plans[i].flow_height);
         interval.has_mixed_paint    = true;
-        interval.first_sublayer_idx = plans.size();
-        interval.sublayer_count     = 0;
-        const size_t plans_before = plans.size();
+        interval.first_sublayer_idx = plans_before;
+        interval.sublayer_count     = added_count;
+        interval.base_exclude_masks = std::move(layer_exclude_masks[layer_idx]);
+        intervals.emplace_back(std::move(interval));
 
-        // Split every active gradient row, not just the dominant one. Otherwise
-        // the other painted regions on this layer are still printed with the
-        // normal per-layer resolver and look like one color per layer.
-        for (size_t row_idx = 0; row_idx < row_masks.size(); ++row_idx) {
-            if (row_masks[row_idx].empty())
-                continue;
-            ExPolygons row_mask = std::move(row_masks[row_idx]);
-            if (row_mask.size() > 1)
-                row_mask = union_ex(row_mask);
-
-            const MixedFilament    &mf            = mixed_rows[row_idx];
-            const std::vector<int> &painted_layers = row_painted_layers[row_idx];
-            if (std::find(painted_layers.begin(), painted_layers.end(), int(layer_idx)) == painted_layers.end()) {
-                note_unsplit_layer("layer outside gradient painted range");
-                continue;
-            }
-            const int first_layer = painted_layers.front();
-            const int last_layer  = painted_layers.back();
-            const int layer_count = last_layer - first_layer + 1;
-            if (layer_count <= 0) {
-                note_unsplit_layer("empty gradient layer range");
-                continue;
-            }
-
-            const double t = (2.0 * double(layer_idx - first_layer) + 1.0) / (2.0 * double(layer_count));
-            double       r_a = double(mf.gradient_start) + (double(mf.gradient_end) - double(mf.gradient_start)) * t;
-            r_a = std::clamp(r_a, 0.01, 0.99);
-
-            double requested_a = r_a * layer.height;
-            double requested_b = (1.0 - r_a) * layer.height;
-            if (preferred_a > EPSILON || preferred_b > EPSILON) {
-                const double preferred_sum = preferred_a + preferred_b;
-                if (preferred_sum > EPSILON) {
-                    requested_a = layer.height * (preferred_a / preferred_sum);
-                    requested_b = layer.height * (preferred_b / preferred_sum);
-                }
-            }
-            // Keep the requested blend independently of the pass-height clamp below: in multi
-            // nozzle diameter mode the band passes rescale this ratio to the full band height.
-            const double intended_ratio_a = (requested_a + requested_b > EPSILON)
-                ? std::clamp(requested_a / (requested_a + requested_b), 0.01, 0.99)
-                : 0.5;
-
-            double h_a = 0.0;
-            double h_b = 0.0;
-            if (layer.height <= 2.0 * lower_bound + EPSILON)
-                ++thin_bound_layers;
-            if (!local_z_clamp_gradient_pass_heights(layer.height, lower_bound, upper_bound,
-                                                     requested_a, requested_b, h_a, h_b)) {
-                ++skipped_height_layers;
-                note_unsplit_layer("pass heights outside Local-Z bounds");
-                continue;
-            }
-
-            h_a_min = std::min(h_a_min, h_a);
-            h_a_max = std::max(h_a_max, h_a);
-            h_b_min = std::min(h_b_min, h_b);
-            h_b_max = std::max(h_b_max, h_b);
-            r_a_min = std::min(r_a_min, r_a);
-            r_a_max = std::max(r_a_max, r_a);
-
-            const double       pass_heights[2] = { h_b, h_a };
-            const unsigned int components[2]   = { mf.component_b, mf.component_a };
-            double             z_cursor        = z_lo;
-            for (size_t pass_idx = 0; pass_idx < 2; ++pass_idx) {
-                const double pass_z_lo = z_cursor;
-                const double pass_z_hi = (pass_idx == 1) ? z_hi : std::min(z_hi, pass_z_lo + pass_heights[pass_idx]);
-                const double pass_height = pass_z_hi - pass_z_lo;
-                if (pass_height <= EPSILON)
-                    break;
-
-                SubLayerPlan plan;
-                plan.layer_id          = layer.id();
-                plan.pass_index        = pass_idx;
-                plan.split_interval    = true;
-                plan.z_lo              = pass_z_lo;
-                plan.z_hi              = pass_z_hi;
-                plan.print_z           = pass_z_hi;
-                plan.flow_height       = pass_height;
-                plan.gradient_ratio_a  = float(intended_ratio_a);
-                plan.dependency_group  = int(row_idx);
-                plan.dependency_order  = pass_idx;
-                plan.painted_masks_by_extruder.assign(num_physical, ExPolygons());
-                plan.painted_masks_by_extruder[size_t(components[pass_idx] - 1)] = row_mask;
-
-                plans.emplace_back(std::move(plan));
-                ++interval.sublayer_count;
-                interval.sublayer_height = std::min(interval.sublayer_height, pass_height);
-                z_cursor = pass_z_hi;
-            }
-        }
-
-        // Schedule the passes of all rows together. Passes whose painted masks
-        // do not overlap may be reordered to keep the same tool active; only
-        // overlapping passes keep a strict bottom-to-top dependency.
-        schedule_local_z_passes(plans, plans_before, plans.size(), last_local_z_tool);
-
-        if (interval.sublayer_count > 1) {
-            intervals.emplace_back(std::move(interval));
+        if (added_count > 0)
             ++split_layer_count;
-        } else {
-            plans.resize(plans_before);
-            note_unsplit_layer("fewer than two valid sublayer passes");
-        }
     }
 
     BOOST_LOG_TRIVIAL(info) << "Local-Z plan object=" << (print_object.model_object() ? print_object.model_object()->name : std::string("<unknown>"))
                             << " intervals=" << intervals.size()
                             << " plans=" << plans.size()
                             << " split_layers=" << split_layer_count
+                            << " multi_period_cycles=" << multi_period_cycles
                             << " multi_row_layers=" << multi_row_layers
-                            << " unsplit_mixed_layers=" << unsplit_mixed_layers
-                            << " height_skips=" << skipped_height_layers
-                            << " thin_bound_layers=" << thin_bound_layers
+                            << " degraded_layers=" << degraded_layer_count
                             << " h_a=[" << h_a_min << "," << h_a_max << "]"
                             << " h_b=[" << h_b_min << "," << h_b_max << "]"
                             << " r_a=[" << r_a_min << "," << r_a_max << "]"
                             << " preferred=[" << preferred_a << "," << preferred_b << "]"
-                            << " bounds=[" << lower_bound << "," << upper_bound << "]";
-    if (split_layer_count > 0 && h_a_max - h_a_min < 1e-4)
-        BOOST_LOG_TRIVIAL(warning) << "Local-Z gradient pass heights are constant; check gradient_start/end, layer height and Local-Z height bounds";
-    if (skipped_height_layers > 0)
-        BOOST_LOG_TRIVIAL(warning) << "Local-Z skipped " << skipped_height_layers
-                                   << " gradient layers because the layer height is too small for the Local-Z bounds";
-    if (thin_bound_layers > 0)
-        BOOST_LOG_TRIVIAL(info) << "Local-Z relaxed the lower height bound on " << thin_bound_layers
-                                << " thin layers so the A/B pass thickness can still vary";
+                            << " safe_local_h=" << safe_local_h;
     if (multi_row_layers > 0)
         BOOST_LOG_TRIVIAL(warning) << "Local-Z split " << multi_row_layers
                                    << " layers with multiple active gradient rows";
@@ -1426,30 +1982,10 @@ static void build_local_z_plan(PrintObject &print_object,
                                        << " has equal gradient_start/gradient_end; pass thickness will not vary";
     }
     print_object.set_local_z_plan(std::move(intervals), std::move(plans));
+    return result;
 }
 
 namespace {
-
-// Nozzle a Colour Mixing row is actually printed with, matching PrintObjectMultiDiameter.cpp's
-// nozzle_of_filament(): a row is treated as printed through the finest nozzle among all of its
-// physical components.
-double mixed_row_band_nozzle(const PrintConfig &print_config,
-                             const MixedFilamentManager &mixed_mgr,
-                             unsigned int filament_id,
-                             size_t num_physical)
-{
-    std::vector<int> components{ int(filament_id) };
-    mixed_mgr.expand_virtual_extruder_ids(components, num_physical);
-    double nozzle = 0.;
-    for (int component : components) {
-        if (component <= 0)
-            continue;
-        const double candidate = nozzle_diameter_for_filament(print_config, unsigned(component));
-        if (candidate > EPSILON && (nozzle <= EPSILON || candidate < nozzle))
-            nozzle = candidate;
-    }
-    return nozzle;
-}
 
 // Multi nozzle diameter prints one band of several slicing grid layers as a single, thicker
 // extrusion on the band top. A Colour Mixing cadence is expressed in *printed* layers, so every
@@ -1548,7 +2084,10 @@ int mixed_parent_filament(const Layer &layer, const ExPolygons &mask)
 } // namespace
 
 template<typename ThrowOnCancel>
-static inline void apply_mm_segmentation(PrintObject &print_object, std::vector<std::vector<ExPolygons>> segmentation, ThrowOnCancel throw_on_cancel)
+static inline void apply_mm_segmentation(PrintObject &print_object,
+                                         std::vector<std::vector<ExPolygons>> segmentation,
+                                         const LocalZPlanBuildResult &local_z_result,
+                                         ThrowOnCancel throw_on_cancel)
 {
     // Returns MM segmentation based on painting in MM segmentation gizmo
     assert(segmentation.size() == print_object.layer_count());
@@ -1584,7 +2123,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, std::vector<
 
     tbb::parallel_for(
         tbb::blocked_range<size_t>(0, segmentation.size(), std::max(segmentation.size() / 128, size_t(1))),
-        [&print_object, &segmentation, &mixed_mgr, &print_cfg, &mixed_cadence_by_nozzle,
+        [&print_object, &segmentation, &mixed_mgr, &print_cfg, &mixed_cadence_by_nozzle, &local_z_result,
          num_physical, num_channels, multi_diameter, local_z_gradient_active,
          throw_on_cancel](const tbb::blocked_range<size_t> &range) {
             const auto  &layer_ranges   = print_object.shared_regions()->layer_ranges;
@@ -1629,6 +2168,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, std::vector<
                         continue;
                     const unsigned int state_id = unsigned(ch) + 1;
                     const MixedFilament *mixed_row = mixed_mgr.mixed_filament_from_id(state_id, num_physical);
+                    const int mixed_idx = mixed_mgr.mixed_index_from_filament_id(state_id, num_physical);
                     // Local-Z prints both components of a gradient row through its sublayer passes, so
                     // the painted mask is folded onto one physical component exactly like every other
                     // mixed row. Registering it in both components instead (previous behaviour) left two
@@ -1638,6 +2178,14 @@ static inline void apply_mm_segmentation(PrintObject &print_object, std::vector<
                         is_simple_gradient(*mixed_row) &&
                         (print_cfg.dithering_local_z_mode.value || mixed_row->local_z_max_sublayers >= 2);
                     unsigned int resolved = 0;
+                    if (mixed_idx >= 0) {
+                        if (const auto it_deg = local_z_result.degraded_dominant_overrides.find({layer_id, size_t(mixed_idx)});
+                            it_deg != local_z_result.degraded_dominant_overrides.end()) {
+                            resolved = it_deg->second;
+                        }
+                    }
+                    const bool split_layer = (mixed_idx >= 0) &&
+                        local_z_result.covered_by_local_z.count({layer_id, size_t(mixed_idx)}) > 0;
                     // A Local-Z gradient must keep its rectangle as an independent painted
                     // region on every band. If the cadence resolved it to the same physical
                     // filament as the surrounding background, apply_mm_segmentation() merged the
@@ -1646,8 +2194,8 @@ static inline void apply_mm_segmentation(PrintObject &print_object, std::vector<
                     // colours. Fix such rows to the component that differs from the parent
                     // region's filament instead; Local-Z still supplies both colours through the
                     // band passes.
-                    if (multi_diameter && mixed_row != nullptr && is_simple_gradient(*mixed_row) &&
-                        local_z_gradient_active) {
+                    if (resolved == 0 && multi_diameter && mixed_row != nullptr && is_simple_gradient(*mixed_row) &&
+                        local_z_gradient_active && split_layer) {
                         unsigned int fixed = mixed_row->component_a;
                         if (fixed < 1 || fixed > num_physical)
                             fixed = mixed_row->component_b;
@@ -1680,19 +2228,11 @@ static inline void apply_mm_segmentation(PrintObject &print_object, std::vector<
                             // a layer printed as one resolved colour must keep the cadence colour,
                             // otherwise the patch would change colour there.
                             const int parent_filament = mixed_parent_filament(layer, segmentation[layer_id][ch]);
-                            if (resolved >= 1 && int(resolved) == parent_filament) {
-                                bool split_layer = false;
-                                for (const LocalZInterval &interval : print_object.local_z_intervals())
-                                    if (interval.layer_id == layer.id() && interval.sublayer_count > 1) {
-                                        split_layer = true;
-                                        break;
-                                    }
-                                if (split_layer) {
-                                    const unsigned int other = resolved == mixed_row->component_a ?
-                                        mixed_row->component_b : mixed_row->component_a;
-                                    if (other >= 1 && other <= num_physical)
-                                        resolved = other;
-                                }
+                            if (resolved >= 1 && int(resolved) == parent_filament && split_layer) {
+                                const unsigned int other = resolved == mixed_row->component_a ?
+                                    mixed_row->component_b : mixed_row->component_a;
+                                if (other >= 1 && other <= num_physical)
+                                    resolved = other;
                             }
                         }
                     }
@@ -2079,8 +2619,8 @@ void PrintObject::slice_volumes()
         // Build the Local-Z plan from the raw painted masks before
         // apply_mm_segmentation collapses virtual channels into a single
         // physical component for this layer.
-        build_local_z_plan(*this, mm_segmentation, [print]() { print->throw_if_canceled(); });
-        apply_mm_segmentation(*this, std::move(mm_segmentation), [print]() { print->throw_if_canceled(); });
+        const LocalZPlanBuildResult local_z_result = build_local_z_plan(*this, mm_segmentation, [print]() { print->throw_if_canceled(); });
+        apply_mm_segmentation(*this, std::move(mm_segmentation), local_z_result, [print]() { print->throw_if_canceled(); });
     }
 
     // Is any ModelVolume fuzzy skin painted?

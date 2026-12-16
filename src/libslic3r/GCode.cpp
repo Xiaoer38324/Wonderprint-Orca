@@ -26,8 +26,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <chrono>
+#include <iomanip>
 #include <iostream>
 #include <math.h>
+#include <sstream>
 #include <stdlib.h>
 #include <string>
 #include <utility>
@@ -2639,6 +2641,7 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
 
 // free functions called by GCode::_do_export()
 namespace DoExport {
+    static void log_local_z_gcode_export_summary(const Print &print);
     static void init_gcode_processor(const PrintConfig& config, GCodeProcessor& processor, bool& silent_time_estimator_enabled)
     {
         silent_time_estimator_enabled = (config.gcode_flavor == gcfMarlinLegacy || config.gcode_flavor == gcfMarlinFirmware)
@@ -3890,6 +3893,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 file.write(m_wipe_tower->finalize(*this));
         }
     }
+    DoExport::log_local_z_gcode_export_summary(print);
     //BBS: the last retraction
     // Write end commands to file.
     file.write(this->retract(false, true));
@@ -4639,360 +4643,62 @@ static inline ExPolygons local_z_compensate_masks(const ExPolygons &src_masks, f
     return compensated;
 }
 
-// Orca: Local-Z x multi nozzle diameter layer bands.
+// Orca: Local-Z layer pass resolution.
 //
-// The layer bands are finalized in PrintObject::make_perimeters() (PrintObjectMultiDiameter.cpp), i.e.
-// after PrintObjectSlice::build_local_z_plan() planned the sublayer passes on the unmerged slicing grid.
-// A merged band swallows the grid layers below its top: those layers carry no extrusion at all and their
-// material is printed as one thicker extrusion on the band top. The Local-Z split therefore has to follow
-// the material, not the grid: the band is one print unit with one band height, and it is cut into exactly
-// two passes (component B below, component A on the band top), the same way Bambu splits the mixed colour
-// sublayer by the adaptive band height (ToolOrdering::m_mixed_layer_heights / calc_slot_lh).
+// Both single-diameter layers and multi-diameter merged bands are planned onto their printed units
+// (layers or AdaptiveLayerBands) in PrintObjectSlice::build_local_z_plan(). Swallowed grid layers below
+// a band top carry no extrusions of their own and are skipped via Layer::is_adaptive_merged_out();
+// band-top layers and 0.2mm unmerged grid layers replay the planned passes from their LocalZInterval.
 namespace {
 
-bool local_z_debug_enabled()
-{
-    static const bool enabled = std::getenv("WP_LOCALZ_DEBUG") != nullptr;
-    return enabled;
-}
-
-// Extruder (0 based) that prints one planned pass; -1 when the plan carries no painted mask.
-int local_z_plan_extruder(const SubLayerPlan &plan)
-{
-    for (size_t i = 0; i < plan.painted_masks_by_extruder.size(); ++i)
-        if (!plan.painted_masks_by_extruder[i].empty())
-            return int(i);
-    for (size_t i = 0; i < plan.fixed_painted_masks_by_extruder.size(); ++i)
-        if (!plan.fixed_painted_masks_by_extruder[i].empty())
-            return int(i);
-    return -1;
-}
-
-// Union of the painted masks of one planned pass. Only used for diagnostics.
-ExPolygons local_z_plan_paint_mask(const SubLayerPlan &plan)
-{
-    ExPolygons mask;
-    for (const ExPolygons &m : plan.painted_masks_by_extruder)
-        append(mask, m);
-    for (const ExPolygons &m : plan.fixed_painted_masks_by_extruder)
-        append(mask, m);
-    if (mask.size() > 1)
-        mask = union_ex(mask);
-    return mask;
-}
-
-// Append the passes of one ordinary (unmerged) layer. The pass Z values are left untouched: the planner
-// already stacks them bottom up and clamps their sum to the height of their layer.
+// Append the passes of one printed layer/band. The pass Z values are stacked bottom up by the
+// planner; sorting the appended spans by (z_hi, plan_index) keeps multi-row layers monotonic across
+// ToolOrdering, WipeTower2 planning, and G-code emission.
 bool append_local_z_interval_passes(const PrintObject &print_object, const LocalZInterval &interval,
                                     std::vector<LocalZPassSpan> &spans)
 {
     const std::vector<SubLayerPlan> &plans = print_object.local_z_sublayer_plan();
-    if (interval.sublayer_count <= 1 || interval.first_sublayer_idx >= plans.size())
+    if (interval.sublayer_count == 0 || interval.first_sublayer_idx >= plans.size())
         return false;
 
-    const size_t end_idx = std::min(plans.size(), interval.first_sublayer_idx + interval.sublayer_count);
-    bool         appended = false;
+    const size_t start_size = spans.size();
+    const size_t end_idx    = std::min(plans.size(), interval.first_sublayer_idx + interval.sublayer_count);
+    bool         appended   = false;
     for (size_t plan_idx = interval.first_sublayer_idx; plan_idx < end_idx; ++plan_idx) {
         const SubLayerPlan &plan = plans[plan_idx];
         if (!plan.split_interval || plan.flow_height <= EPSILON)
             continue;
-        // A pass has to sit inside its own grid layer.
-        if (plan.z_lo < interval.z_lo - 1e-4 || plan.print_z > interval.z_hi + 1e-4)
+        // For multi-period cycles a pass may begin in an earlier unit, while its top lands inside this layer/band.
+        if (plan.print_z <= interval.z_lo - 1e-4 || plan.print_z > interval.z_hi + 1e-4)
             return false;
         spans.push_back(LocalZPassSpan{ plan_idx, plan.print_z, plan.flow_height });
         appended = true;
     }
+    if (spans.size() > start_size + 1) {
+        std::sort(spans.begin() + ptrdiff_t(start_size), spans.end(),
+                  [](const LocalZPassSpan &lhs, const LocalZPassSpan &rhs) {
+                      if (std::abs(lhs.z_hi - rhs.z_hi) > EPSILON)
+                          return lhs.z_hi < rhs.z_hi;
+                      return lhs.plan_index < rhs.plan_index;
+                  });
+    }
     return appended;
 }
 
-// Grid boundaries of one band [bottom_idx, top_idx], measured from the band bottom. A band is a run of
-// slicing grid layers printed as one thicker extrusion by the band top, so those boundaries are the only
-// places where a Local-Z pass may end: a pass ending anywhere else would be shorter than one grid layer
-// and would not correspond to any printed geometry. boundaries[0] is 0 (band bottom), boundaries[N] the
-// band top, so the height of the grid layers [i, j) is boundaries[j] - boundaries[i].
-bool local_z_band_boundaries(const PrintObject &print_object, size_t bottom_idx, size_t top_idx, double band_height,
-                             std::vector<double> &boundaries)
+const LocalZInterval *find_local_z_interval(const Layer &layer, const PrintObject &print_object)
 {
-    boundaries.clear();
-    if (top_idx < bottom_idx + 1 || top_idx >= print_object.layer_count())
-        return false;
-
-    double total = 0.;
-    boundaries.push_back(0.);
-    for (size_t idx = bottom_idx; idx <= top_idx; ++idx) {
-        const Layer *grid_layer = print_object.get_layer(int(idx));
-        if (grid_layer == nullptr || grid_layer->height <= EPSILON)
-            return false;
-        total += grid_layer->height;
-        boundaries.push_back(total);
-    }
-    if (boundaries.size() < 3 || total <= EPSILON)
-        return false;
-
-    // The merged height was computed from exactly these layers; remove accumulated rounding so the last
-    // boundary lands on the band top.
-    const double scale = band_height / total;
-    for (size_t i = 1; i < boundaries.size(); ++i)
-        boundaries[i] *= scale;
-    boundaries.back() = band_height;
-    return true;
-}
-
-// True when the grid layers [from, to) can be cut into consecutive passes that all sit inside [lo, hi].
-// Layers are packed greedily, which yields the fewest passes; when the thinnest possible group is below
-// lo no other cut can help either.
-bool local_z_share_splittable(const std::vector<double> &boundaries, size_t from, size_t to, double lo, double hi)
-{
-    if (to <= from)
-        return false;
-    size_t i = from;
-    while (i < to) {
-        if (boundaries[i + 1] - boundaries[i] > hi + EPSILON)
-            return false;
-        size_t j = i + 1;
-        while (j < to && boundaries[j + 1] - boundaries[i] <= hi + EPSILON)
-            ++j;
-        if (boundaries[j] - boundaries[i] < lo - EPSILON)
-            return false;
-        i = j;
-    }
-    return true;
-}
-
-// Append one component's share [from, to) as consecutive grid-aligned passes, all printed with the plan
-// `plan_index` (its painted mask is the same for every pass of the share).
-void append_local_z_share_passes(const std::vector<double> &boundaries, size_t from, size_t to, double hi,
-                                 double band_bottom, size_t plan_index, std::vector<LocalZPassSpan> &spans)
-{
-    size_t i = from;
-    while (i < to) {
-        size_t j = i + 1;
-        while (j < to && boundaries[j + 1] - boundaries[i] <= hi + EPSILON)
-            ++j;
-        spans.push_back(LocalZPassSpan{ plan_index, band_bottom + boundaries[j], boundaries[j] - boundaries[i] });
-        i = j;
-    }
-}
-
-struct LocalZRowBand
-{
-    bool   found { false };
-    double height { 0. };
-    size_t bottom_idx { 0 };
-    size_t top_idx { 0 };
-};
-
-// Find the band patch that owns one painted row. A region can own several disjoint patches on the same
-// group-top layer, each with its own span (a thin footprint that could not be merged is left as a
-// single-layer band), and a row can be split between them by the occupancy of the neighbouring colours.
-// Requiring one patch to cover the whole row therefore missed exactly the split rows and fell back to
-// per-grid-layer passes, which put two colours inside one background layer. Pick the patch that owns most
-// of the row instead; on a tie prefer a real merged band over a single-layer marker.
-LocalZRowBand local_z_row_band(const Layer &layer, const ExPolygons &row_mask, size_t layer_index)
-{
-    LocalZRowBand result;
-    if (row_mask.empty())
-        return result;
-
-    const double row_area = ::Slic3r::area(row_mask);
-    if (row_area <= 0.)
-        return result;
-
-    double best_overlap = -1.;
-    for (const LayerRegion *region : layer.regions()) {
-        for (const AdaptiveMergePatch &patch : region->adaptive_merge_patches) {
-            if (! patch.group_top || patch.area().empty() || patch.top_idx != layer_index)
-                continue;
-            const ExPolygons overlap = intersection_ex(row_mask, patch.area());
-            if (overlap.empty())
-                continue;
-            const double overlap_area = ::Slic3r::area(overlap);
-            if (overlap_area <= 0.)
-                continue;
-            const bool merged         = patch.merged_height > layer.height + EPSILON;
-            const bool current_merged = result.found && result.height > layer.height + EPSILON;
-            // Incidental contact with a big neighbouring band must not steal the row.
-            if (merged && overlap_area < row_area * 0.01)
-                continue;
-            const bool larger_overlap = overlap_area > best_overlap + 1e-6;
-            const bool tied_overlap   = std::abs(overlap_area - best_overlap) <= 1e-6;
-            if (! result.found || larger_overlap ||
-                (tied_overlap &&
-                 ((merged && ! current_merged) ||
-                  (merged == current_merged && patch.merged_height > result.height)))) {
-                result.found      = true;
-                result.height     = patch.merged_height;
-                result.bottom_idx = patch.bottom_idx;
-                result.top_idx    = patch.top_idx;
-                best_overlap      = overlap_area;
-            }
-        }
-    }
-    return result;
-}
-
-// Rebuild the passes of a merged band. Every gradient row painted on the band becomes a run of consecutive
-// grid-aligned passes for component B (band bottom) followed by one for component A (band top), with the
-// A/B ratio the planner requested for the band's top grid layer rescaled to the band height. When one
-// component's share is thicker than the Local-Z height window it is split into several passes of the same
-// component, which print without an extra toolchange; a share that is thinner than the window in every
-// possible cut keeps the band single-coloured instead.
-bool build_local_z_band_passes(const PrintObject &print_object, const Layer &layer, const LocalZInterval &interval,
-                               std::vector<LocalZPassSpan> &spans)
-{
-    const std::vector<SubLayerPlan> &plans = print_object.local_z_sublayer_plan();
-    if (interval.sublayer_count < 2 || interval.first_sublayer_idx >= plans.size())
-        return false;
-
-    const double band_top = layer.print_z;
-
-    // Index of this Layer inside its PrintObject. The merge patches store layer indices, not ids.
-    size_t layer_index = size_t(-1);
-    for (size_t idx = 0; idx < print_object.layer_count(); ++idx)
-        if (print_object.get_layer(int(idx)) == &layer) {
-            layer_index = idx;
-            break;
-        }
-    if (layer_index == size_t(-1))
-        return false;
-
-    const PrintConfig &print_config = print_object.print()->config();
-    const double       config_lo    = std::max<double>(0.01, print_config.mixed_filament_height_lower_bound.value);
-    const double       config_hi    = std::max<double>(config_lo, print_config.mixed_filament_height_upper_bound.value);
-
-    // The printable window of one component is the intersection of the user's Local-Z bounds and what its
-    // own nozzle can extrude. A pass taller than 0.7 D or thinner than 0.2 D cannot be laid down, so a band
-    // whose grid boundaries do not offer a split inside both windows keeps a single resolved colour.
-    auto nozzle_bounds = [&print_config, config_lo, config_hi](int extruder_idx, double &lo, double &hi) {
-        const AdaptiveLayerHeightRange range = adaptive_layer_height_range(
-            double(nozzle_diameter_for_filament(print_config, unsigned(extruder_idx) + 1)));
-        lo = std::max(config_lo, range.min_height);
-        hi = std::max(lo, std::min(config_hi, range.max_height));
-    };
-
-    const size_t end_idx = std::min(plans.size(), interval.first_sublayer_idx + interval.sublayer_count);
-
-    // Group the planned passes by gradient row. Rows are painted on disjoint XY areas, so their passes may
-    // share a Z and still be printed one after another.
-    std::map<int, std::vector<size_t>> rows;
-    for (size_t plan_idx = interval.first_sublayer_idx; plan_idx < end_idx; ++plan_idx)
-        if (plans[plan_idx].split_interval)
-            rows[plans[plan_idx].dependency_group].push_back(plan_idx);
-
-    std::vector<LocalZPassSpan> band_spans;
-    for (auto &row : rows) {
-        std::vector<size_t> &row_plans = row.second;
-        if (row_plans.size() < 2)
-            continue;
-        std::sort(row_plans.begin(), row_plans.end(), [&plans](size_t lhs, size_t rhs) {
-            return plans[lhs].dependency_order < plans[rhs].dependency_order;
-        });
-        const SubLayerPlan &bottom_plan     = plans[row_plans.front()];
-        const SubLayerPlan &top_plan        = plans[row_plans.back()];
-        const int           bottom_extruder = local_z_plan_extruder(bottom_plan);
-        const int           top_extruder    = local_z_plan_extruder(top_plan);
-        if (bottom_extruder < 0 || top_extruder < 0)
-            continue;
-
-        const ExPolygons row_mask = local_z_plan_paint_mask(bottom_plan);
-        const LocalZRowBand row_band = local_z_row_band(layer, row_mask, layer_index);
-        if (! row_band.found || row_band.height <= layer.height + EPSILON) {
-            // No real merged band owns this row (a single-layer marker or paint outside every band).
-            // In multi nozzle diameter mode a grid layer is already one printed layer: keeping the
-            // per-grid-layer passes would split it into two sub-grid colours, which is what put two
-            // colours inside one background layer. Leave the row to its normal resolved geometry.
-            if (local_z_debug_enabled())
-                std::cerr << "[localz-band] layer=" << layer_index << " z=" << band_top << " row=" << row.first
-                          << " band=" << (row_band.found ? row_band.height : 0.) << " -> single resolved colour\n";
-            continue;
-        }
-
-        std::vector<double> boundaries;
-        if (! local_z_band_boundaries(print_object, row_band.bottom_idx, row_band.top_idx, row_band.height, boundaries))
-            continue;
-        const double band_height = row_band.height;
-
-        const double requested_sum = bottom_plan.flow_height + top_plan.flow_height;
-        if (requested_sum <= EPSILON)
-            continue;
-        // The planner stores the blend ratio before its single-grid-layer pass heights are clamped.
-        // Rescale that ratio to the band height; the clamped grid-layer heights would otherwise
-        // always be a 50/50 split on a two-layer band.
-        const double requested_bottom = top_plan.gradient_ratio_a > EPSILON
-            ? band_height * (1.0 - double(top_plan.gradient_ratio_a))
-            : band_height * (bottom_plan.flow_height / requested_sum);
-
-        double lo_bottom = 0., hi_bottom = 0., lo_top = 0., hi_top = 0.;
-        nozzle_bounds(bottom_extruder, lo_bottom, hi_bottom);
-        nozzle_bounds(top_extruder, lo_top, hi_top);
-        const double band_bottom = band_top - band_height;
-
-        // The passes are area masks, so the split does not have to land on a grid boundary. Any Z
-        // inside the user's Local-Z height window is printable, which is what lets the blend ratio
-        // follow the height instead of collapsing onto the single 0.1/0.1 boundary of a two-layer
-        // band. These are the same bounds build_local_z_plan() uses for a single-diameter layer.
-        const double split_lo = std::max(config_lo, band_height - config_hi);
-        const double split_hi = std::min(config_hi, band_height - config_lo);
-        if (split_lo <= split_hi + EPSILON) {
-            const double split = std::clamp(requested_bottom, split_lo, split_hi);
-            if (split > EPSILON && band_height - split > EPSILON) {
-                band_spans.push_back({ row_plans.front(), band_bottom + split, split });
-                band_spans.push_back({ row_plans.back(), band_top, band_height - split });
-                if (local_z_debug_enabled())
-                    std::cerr << "[localz-band] layer=" << layer_index << " z=" << band_top << " row=" << row.first
-                              << " band=" << band_height << " split=" << split << " ratio="
-                              << (1.0 - split / band_height) << "\n";
-                continue;
-            }
-        }
-
-        bool   found         = false;
-        size_t best_boundary = 0;
-        double best_distance = std::numeric_limits<double>::max();
-        // Fallback for bands too tall for a single pass on each side: cover them with grid-aligned
-        // passes, each side still inside its own nozzle window.
-        const size_t layer_count = boundaries.size() - 1;
-        for (size_t k = 1; k < layer_count; ++k) {
-            if (! local_z_share_splittable(boundaries, 0, k, lo_bottom, hi_bottom) ||
-                ! local_z_share_splittable(boundaries, k, layer_count, lo_top, hi_top))
-                continue;
-            const double distance = std::abs(boundaries[k] - requested_bottom);
-            if (!found || distance < best_distance) {
-                found         = true;
-                best_boundary = k;
-                best_distance = distance;
-            }
-        }
-        if (!found) {
-            BOOST_LOG_TRIVIAL(warning) << "Local-Z: merged band at z=" << band_top
-                                       << " cannot be split inside the Local-Z height windows"
-                                       << " (band=" << band_height << " boundaries=" << layer_count
-                                       << " windows=[" << lo_bottom << "," << hi_bottom << "]/[" << lo_top
-                                       << "," << hi_top << "]); keeping a single resolved colour.";
-            continue;
-        }
-
-        if (local_z_debug_enabled())
-            std::cerr << "[localz-band] layer=" << layer_index << " z=" << band_top << " row=" << row.first
-                      << " band=" << band_height << " span=[" << row_band.bottom_idx << "," << row_band.top_idx
-                      << "] split=" << best_boundary << "/" << layer_count << "\n";
-
-        append_local_z_share_passes(boundaries, 0, best_boundary, hi_bottom, band_bottom,
-                                    row_plans.front(), band_spans);
-        append_local_z_share_passes(boundaries, best_boundary, layer_count, hi_top, band_bottom,
-                                    row_plans.back(), band_spans);
-    }
-    if (band_spans.empty())
-        return false;
-
-    // Print bottom up. Rows never overlap in XY, so passes of different rows may share a Z.
-    std::sort(band_spans.begin(), band_spans.end(), [](const LocalZPassSpan &lhs, const LocalZPassSpan &rhs) {
-        if (std::abs(lhs.z_hi - rhs.z_hi) > EPSILON)
-            return lhs.z_hi < rhs.z_hi;
-        return lhs.plan_index < rhs.plan_index;
-    });
-    spans.insert(spans.end(), band_spans.begin(), band_spans.end());
-    return true;
+    const std::vector<LocalZInterval> &intervals = print_object.local_z_intervals();
+    if (intervals.empty())
+        return nullptr;
+    const size_t layer_id = size_t(layer.id());
+    for (const LocalZInterval &interval : intervals)
+        if (interval.layer_id == layer_id)
+            return &interval;
+    // Defensive fallback for objects with raft/offset layer ids.
+    for (const LocalZInterval &interval : intervals)
+        if (std::abs(interval.z_hi - layer.print_z) <= 1e-4)
+            return &interval;
+    return nullptr;
 }
 
 } // namespace
@@ -5003,45 +4709,63 @@ bool resolve_local_z_layer_passes(const Layer &layer, const PrintObject &print_o
 
     const std::vector<LocalZInterval> &intervals = print_object.local_z_intervals();
     const std::vector<SubLayerPlan>   &plans     = print_object.local_z_sublayer_plan();
-    if (intervals.empty() || plans.empty())
+    if (intervals.empty() || plans.empty() || layer.is_adaptive_merged_out())
         return false;
 
-    const size_t          layer_id     = size_t(layer.id());
-    const LocalZInterval *own_interval = nullptr;
-    for (const LocalZInterval &interval : intervals)
-        if (interval.layer_id == layer_id) {
-            own_interval = &interval;
-            break;
-        }
-    if (own_interval == nullptr) {
-        // Defensive fallback for objects with raft/offset layer ids.
-        for (const LocalZInterval &interval : intervals)
-            if (std::abs(interval.z_hi - layer.print_z) <= 1e-4) {
-                own_interval = &interval;
-                break;
-            }
-    }
-    const double band_top           = layer.print_z;
-    const double band_merged_height = layer.effective_print_height();
-    if (band_merged_height <= layer.height + EPSILON) {
-        // Multi nozzle diameter: a grid layer that no band swallowed is one printed layer. Splitting
-        // it into two sub-grid Local-Z passes would put two colours inside one background layer and
-        // leave the seam the background filament shows through, so print its resolved colour whole.
-        if (print_object.print()->uses_multiple_nozzle_diameters())
-            return false;
-        // Ordinary layer: emit the passes planned for it.
-        if (own_interval == nullptr || !own_interval->has_mixed_paint)
-            return false;
-        return append_local_z_interval_passes(print_object, *own_interval, spans);
-    }
-
-    // Multi nozzle diameter band top: the band swallows the grid layers below it and prints all of their
-    // material as one thicker extrusion here, so the Local-Z passes have to be rebuilt for the band rather
-    // than replayed from the grid layers (a swallowed layer never emits anything of its own).
+    const LocalZInterval *own_interval = find_local_z_interval(layer, print_object);
     if (own_interval == nullptr || !own_interval->has_mixed_paint)
         return false;
-    return build_local_z_band_passes(print_object, layer, *own_interval, spans);
+
+    return append_local_z_interval_passes(print_object, *own_interval, spans);
 }
+
+namespace DoExport {
+
+static void log_local_z_gcode_export_summary(const Print &print)
+{
+    for (const PrintObject *obj : print.objects()) {
+        if (obj == nullptr || obj->local_z_intervals().empty())
+            continue;
+        size_t active_pass_layers    = 0;
+        size_t silent_exclude_layers = 0;
+        size_t total_passes          = 0;
+        double min_flow_h            = 1e9;
+        double max_flow_h            = -1e9;
+        std::vector<LocalZPassSpan> spans;
+        for (const Layer *layer : obj->layers()) {
+            if (layer == nullptr || layer->is_adaptive_merged_out())
+                continue;
+            const bool has_passes = resolve_local_z_layer_passes(*layer, *obj, spans);
+            if (has_passes && !spans.empty()) {
+                ++active_pass_layers;
+                total_passes += spans.size();
+                for (const LocalZPassSpan &s : spans) {
+                    min_flow_h = std::min(min_flow_h, s.flow_height);
+                    max_flow_h = std::max(max_flow_h, s.flow_height);
+                }
+            } else {
+                const LocalZInterval *own_interval = find_local_z_interval(*layer, *obj);
+                if (own_interval != nullptr && own_interval->has_mixed_paint && !own_interval->base_exclude_masks.empty())
+                    ++silent_exclude_layers;
+            }
+        }
+        const std::string obj_name = obj->model_object() ? obj->model_object()->name : std::string("<unknown>");
+        std::ostringstream range_oss;
+        if (total_passes > 0)
+            range_oss << "[" << std::fixed << std::setprecision(3) << min_flow_h << "," << max_flow_h << "]mm";
+        else
+            range_oss << "[none]";
+        BOOST_LOG_TRIVIAL(info)
+            << "[LocalZ-SliceResult] GCodeExport object=" << obj_name
+            << " intervals=" << obj->local_z_intervals().size()
+            << " active_pass_layers=" << active_pass_layers
+            << " silent_exclude_layers=" << silent_exclude_layers
+            << " total_passes=" << total_passes
+            << " emitted_h=" << range_oss.str();
+    }
+}
+
+} // namespace DoExport
 
 void local_z_pass_extruders(const SubLayerPlan &plan, size_t number_of_extruders, std::vector<unsigned int> &out)
 {
@@ -5613,43 +5337,53 @@ bool GCode::collect_layer_nominal_extruders(
             continue;
 
         std::vector<LocalZPassSpan> pass_spans;
-        if (!resolve_local_z_layer_passes(*layer_to_print.object_layer, *print_object, pass_spans))
+        const bool has_passes = resolve_local_z_layer_passes(*layer_to_print.object_layer, *print_object, pass_spans);
+        const LocalZInterval *own_interval = find_local_z_interval(*layer_to_print.object_layer, *print_object);
+        const bool has_silent_exclude = (own_interval != nullptr && own_interval->has_mixed_paint && !own_interval->base_exclude_masks.empty());
+        if (!has_passes && !has_silent_exclude)
             continue;
 
         NominalLocalZInfo &info = local_z_infos[i];
         ExPolygons raw_mixed_masks_union;
         const auto &plans = print_object->local_z_sublayer_plan();
         bool any_bucket = false;
-        for (const LocalZPassSpan &pass_span : pass_spans) {
-            const SubLayerPlan &plan = plans[pass_span.plan_index];
-            const size_t mask_slots = std::max(plan.painted_masks_by_extruder.size(), plan.fixed_painted_masks_by_extruder.size());
-            bool bucket_has_masks = false;
-            for (size_t extruder_idx = 0; extruder_idx < mask_slots; ++extruder_idx) {
-                const ExPolygons mixed_raw = extruder_idx < plan.painted_masks_by_extruder.size() ?
-                    plan.painted_masks_by_extruder[extruder_idx] : ExPolygons();
-                const ExPolygons fixed_raw = extruder_idx < plan.fixed_painted_masks_by_extruder.size() ?
-                    plan.fixed_painted_masks_by_extruder[extruder_idx] : ExPolygons();
-                if (mixed_raw.empty() && fixed_raw.empty())
-                    continue;
-                if (!mixed_raw.empty())
-                    append(raw_mixed_masks_union, mixed_raw);
-                if (!fixed_raw.empty())
-                    append(raw_mixed_masks_union, fixed_raw);
+        if (has_passes) {
+            for (const LocalZPassSpan &pass_span : pass_spans) {
+                const SubLayerPlan &plan = plans[pass_span.plan_index];
+                const size_t mask_slots = std::max(plan.painted_masks_by_extruder.size(), plan.fixed_painted_masks_by_extruder.size());
+                bool bucket_has_masks = false;
+                for (size_t extruder_idx = 0; extruder_idx < mask_slots; ++extruder_idx) {
+                    const ExPolygons mixed_raw = extruder_idx < plan.painted_masks_by_extruder.size() ?
+                        plan.painted_masks_by_extruder[extruder_idx] : ExPolygons();
+                    const ExPolygons fixed_raw = extruder_idx < plan.fixed_painted_masks_by_extruder.size() ?
+                        plan.fixed_painted_masks_by_extruder[extruder_idx] : ExPolygons();
+                    if (mixed_raw.empty() && fixed_raw.empty())
+                        continue;
+                    if (!mixed_raw.empty())
+                        append(raw_mixed_masks_union, mixed_raw);
+                    if (!fixed_raw.empty())
+                        append(raw_mixed_masks_union, fixed_raw);
 
-                ExPolygons compensated;
-                if (!mixed_raw.empty())
-                    compensated = local_z_compensate_masks(mixed_raw, local_z_pass_mask_expand);
-                if (!fixed_raw.empty())
-                    append(compensated, fixed_raw);
-                if (compensated.size() > 1)
-                    compensated = union_ex(compensated);
-                if (compensated.empty())
-                    continue;
-                append(info.mixed_masks_union, compensated);
-                bucket_has_masks = true;
+                    ExPolygons compensated;
+                    if (!mixed_raw.empty())
+                        compensated = local_z_compensate_masks(mixed_raw, local_z_pass_mask_expand);
+                    if (!fixed_raw.empty())
+                        append(compensated, fixed_raw);
+                    if (compensated.size() > 1)
+                        compensated = union_ex(compensated);
+                    if (compensated.empty())
+                        continue;
+                    append(info.mixed_masks_union, compensated);
+                    bucket_has_masks = true;
+                }
+                if (bucket_has_masks)
+                    any_bucket = true;
             }
-            if (bucket_has_masks)
-                any_bucket = true;
+        }
+        if (has_silent_exclude) {
+            append(raw_mixed_masks_union, own_interval->base_exclude_masks);
+            append(info.mixed_masks_union, local_z_compensate_masks(own_interval->base_exclude_masks, local_z_pass_mask_expand));
+            any_bucket = true;
         }
         if (!any_bucket)
             continue;
@@ -6180,8 +5914,12 @@ LayerResult GCode::process_layer(
                 continue;
 
             std::vector<LocalZPassSpan> pass_spans;
-            if (!resolve_local_z_layer_passes(*layer_to_print.object_layer, *print_object, pass_spans)) {
-                if (layer_to_print.object_layer->effective_print_height() > layer_to_print.object_layer->height + EPSILON)
+            const bool has_passes = resolve_local_z_layer_passes(*layer_to_print.object_layer, *print_object, pass_spans);
+            const LocalZInterval *own_interval = find_local_z_interval(*layer_to_print.object_layer, *print_object);
+            const bool has_silent_exclude = (own_interval != nullptr && own_interval->has_mixed_paint && !own_interval->base_exclude_masks.empty());
+            if (!has_passes && !has_silent_exclude) {
+                if (own_interval != nullptr && own_interval->has_mixed_paint &&
+                    layer_to_print.object_layer->effective_print_height() > layer_to_print.object_layer->height + EPSILON)
                     BOOST_LOG_TRIVIAL(warning) << "Local-Z: merged band printed on layer " << layer_id
                                                << " cannot be split into sublayer passes, keeping a single resolved colour.";
                 continue;
@@ -6190,51 +5928,57 @@ LayerResult GCode::process_layer(
             LocalZLayerContext &ctx = local_z_layer_contexts[layer_to_print_idx];
             ctx.enabled             = true;
 
-            const auto &plans = print_object->local_z_sublayer_plan();
-            for (const LocalZPassSpan &pass_span : pass_spans) {
-                const SubLayerPlan &plan = plans[pass_span.plan_index];
-                LocalZPassBucket bucket;
-                bucket.plan        = &plan;
-                bucket.plan_index  = pass_span.plan_index;
-                bucket.z_hi        = pass_span.z_hi;
-                bucket.flow_height = pass_span.flow_height;
-                const size_t mask_slots = std::max(plan.painted_masks_by_extruder.size(), plan.fixed_painted_masks_by_extruder.size());
-                bucket.masks_by_extruder.assign(mask_slots, ExPolygons());
+            if (has_passes) {
+                const auto &plans = print_object->local_z_sublayer_plan();
+                for (const LocalZPassSpan &pass_span : pass_spans) {
+                    const SubLayerPlan &plan = plans[pass_span.plan_index];
+                    LocalZPassBucket bucket;
+                    bucket.plan        = &plan;
+                    bucket.plan_index  = pass_span.plan_index;
+                    bucket.z_hi        = pass_span.z_hi;
+                    bucket.flow_height = pass_span.flow_height;
+                    const size_t mask_slots = std::max(plan.painted_masks_by_extruder.size(), plan.fixed_painted_masks_by_extruder.size());
+                    bucket.masks_by_extruder.assign(mask_slots, ExPolygons());
 
-                bool bucket_has_masks = false;
-                for (size_t extruder_idx = 0; extruder_idx < mask_slots; ++extruder_idx) {
-                    const ExPolygons mixed_raw = extruder_idx < plan.painted_masks_by_extruder.size() ?
-                        plan.painted_masks_by_extruder[extruder_idx] : ExPolygons();
-                    const ExPolygons fixed_raw = extruder_idx < plan.fixed_painted_masks_by_extruder.size() ?
-                        plan.fixed_painted_masks_by_extruder[extruder_idx] : ExPolygons();
-                    if (mixed_raw.empty() && fixed_raw.empty())
-                        continue;
+                    bool bucket_has_masks = false;
+                    for (size_t extruder_idx = 0; extruder_idx < mask_slots; ++extruder_idx) {
+                        const ExPolygons mixed_raw = extruder_idx < plan.painted_masks_by_extruder.size() ?
+                            plan.painted_masks_by_extruder[extruder_idx] : ExPolygons();
+                        const ExPolygons fixed_raw = extruder_idx < plan.fixed_painted_masks_by_extruder.size() ?
+                            plan.fixed_painted_masks_by_extruder[extruder_idx] : ExPolygons();
+                        if (mixed_raw.empty() && fixed_raw.empty())
+                            continue;
 
-                    if (!mixed_raw.empty())
-                        append(ctx.raw_mixed_masks_union, mixed_raw);
-                    if (!fixed_raw.empty())
-                        append(ctx.raw_mixed_masks_union, fixed_raw);
+                        if (!mixed_raw.empty())
+                            append(ctx.raw_mixed_masks_union, mixed_raw);
+                        if (!fixed_raw.empty())
+                            append(ctx.raw_mixed_masks_union, fixed_raw);
 
-                    ExPolygons compensated;
-                    if (!mixed_raw.empty())
-                        compensated = local_z_compensate_masks(mixed_raw, local_z_pass_mask_expand);
-                    if (!fixed_raw.empty())
-                        append(compensated, fixed_raw);
-                    if (compensated.size() > 1)
-                        compensated = union_ex(compensated);
-                    if (compensated.empty())
-                        continue;
+                        ExPolygons compensated;
+                        if (!mixed_raw.empty())
+                            compensated = local_z_compensate_masks(mixed_raw, local_z_pass_mask_expand);
+                        if (!fixed_raw.empty())
+                            append(compensated, fixed_raw);
+                        if (compensated.size() > 1)
+                            compensated = union_ex(compensated);
+                        if (compensated.empty())
+                            continue;
 
-                    bucket.masks_by_extruder[extruder_idx] = std::move(compensated);
-                    append(ctx.mixed_masks_union, bucket.masks_by_extruder[extruder_idx]);
-                    bucket_has_masks = true;
+                        bucket.masks_by_extruder[extruder_idx] = std::move(compensated);
+                        append(ctx.mixed_masks_union, bucket.masks_by_extruder[extruder_idx]);
+                        bucket_has_masks = true;
+                    }
+
+                    if (bucket_has_masks)
+                        ctx.buckets.emplace_back(std::move(bucket));
                 }
-
-                if (bucket_has_masks)
-                    ctx.buckets.emplace_back(std::move(bucket));
+            }
+            if (has_silent_exclude) {
+                append(ctx.raw_mixed_masks_union, own_interval->base_exclude_masks);
+                append(ctx.mixed_masks_union, local_z_compensate_masks(own_interval->base_exclude_masks, local_z_pass_mask_expand));
             }
 
-            if (ctx.buckets.empty()) {
+            if (ctx.buckets.empty() && !has_silent_exclude) {
                 ctx.enabled = false;
                 continue;
             }

@@ -139,11 +139,14 @@ struct MixedFilament
 struct MixedFilamentPreviewSettings
 {
     double nominal_layer_height { 0.2 };
-    double mixed_lower_bound { 0.04 };
-    double mixed_upper_bound { 0.16 };
+    double nozzle_diameter { 0.4 };
+    double safe_local_layer_height { 0.1 };
+    double nozzle_min_layer_height { 0.08 };
+    double nozzle_max_layer_height { 0.28 };
     double preferred_a_height { 0.0 };
     double preferred_b_height { 0.0 };
     bool   local_z_mode { false };
+    bool   local_z_continuous_step { false };
     bool   local_z_direct_multicolor { false };
     size_t wall_loops { 1 };
 };

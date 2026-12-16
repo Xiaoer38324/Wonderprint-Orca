@@ -61,14 +61,15 @@ struct groupedVolumeSlices
 // passes; the passes themselves live in PrintObject::local_z_sublayer_plan().
 struct LocalZInterval
 {
-    size_t layer_id { 0 };
-    double z_lo { 0.0 };
-    double z_hi { 0.0 };
-    double base_height { 0.0 };
-    double sublayer_height { 0.0 };
-    bool   has_mixed_paint { false };
-    size_t first_sublayer_idx { 0 };
-    size_t sublayer_count { 0 };
+    size_t     layer_id { 0 };
+    double     z_lo { 0.0 };
+    double     z_hi { 0.0 };
+    double     base_height { 0.0 };
+    double     sublayer_height { 0.0 };
+    bool       has_mixed_paint { false };
+    size_t     first_sublayer_idx { 0 };
+    size_t     sublayer_count { 0 };
+    ExPolygons base_exclude_masks;
 };
 
 struct SubLayerPlan
