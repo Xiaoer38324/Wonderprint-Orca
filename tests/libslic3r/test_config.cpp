@@ -316,6 +316,7 @@ TEST_CASE("Color Mixing print options are registered in Preset::print_options an
     REQUIRE(has_key("dithering_local_z_infill"));
     REQUIRE(has_key("mixed_filament_safe_local_layer_height"));
     REQUIRE(has_key("mixed_filament_local_z_continuous_step"));
+    REQUIRE(has_key("mixed_filament_local_z_flip_threshold"));
     REQUIRE(has_key("mixed_color_layer_height_a"));
     REQUIRE(has_key("mixed_color_layer_height_b"));
 
@@ -324,11 +325,13 @@ TEST_CASE("Color Mixing print options are registered in Preset::print_options an
     REQUIRE(cfg.has("dithering_local_z_infill"));
     REQUIRE(cfg.has("mixed_filament_safe_local_layer_height"));
     REQUIRE(cfg.has("mixed_filament_local_z_continuous_step"));
+    REQUIRE(cfg.has("mixed_filament_local_z_flip_threshold"));
     REQUIRE(cfg.has("mixed_color_layer_height_a"));
     REQUIRE(cfg.has("mixed_color_layer_height_b"));
 
     REQUIRE(cfg.opt_bool("dithering_local_z_infill") == true);
     REQUIRE(cfg.opt_bool("mixed_filament_local_z_continuous_step") == false);
+    REQUIRE(cfg.opt_float("mixed_filament_local_z_flip_threshold") == Catch::Approx(0.0));
     REQUIRE(cfg.opt_float("mixed_filament_safe_local_layer_height") == Catch::Approx(0.1));
     REQUIRE(cfg.opt_float("mixed_color_layer_height_a") == Catch::Approx(0.0));
     REQUIRE(cfg.opt_float("mixed_color_layer_height_b") == Catch::Approx(0.0));
@@ -336,6 +339,12 @@ TEST_CASE("Color Mixing print options are registered in Preset::print_options an
     const ConfigOptionDef *cont_def = print_config_def.get("mixed_filament_local_z_continuous_step");
     REQUIRE(cont_def != nullptr);
     REQUIRE(cont_def->mode == comAdvanced);
+
+    const ConfigOptionDef *flip_def = print_config_def.get("mixed_filament_local_z_flip_threshold");
+    REQUIRE(flip_def != nullptr);
+    REQUIRE(flip_def->mode == comAdvanced);
+    REQUIRE(flip_def->min == Catch::Approx(0.0));
+    REQUIRE(flip_def->max == Catch::Approx(50.0));
 }
 
 TEST_CASE("Legacy Local-Z height bound options are ignored on load", "[Config]")

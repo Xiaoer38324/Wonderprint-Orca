@@ -423,4 +423,98 @@ SCENARIO("Toggling dithering_local_z_infill invalidates wipe tower and re-export
         REQUIRE(lz_layers > 0);
         REQUIRE(trailing == 0);
     }
+
+    SECTION("Dynamic flip threshold X orders thicker bottom and thinner top in exported G-code")
+    {
+        config.set_deserialize_strict({
+            { "dithering_local_z_infill",               false },
+            { "mixed_filament_safe_local_layer_height", 0.04 },
+            { "mixed_filament_definitions",             "1,2,1,1,50,0,m0,z2,u1,r1/0.75/0.25" }
+        });
+        config.option<ConfigOptionFloats>("min_layer_height", true)->values = {0.04, 0.04};
+
+        auto slice_flip_layers = [&](int threshold_pct) -> std::vector<std::vector<int>> {
+            config.set_deserialize_strict({ { "mixed_filament_local_z_flip_threshold", threshold_pct } });
+            Slic3r::Print p;
+            p.is_BBL_printer() = false;
+            p.set_status_silent();
+            p.apply(model, config);
+            StringObjectException warning;
+            const StringObjectException status = p.validate(&warning);
+            INFO("threshold=" << threshold_pct << " validate=" << status.string);
+            REQUIRE(status.string.empty());
+            p.process();
+            const boost::filesystem::path temp_path =
+                boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("test_lz_flip_%%%%-%%%%.gcode");
+            GCodeProcessorResult res;
+            const std::string exported = p.export_gcode(temp_path.string(), &res, nullptr);
+            std::ifstream t(exported);
+            std::string gcode((std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
+            t.close();
+            boost::system::error_code ec;
+            boost::filesystem::remove(exported, ec);
+
+            size_t lz_layers = 0, total_tc = 0;
+            REQUIRE(count_trailing_toolchanges(gcode, lz_layers, total_tc) == 0);
+
+            std::vector<std::vector<int>> pass_tools_per_layer;
+            std::istringstream iss(gcode);
+            std::string line;
+            int  current_tool   = 0;
+            bool in_lz_block    = false;
+            bool in_pass        = false;
+            std::vector<int> cur_layer_tools;
+            while (std::getline(iss, line)) {
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                if (line.size() >= 2 && line[0] == 'T' && std::isdigit(static_cast<unsigned char>(line[1])) &&
+                    (line.size() == 2 || line[2] == ' ' || line[2] == ';')) {
+                    current_tool = line[1] - '0';
+                }
+                if (line == "; local-z sublayer passes begin") {
+                    in_lz_block = true;
+                    in_pass     = false;
+                    cur_layer_tools.clear();
+                } else if (in_lz_block && line.rfind("; local-z pass", 0) == 0) {
+                    if (in_pass)
+                        cur_layer_tools.push_back(current_tool);
+                    in_pass = true;
+                } else if (in_lz_block && line == "; local-z sublayer passes end") {
+                    if (in_pass)
+                        cur_layer_tools.push_back(current_tool);
+                    if (!cur_layer_tools.empty())
+                        pass_tools_per_layer.push_back(std::move(cur_layer_tools));
+                    in_lz_block = false;
+                    in_pass     = false;
+                }
+            }
+            return pass_tools_per_layer;
+        };
+
+        // X = 0%: feature disabled, all k=1 layers print default T1 (B) bottom then T0 (A) top.
+        {
+            const auto layers = slice_flip_layers(0);
+            REQUIRE(layers.size() >= 20);
+            REQUIRE(layers.front() == std::vector<int>{1, 0});
+            REQUIRE(layers[layers.size() / 2] == std::vector<int>{1, 0});
+            REQUIRE(layers.back() == std::vector<int>{1, 0});
+        }
+
+        // X = 50%: full dynamic flip -> A-dominant bottom half prints T0 bottom / T1 top; B-dominant top half prints T1 bottom / T0 top.
+        {
+            const auto layers = slice_flip_layers(50);
+            REQUIRE(layers.size() >= 20);
+            REQUIRE(layers.front() == std::vector<int>{0, 1});
+            REQUIRE(layers.back() == std::vector<int>{1, 0});
+        }
+
+        // X = 30%: bottom tail (~74% > 70%) flips to T0->T1; middle (~50% inside [30%, 70%]) keeps T1->T0; top tail (~26% < 30%) prints T1->T0.
+        {
+            const auto layers = slice_flip_layers(30);
+            REQUIRE(layers.size() >= 20);
+            REQUIRE(layers.front() == std::vector<int>{0, 1});
+            REQUIRE(layers[layers.size() / 2] == std::vector<int>{1, 0});
+            REQUIRE(layers.back() == std::vector<int>{1, 0});
+        }
+    }
 }

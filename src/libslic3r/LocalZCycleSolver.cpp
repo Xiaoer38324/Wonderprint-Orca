@@ -455,6 +455,25 @@ LocalZCycleSolution LocalZCycleSolver::solve_continuous_exact_height(const Local
     return sol;
 }
 
+bool LocalZCycleSolver::resolve_cycle_start_with_a(const LocalZCycleSolution &sol,
+                                                   bool                       default_start_with_a,
+                                                   double                     flip_threshold_percent)
+{
+    const double threshold = std::clamp(flip_threshold_percent, 0.0, 50.0) * 0.01;
+    if (threshold <= kHeightEpsilon)
+        return default_start_with_a;
+
+    const double p = std::clamp(sol.resolved_ratio_a, 0.0, 1.0);
+    if (std::abs(p - 0.5) <= kHeightEpsilon)
+        return default_start_with_a;
+
+    const double minority_ratio = std::min(p, 1.0 - p);
+    if (minority_ratio < threshold - kHeightEpsilon)
+        return p > 0.5;
+
+    return default_start_with_a;
+}
+
 std::vector<LocalZCyclePass> LocalZCycleSolver::build_cycle_passes(const LocalZCycleSolution &sol,
                                                                    double                     period_z_lo,
                                                                    double                     period_z_hi,

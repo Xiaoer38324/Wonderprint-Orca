@@ -1177,8 +1177,9 @@ static LocalZPlanBuildResult build_local_z_plan(PrintObject &print_object,
     if (mixed_rows.empty())
         return result;
 
-    const bool   continuous_step = print_cfg.mixed_filament_local_z_continuous_step.value;
-    const double safe_local_h    = double(print_cfg.mixed_filament_safe_local_layer_height.value);
+    const bool   continuous_step    = print_cfg.mixed_filament_local_z_continuous_step.value;
+    const double flip_threshold_pct = std::clamp(double(print_cfg.mixed_filament_local_z_flip_threshold.value), 0.0, 50.0);
+    const double safe_local_h       = double(print_cfg.mixed_filament_safe_local_layer_height.value);
     const double preferred_a     = std::max<double>(0.0, double(print_cfg.mixed_color_layer_height_a.value));
     const double preferred_b     = std::max<double>(0.0, double(print_cfg.mixed_color_layer_height_b.value));
     const bool   fixed_cadence   = (preferred_a > LocalZCycleSolver::kHeightEpsilon ||
@@ -1375,6 +1376,7 @@ static LocalZPlanBuildResult build_local_z_plan(PrintObject &print_object,
                 << " safe_h=" << fmt_mm(safe_local_h) << "mm"
                 << " nozzle_h=[" << fmt_mm(bounds.min_height) << "," << fmt_mm(bounds.max_height) << "]mm"
                 << " eff_h=[" << fmt_mm(eff_h_min) << "," << fmt_mm(eff_h_max) << "]mm"
+                << " flip_thresh=" << fmt_pct(flip_threshold_pct * 0.01) << "%"
                 << " cadence=" << cadence_oss.str()
                 << " painted_units=" << painted_units.size() << "[" << first_unit << ".." << last_unit << "]"
                 << " painted_layers=[" << painted_layers.front() << ".." << painted_layers.back() << "]";
@@ -1685,9 +1687,11 @@ static LocalZPlanBuildResult build_local_z_plan(PrintObject &print_object,
                         const double period_z_lo = fine_steps[step_idx].z_lo;
                         const double period_z_hi = fine_steps[step_idx + k_steps - 1].z_hi;
 
-                        const bool start_with_a = (!sol.used_single_layer_fast_path && last_component != 0)
+                        const bool default_start_with_a = (!sol.used_single_layer_fast_path && last_component != 0)
                             ? (last_component == mf.component_a)
                             : false;
+                        const bool start_with_a = LocalZCycleSolver::resolve_cycle_start_with_a(
+                            sol, default_start_with_a, flip_threshold_pct);
                         const std::vector<LocalZCyclePass> cycle_passes =
                             LocalZCycleSolver::build_cycle_passes(sol, period_z_lo, period_z_hi, start_with_a);
 
@@ -1815,9 +1819,11 @@ static LocalZPlanBuildResult build_local_z_plan(PrintObject &print_object,
                             ? z_span_hi
                             : std::min(z_span_hi, z_cursor + sol.period_height);
 
-                        const bool start_with_a = (!sol.used_single_layer_fast_path && last_component != 0)
+                        const bool default_start_with_a = (!sol.used_single_layer_fast_path && last_component != 0)
                             ? (last_component == mf.component_a)
                             : false;
+                        const bool start_with_a = LocalZCycleSolver::resolve_cycle_start_with_a(
+                            sol, default_start_with_a, flip_threshold_pct);
                         const std::vector<LocalZCyclePass> cycle_passes =
                             LocalZCycleSolver::build_cycle_passes(sol, period_z_lo, period_z_hi, start_with_a);
 

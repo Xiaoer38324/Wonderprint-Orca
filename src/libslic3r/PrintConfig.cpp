@@ -2547,6 +2547,20 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("mixed_filament_local_z_flip_threshold", coPercent);
+    def->label = L("Local-Z dynamic flip threshold");
+    def->category = L("Material");
+    def->tooltip = L("Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed sublayers. "
+                     "When the layer mix ratio stays within [X, 100% - X], the original pass order is preserved. "
+                     "When the ratio falls below X or above 100% - X (i.e. the thinner component's share is below X), "
+                     "the passes dynamically flip so the thicker component prints on the bottom and the thinner component prints on top for better visual prominence. "
+                     "Set to 0% (default) to disable dynamic flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 50;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(0));
+
     def = this->add("dithering_local_z_mode", coBool);
     def->label = L("Subdivide Mix Layer");
     def->category = L("Material");

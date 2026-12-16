@@ -288,6 +288,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "mixed_color_layer_height_b"
             || opt_key == "mixed_filament_safe_local_layer_height"
             || opt_key == "mixed_filament_local_z_continuous_step"
+            || opt_key == "mixed_filament_local_z_flip_threshold"
             || opt_key == "dithering_local_z_mode"
             || opt_key == "dithering_local_z_whole_objects"
             || opt_key == "dithering_local_z_direct_multicolor"

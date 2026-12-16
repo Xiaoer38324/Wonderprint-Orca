@@ -108,6 +108,13 @@ public:
     static LocalZCycleSolution solve_continuous_exact_height(const LocalZCycleInput &input,
                                                              double                  exact_period_height);
 
+    // Resolve whether component A should be printed on the bottom (start_with_a) for a solved cycle.
+    // flip_threshold_percent in [0, 50]: keeps default_start_with_a inside [X, 100% - X];
+    // outside that range (minority share < X), places the thicker component on the bottom and thinner on top.
+    static bool resolve_cycle_start_with_a(const LocalZCycleSolution &sol,
+                                           bool                       default_start_with_a,
+                                           double                     flip_threshold_percent);
+
     static std::vector<LocalZCyclePass> build_cycle_passes(const LocalZCycleSolution &sol,
                                                            double                     period_z_lo,
                                                            double                     period_z_hi,

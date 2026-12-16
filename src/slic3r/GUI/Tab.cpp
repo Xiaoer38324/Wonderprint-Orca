@@ -2633,6 +2633,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("dithering_local_z_infill");
         optgroup->append_single_option_line("mixed_filament_safe_local_layer_height");
         optgroup->append_single_option_line("mixed_filament_local_z_continuous_step");
+        optgroup->append_single_option_line("mixed_filament_local_z_flip_threshold");
         optgroup->append_single_option_line("mixed_color_layer_height_a");
         optgroup->append_single_option_line("mixed_color_layer_height_b");
 

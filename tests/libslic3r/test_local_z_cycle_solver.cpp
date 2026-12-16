@@ -589,3 +589,68 @@ TEST_CASE("LocalZCycleSolver: Mode A base-grid stepping and Mode B continuous st
         REQUIRE(sol_exact.pass_height_b == Catch::Approx(0.2015));
     }
 }
+
+TEST_CASE("LocalZCycleSolver: dynamic flip threshold places thinner component on top outside [X, 100%-X]", "[LocalZCycleSolver]")
+{
+    LocalZCycleInput input;
+    input.base_layer_height       = 0.20;
+    input.nozzle_min_layer_height = 0.08;
+    input.nozzle_max_layer_height = 0.28;
+    input.safe_local_layer_height = 0.10;
+    input.max_period_layers       = LocalZCycleSolver::kDefaultMaxPeriodLayers;
+
+    // 1) X = 0%: feature disabled, always keeps default_start_with_a
+    for (double p : { 0.20, 0.50, 0.80 }) {
+        input.ratio_a = p;
+        const LocalZCycleSolution sol = LocalZCycleSolver::solve(input);
+        REQUIRE(sol.status == LocalZCycleStatus::Solved);
+        REQUIRE_FALSE(LocalZCycleSolver::resolve_cycle_start_with_a(sol, false, 0.0));
+        REQUIRE(LocalZCycleSolver::resolve_cycle_start_with_a(sol, true, 0.0));
+    }
+
+    // 2) X = 50%: dynamic flip active everywhere (thicker bottom, thinner top; exact 50% keeps default)
+    {
+        input.ratio_a = 0.20; // k=3, passes_a=1 (0.12), passes_b=2 (2x0.24) -> A is thinner -> B bottom, A top
+        const LocalZCycleSolution sol_20 = LocalZCycleSolver::solve(input);
+        REQUIRE(sol_20.status == LocalZCycleStatus::Solved);
+        const bool start_a_20 = LocalZCycleSolver::resolve_cycle_start_with_a(sol_20, true, 50.0);
+        REQUIRE_FALSE(start_a_20);
+        const auto passes_20 = LocalZCycleSolver::build_cycle_passes(sol_20, 0.0, sol_20.period_height, start_a_20);
+        REQUIRE(passes_20.back().is_component_a);
+
+        input.ratio_a = 0.80; // A is thicker (2x0.24), B is thinner (0.12) -> A bottom, B top
+        const LocalZCycleSolution sol_80 = LocalZCycleSolver::solve(input);
+        REQUIRE(sol_80.status == LocalZCycleStatus::Solved);
+        const bool start_a_80 = LocalZCycleSolver::resolve_cycle_start_with_a(sol_80, false, 50.0);
+        REQUIRE(start_a_80);
+        const auto passes_80 = LocalZCycleSolver::build_cycle_passes(sol_80, 0.0, sol_80.period_height, start_a_80);
+        REQUIRE_FALSE(passes_80.back().is_component_a);
+
+        input.ratio_a = 0.50; // exact 50/50 keeps default
+        const LocalZCycleSolution sol_50 = LocalZCycleSolver::solve(input);
+        REQUIRE(sol_50.status == LocalZCycleStatus::Solved);
+        REQUIRE_FALSE(LocalZCycleSolver::resolve_cycle_start_with_a(sol_50, false, 50.0));
+        REQUIRE(LocalZCycleSolver::resolve_cycle_start_with_a(sol_50, true, 50.0));
+    }
+
+    // 3) X = 25%: keeps default inside [25%, 75%] (boundaries included), flips outside (< 25% or > 75%)
+    {
+        for (double p : { 0.25, 0.50, 0.75 }) {
+            input.ratio_a = p;
+            const LocalZCycleSolution sol = LocalZCycleSolver::solve(input);
+            REQUIRE(sol.status == LocalZCycleStatus::Solved);
+            REQUIRE_FALSE(LocalZCycleSolver::resolve_cycle_start_with_a(sol, false, 25.0));
+            REQUIRE(LocalZCycleSolver::resolve_cycle_start_with_a(sol, true, 25.0));
+        }
+
+        input.ratio_a = 0.20;
+        const LocalZCycleSolution sol_low = LocalZCycleSolver::solve(input);
+        REQUIRE(sol_low.status == LocalZCycleStatus::Solved);
+        REQUIRE_FALSE(LocalZCycleSolver::resolve_cycle_start_with_a(sol_low, true, 25.0));
+
+        input.ratio_a = 0.80;
+        const LocalZCycleSolution sol_high = LocalZCycleSolver::solve(input);
+        REQUIRE(sol_high.status == LocalZCycleStatus::Solved);
+        REQUIRE(LocalZCycleSolver::resolve_cycle_start_with_a(sol_high, false, 25.0));
+    }
+}

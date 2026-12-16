@@ -1282,6 +1282,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,               mixed_color_layer_height_b))
     ((ConfigOptionFloat,               mixed_filament_safe_local_layer_height))
     ((ConfigOptionBool,                mixed_filament_local_z_continuous_step))
+    ((ConfigOptionPercent,             mixed_filament_local_z_flip_threshold))
     ((ConfigOptionBool,                dithering_local_z_mode))
     ((ConfigOptionBool,                dithering_local_z_whole_objects))
     ((ConfigOptionBool,                dithering_local_z_infill))
