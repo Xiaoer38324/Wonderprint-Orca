@@ -52,6 +52,7 @@ class PrintHostQueueDialog;
 class Plater;
 class MainFrame;
 class ParamsDialog;
+class GRenderPanel;
 #ifdef __WXGTK__
 class ResizeEdgePanel;
 #endif
@@ -226,6 +227,7 @@ public:
         tpCalibration   = 6,
         tpAuxiliary     = 7,
         toDebugTool     = 8,
+        tpGRender       = 9,
     };
 
     //BBS: add slice&&print status update logic
@@ -249,7 +251,8 @@ public:
         eSendToPrinterAll    = 6,
         eUploadGcode         = 7,
         eExportAllSlicedFile = 8,
-        ePrintMultiMachine   = 9
+        ePrintMultiMachine   = 9,
+        eSendToRender        = 10
     };
 
     void update_layout();
@@ -360,6 +363,8 @@ public:
     //SoftFever
     void show_device(bool bBBLPrinter);
     void fit_tab_labels(); // ORCA
+    void set_grender_preview_enabled(bool enabled);
+    void send_current_gcode_to_grender();
 
     PA_Calibration_Dlg* m_pa_calib_dlg{ nullptr };
     Temp_Calibration_Dlg* m_temp_calib_dlg{ nullptr };
@@ -384,6 +389,7 @@ public:
     CalibrationPanel*     m_calibration{ nullptr };
     WebViewPanel*         m_webview { nullptr };
     PrinterWebView*       m_printer_view{nullptr};
+    GRenderPanel*         m_grender_panel{ nullptr };
     wxLogWindow*          m_log_window { nullptr };
     // BBS
     //wxBookCtrlBase*       m_tabpanel { nullptr };

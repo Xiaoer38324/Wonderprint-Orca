@@ -245,6 +245,9 @@ void AppConfig::set_defaults()
     if (get("enable_multi_machine").empty())
         set_bool("enable_multi_machine", false);
 
+    if (get("enable_grender_preview").empty())
+        set_bool("enable_grender_preview", false);
+
     if (get("drc_bits").empty())
         set("drc_bits", DRC_BITS_DEFAULT_STR);
 
@@ -378,15 +381,18 @@ void AppConfig::set_defaults()
         set_bool("quick_change", false);
     }
     if (get("multi_nozzle", "experimental_features_labels").empty()){
-        set_str("multi_nozzle", "experimental_features_labels", "mixed_filament_local_z_flip_threshold,smart_nozzle_adaptation");
+        set_str("multi_nozzle", "experimental_features_labels", "enable_grender_preview,mixed_filament_local_z_flip_threshold,smart_nozzle_adaptation");
     }   
 
+    if (get("multi_nozzle", "mock_server_json").empty()){
+        set_str("multi_nozzle", "mock_server_json","{\"nozzle_diameter\":[0.4,0.4,0.4,0.4]}}");
+    }   
     if (get("multi_nozzle", "disable_server_calibration").empty()){
         set("multi_nozzle", "disable_server_calibration", true);
     }  
     
     if (get("multi_nozzle", "wondermaker_pref_labels").empty()){
-        set_str("multi_nozzle", "wondermaker_pref_labels", "smart_nozzle_adaptation,gcode_cmd_rate_window,gcode_cmd_rate_max,preview_render_type,quick_load_printer,quick_change,auto_mixing_match");
+        set_str("multi_nozzle", "wondermaker_pref_labels", "smart_nozzle_adaptation,gcode_cmd_rate_window,gcode_cmd_rate_max,preview_render_type,quick_load_printer,quick_change,auto_mixing_match,enable_grender_preview");
     }  
 
     // Quick Load: printer preset which is always applied when a file is loaded. Empty means "None".

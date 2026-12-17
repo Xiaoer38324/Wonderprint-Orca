@@ -226,6 +226,10 @@ set(SLIC3R_GUI_SOURCES
     GUI/GUI_Preview.hpp
     GUI/GUI_Utils.cpp
     GUI/GUI_Utils.hpp
+    GUI/GRenderHttpServer.cpp
+    GUI/GRenderHttpServer.hpp
+    GUI/GRenderPanel.cpp
+    GUI/GRenderPanel.hpp
     GUI/HintNotification.cpp
     GUI/HintNotification.hpp
     GUI/ThermalPreconditioningDialog.cpp

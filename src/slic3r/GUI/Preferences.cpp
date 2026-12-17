@@ -1146,6 +1146,13 @@ wxBoxSizer *PreferencesDialog::create_item_checkbox(wxString title, wxString too
             }
         }
 
+        if (param == "enable_grender_preview") {
+            const bool enabled = app_config->get_bool("enable_grender_preview");
+            if (MainFrame* mf = wxGetApp().mainframe) {
+                mf->set_grender_preview_enabled(enabled);
+            }
+        }
+
         e.Skip();
     });
 
@@ -1688,6 +1695,13 @@ void PreferencesDialog::create_items()
 
     auto item_multi_machine    = create_item_checkbox(_L("Multi device management"), _L("With this option enabled, you can send a task to multiple devices at the same time and manage multiple devices."), "enable_multi_machine", _L("(Requires restart)"));
     add_preference_item(g_sizer, item_multi_machine, "Multi device management", _L("Multi device management"), {"enable_multi_machine"}, &curr_section_count);
+
+    auto item_grender_preview = create_item_checkbox(
+        _L("Enable realistic lighting render preview (Experimental)"),
+        _L("Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."),
+        "enable_grender_preview",
+        _L("(Experimental, no restart required)"));
+    add_preference_item(g_sizer, item_grender_preview, "Enable realistic lighting render preview (Experimental)", _L("Enable realistic lighting render preview (Experimental)"), {"enable_grender_preview"}, &curr_section_count);
 
 #if 0
     g_sizer->Add(create_item_title(_L("Filament Grouping")), 1, wxEXPAND);

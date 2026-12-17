@@ -21562,3 +21562,30 @@ msgstr "检测到多个喷嘴直径。将启用多喷嘴直径模式：板材在
 #, c-format, boost-format
 #~ msgid "The selected preset: %s is not found."
 #~ msgstr "未找到所选预设：%s。"
+
+msgid "Render"
+msgstr "真实渲染"
+
+msgid "Send to Render"
+msgstr "发送到渲染"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "启用物理光照渲染预览（实验性）"
+
+msgid "(Experimental, no restart required)"
+msgstr "（实验性，无需重启）"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "在顶部新增独立的实验性「真实渲染」标签页，并在打印/导出菜单中增加「发送到渲染」选项。修改即时生效无需重启；关闭后将立即销毁渲染视图并释放显存、本地 HTTP 服务与临时文件资源。"
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "未找到 GRender 静态资源文件（resources/grender/index.html），请检查安装包是否完整。"
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "当前打印板暂无有效的切片 G-code 结果，请先执行切片后再点击「发送到渲染」。"
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "启动 GRender 本地回环 HTTP 服务失败。"
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "初始化 GRender 内嵌 WebView 运行时失败。"

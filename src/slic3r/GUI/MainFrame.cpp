@@ -64,6 +64,9 @@
 #include "DailyTips.hpp"
 #include "FilamentMapDialog.hpp"
 #include "MultiNozzleSettingsDialog.hpp"
+#include "GRenderPanel.hpp"
+#include "libslic3r/FilamentColorLibrary.hpp"
+#include "nlohmann/json.hpp"
 
 #include "DeviceCore/DevManager.h"
 
@@ -680,7 +683,11 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
         // BBS
         update_slice_print_status(eEventSliceUpdate, true, true);
 
-        // BBS: backup project
+        if (m_grender_panel) {
+        m_grender_panel->shutdown_and_release();
+    }
+
+    // BBS: backup project
         if (wxGetApp().app_config->get("backup_switch") == "true") {
             std::string backup_interval;
             if (!wxGetApp().app_config->get("app", "backup_interval", backup_interval))
@@ -1129,6 +1136,10 @@ void MainFrame::shutdown()
     m_edge_left   = nullptr;
     m_edge_right  = nullptr;
 #endif
+    if (m_grender_panel) {
+        m_grender_panel->shutdown_and_release();
+    }
+
     // BBS: backup
     Slic3r::set_backup_callback(nullptr);
 #ifdef _WIN32
@@ -1290,6 +1301,9 @@ void MainFrame::init_tabpanel() {
         else if (panel == m_monitor) {
             //monitor
         }
+        if (m_grender_panel) {
+            m_grender_panel->on_tab_activated(panel == m_grender_panel);
+        }
 #ifndef __APPLE__
         if (sel == tp3DEditor) {
             m_topbar->EnableUndoRedoItems();
@@ -1369,6 +1383,10 @@ void MainFrame::init_tabpanel() {
     m_calibration->SetBackgroundColour(*wxWHITE);
     m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"), std::string("tab_calibration_active"), false);
 
+    if (wxGetApp().app_config && wxGetApp().app_config->get_bool("enable_grender_preview")) {
+        set_grender_preview_enabled(true);
+    }
+
     if (m_plater) {
         // load initial config
         auto full_config = wxGetApp().preset_bundle->full_config();
@@ -1420,10 +1438,15 @@ void MainFrame::show_device(bool bBBLPrinter) {
             m_calibration->SetBackgroundColour(*wxWHITE);
         }
         m_calibration->Show(false);
-        // Calibration is always the last page, so don't use InsertPage here. Otherwise, if multi_machine page is not enabled,
-        // the calibration tab won't be properly added as well, due to the TabPosition::tpCalibration no longer matches the real tab position.
-        m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"),
-                               std::string("tab_calibration_active"), false);
+        // Calibration should stay right before Render (if Render is enabled) or be the last page.
+        const int grender_idx = m_grender_panel ? m_tabpanel->FindPage(m_grender_panel) : wxNOT_FOUND;
+        if (grender_idx != wxNOT_FOUND) {
+            m_tabpanel->InsertPage(grender_idx, m_calibration, _L("Calibration"), std::string("tab_calibration_active"),
+                                   std::string("tab_calibration_active"), false);
+        } else {
+            m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"),
+                                std::string("tab_calibration_active"), false);
+        }
 
 #ifdef _MSW_DARK_MODE
         wxGetApp().UpdateDarkUIWin(this);
@@ -1967,6 +1990,8 @@ wxBoxSizer* MainFrame::create_side_tools()
                 wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SEND_TO_PRINTER));
             else if (m_print_select == eSendToPrinterAll)
                 wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SEND_TO_PRINTER_ALL));
+            else if (m_print_select == eSendToRender)
+                send_current_gcode_to_grender();
             /* else if (m_print_select == ePrintMultiMachine)
                  wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_PRINT_MULTI_MACHINE));*/
         });
@@ -2177,6 +2202,21 @@ wxBoxSizer* MainFrame::create_side_tools()
                 p->append_button(export_gcode_btn);
             }
 
+            if (wxGetApp().app_config && wxGetApp().app_config->get_bool("enable_grender_preview")) {
+                SideButton* send_to_render_btn = new SideButton(p, _L("Send to Render"), "");
+                send_to_render_btn->SetCornerRadius(0);
+                send_to_render_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
+                    m_print_btn->SetLabel(_L("Send to Render"));
+                    m_print_select = eSendToRender;
+                    m_print_enable = get_enable_print_status();
+                    m_print_btn->Enable(m_print_enable);
+                    this->Layout();
+                    fit_tab_labels();
+                    p->Dismiss();
+                });
+                p->append_button(send_to_render_btn);
+            }
+
             p->Popup(m_print_btn);
         }
     );
@@ -2333,6 +2373,10 @@ bool MainFrame::get_enable_print_status()
             enable = false;
         }
         enable = enable && !is_all_plates;
+    }
+    else if (m_print_select == eSendToRender)
+    {
+        enable = !m_plater->is_background_process_slicing();
     }
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": m_print_select %1%, enable= %2% ")%m_print_select %enable;
@@ -4354,6 +4398,197 @@ std::string MainFrame::get_dir_name(const wxString &full_name) const
     return boost::filesystem::path(into_u8(full_name)).parent_path().string();
 }
 
+
+void MainFrame::set_grender_preview_enabled(bool enabled)
+{
+    if (!m_tabpanel)
+        return;
+
+    if (enabled) {
+        if (!m_grender_panel) {
+            m_grender_panel = new GRenderPanel(m_tabpanel);
+            m_grender_panel->Hide();
+        }
+        if (m_tabpanel->FindPage(m_grender_panel) == wxNOT_FOUND) {
+            m_tabpanel->AddPage(m_grender_panel, _L("Render"), std::string("tab_preview_active"),
+                                std::string("tab_preview_active"), false);
+        }
+        fit_tab_labels();
+        Layout();
+        return;
+    }
+
+    // Strict release order when disabling:
+    // 1. Switch away to a safe tab if user is currently viewing the Render tab
+    if (m_grender_panel) {
+        if (m_tabpanel->GetCurrentPage() == m_grender_panel) {
+            TabPosition fallback_tab = tp3DEditor;
+            if (m_plater) {
+                if (PartPlate* curr_plate = m_plater->get_partplate_list().get_curr_plate();
+                    curr_plate && curr_plate->is_slice_result_valid()) {
+                    fallback_tab = tpPreview;
+                }
+            }
+            m_tabpanel->SetSelection(fallback_tab);
+        }
+
+        // 2-5. Trigger async JS dispose -> destroy wxWebView -> stop/join HTTP server -> remove temp dir
+        m_grender_panel->shutdown_and_release();
+
+        // Remove tab from Notebook and destroy panel
+        if (const int idx = m_tabpanel->FindPage(m_grender_panel); idx != wxNOT_FOUND) {
+            m_grender_panel->Show(false);
+            m_tabpanel->RemovePage(static_cast<size_t>(idx));
+        }
+        m_grender_panel->Destroy();
+        m_grender_panel = nullptr;
+
+        if (const int cur_sel = m_tabpanel->GetSelection(); cur_sel != wxNOT_FOUND) {
+            m_tabpanel->ChangeSelection(static_cast<size_t>(cur_sel));
+        }
+    }
+
+    // Reset print/export button if it was set to Send to Render
+    if (m_print_select == eSendToRender && m_print_btn) {
+        const bool is_bbl = wxGetApp().preset_bundle && wxGetApp().preset_bundle->is_bbl_vendor();
+        if (is_bbl) {
+            m_print_select = ePrintPlate;
+            m_print_btn->SetLabel(_L("Print plate"));
+        } else {
+            m_print_select = eExportGcode;
+            m_print_btn->SetLabel(_L("Export G-code file"));
+        }
+        m_print_enable = get_enable_print_status();
+        m_print_btn->Enable(m_print_enable);
+    }
+
+    fit_tab_labels();
+    Layout();
+}
+
+void MainFrame::send_current_gcode_to_grender()
+{
+    if (!GRenderPanel::has_static_resources()) {
+        MessageDialog dlg(this,
+                          _L("GRender resources were not found (resources/grender/index.html). Please verify the installation package."),
+                          _L("Render"),
+                          wxOK | wxICON_INFORMATION);
+        dlg.ShowModal();
+        return;
+    }
+
+    if (!m_plater)
+        return;
+
+    PartPlate* plate = m_plater->get_partplate_list().get_curr_plate();
+    const bool is_all_plates = m_plater->get_preview_canvas3D() && m_plater->get_preview_canvas3D()->is_all_plates_selected();
+    if (is_all_plates || !plate || !plate->is_slice_result_valid() || !plate->is_valid_gcode_file()) {
+        MessageDialog dlg(this,
+                          _L("No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."),
+                          _L("Render"),
+                          wxOK | wxICON_INFORMATION);
+        dlg.ShowModal();
+        return;
+    }
+
+    std::string export_name = into_u8(m_plater->get_export_gcode_filename("", true, false));
+    if (export_name.empty()) {
+        export_name = "plate.gcode";
+    } else if (!boost::algorithm::iends_with(export_name, ".gcode")
+            && !boost::algorithm::iends_with(export_name, ".gco")
+            && !boost::algorithm::iends_with(export_name, ".g")) {
+        export_name += ".gcode";
+    }
+
+    const GCodeProcessorResult* slice_res = plate->get_slice_result();
+    // Only physical filaments exist in the G-code: Color Mixing (virtual) filaments are expanded into
+    // their physical components while slicing. Do not send their display colours to the renderer,
+    // otherwise it would treat them as extra filaments.
+    const std::vector<std::string> filament_colors = m_plater->get_extruder_colors_from_plater_config(slice_res, false);
+
+    const DynamicPrintConfig* cfg_ptr = nullptr;
+    if (plate->fff_print()) {
+        cfg_ptr = &plate->fff_print()->full_print_config();
+    } else if (wxGetApp().preset_bundle) {
+        cfg_ptr = &wxGetApp().preset_bundle->full_config();
+    }
+
+    nlohmann::json meta;
+    meta["fileName"]       = export_name;
+    meta["filamentColors"] = filament_colors;
+    meta["plateIndex"]     = m_plater->get_partplate_list().get_curr_plate_index() + 1;
+    meta["source"]         = "Wonderprint-Orca";
+
+    if (cfg_ptr) {
+        if (cfg_ptr->has("layer_height")) {
+            const double lh = cfg_ptr->opt_float("layer_height");
+            if (lh > 0.0)
+                meta["layerHeight"] = lh;
+        }
+        if (const auto* noz = cfg_ptr->option<ConfigOptionFloats>("nozzle_diameter"); noz && !noz->values.empty()) {
+            meta["nozzleDiameter"]  = noz->values.front();
+            meta["nozzleDiameters"] = noz->values;
+        }
+
+        // Lookup optional TD values from FilamentColorLibrary
+        auto& color_lib = FilamentColorLibrary::Instance();
+        color_lib.EnsureLoaded();
+        const auto* filament_ids = cfg_ptr->option<ConfigOptionStrings>("filament_ids");
+        const auto& preset_names = wxGetApp().preset_bundle ? wxGetApp().preset_bundle->filament_presets : std::vector<std::string>{};
+
+        nlohmann::json tds = nlohmann::json::array();
+        for (size_t i = 0; i < filament_colors.size(); ++i) {
+            double found_td = 0.0;
+            FilamentColorInfo info;
+            bool has_info = false;
+            if (filament_ids && i < filament_ids->values.size() && !filament_ids->values[i].empty()) {
+                has_info = color_lib.FindFilamentById(filament_ids->values[i], info);
+            }
+            if (!has_info && i < preset_names.size() && !preset_names[i].empty()) {
+                has_info = color_lib.FindFilamentByName(preset_names[i], info);
+            }
+            if (has_info) {
+                const std::string target_hex = NormalizeFilamentHexColor(filament_colors[i], "");
+                for (const auto& item : info.colors) {
+                    if (item.tdValue > 0.0 && NormalizeFilamentHexColor(item.colorData.PrimaryColor(""), "") == target_hex) {
+                        found_td = item.tdValue;
+                        break;
+                    }
+                }
+            }
+            if (found_td > 0.0)
+                tds.push_back(found_td);
+            else
+                tds.push_back(nullptr);
+        }
+        meta["filamentTds"] = tds;
+    }
+
+    if (!m_grender_panel) {
+        set_grender_preview_enabled(true);
+    }
+    if (!m_grender_panel)
+        return;
+
+    std::string stage_err;
+    if (!m_grender_panel->prepare_gcode_job(boost::filesystem::path(plate->get_gcode_filename()), meta.dump(2), stage_err)) {
+        MessageDialog dlg(this,
+                          from_u8(stage_err),
+                          _L("Render"),
+                          wxOK | wxICON_WARNING);
+        dlg.ShowModal();
+        return;
+    }
+
+    const int grender_idx = m_tabpanel ? m_tabpanel->FindPage(m_grender_panel) : wxNOT_FOUND;
+    if (grender_idx != wxNOT_FOUND) {
+        if (m_tabpanel->GetSelection() != grender_idx) {
+            m_tabpanel->SetSelection(static_cast<size_t>(grender_idx));
+        } else {
+            m_grender_panel->on_tab_activated(true);
+        }
+    }
+}
 
 // ----------------------------------------------------------------------------
 // SettingsDialog
