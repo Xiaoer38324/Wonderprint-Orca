@@ -18139,6 +18139,48 @@ msgstr "Local-Z 混合サブレイヤーの動的下部/上部反転しきい値
 "より低い場合)、パスが動的に反転し、視覚的に目立つように太いコンポーネントが下に印刷され、薄いコンポーネントが上に印刷されます。動的反転を無効にするには、0% "
 "(デフォルト) に設定します。 50% に設定すると、50/50 以外のすべての比率で動的反転が有効になります。"
 
+msgid "Command rate window"
+msgstr "コマンドレートウィンドウ"
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\n Smaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "コマンド レートのカラー スキームに表示されるコマンド実行レートの計算に使用される時間ウィンドウ (秒単位)。\n "
+"値が小さいほど、コマンドの短いバーストが強調表示されます。最小値: 0.05 秒。"
+
+msgid "Maximum command rate"
+msgstr "最大コマンドレート"
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\n When the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\n Minimum value: "
+"1.0 cmds/s."
+msgstr "この値を超えるコマンドは、コマンド レート カラー スキームの最高のカラー バンドを使用します。\n 実際のレートがそれを下回る場合、カラー "
+"バンドは実際の最小レートと最大レートの間に分布します。\n 最小値: 1.0 cmds/秒。"
+
+msgid "Multiple nozzle diameters detected. Multi-nozzle diameter mode will be "
+"enabled: the plate is sliced on the layer grid of the smallest nozzle, and "
+"each nozzle merges the layers it covers into a single thicker extrusion.\n\n "
+"Note: Multi-nozzle diameter mode is experimental and may have some "
+"limitations or bugs. Dedicated profiles are not yet available, so you will "
+"need to manually tune your extruder and filament settings."
+msgstr "複数のノズル直径が検出されました。マルチノズル直径モードが有効になります。プレートは最小のノズルのレイヤー "
+"グリッド上でスライスされ、各ノズルはカバーするレイヤーを単一の厚い押し出しにマージします。\n\n 注: "
+"マルチノズル直径モードは実験的なものであり、いくつかの制限やバグがある可能性があります。専用のプロファイルはまだ利用できないため、エクストルーダーとフィラメントの設定を手動で調整する必要があります。"
+
+msgid "Command Rate"
+msgstr "コマンドレート"
+
+msgid "Multiple nozzle diameters detected. Multi-nozzle diameter mode will be "
+"enabled: the plate is sliced on the layer grid of the smallest nozzle, and "
+"each nozzle merges the layers it covers into a single thicker "
+"extrusion.\n\nNote: Multi-nozzle diameter mode is experimental and may have "
+"some limitations or bugs. Dedicated profiles are not yet available, so you "
+"will need to manually tune your extruder and filament settings."
+msgstr "複数のノズル直径が検出されました。マルチノズル直径モードが有効になります。プレートは最小のノズルのレイヤー "
+"グリッド上でスライスされ、各ノズルはカバーするレイヤーを単一の厚い押し出しにマージします。\n\n注: "
+"マルチノズル直径モードは実験的なものであり、いくつかの制限やバグがある可能性があります。専用のプロファイルはまだ利用できないため、エクストルーダーとフィラメントの設定を手動で調整する必要があります。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orcaベータ版を試したい場合は、クリックして"
 

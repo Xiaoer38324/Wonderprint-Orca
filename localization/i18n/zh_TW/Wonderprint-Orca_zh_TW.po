@@ -21216,6 +21216,44 @@ msgstr "Local-Z 混合子層的動態底部/頂部翻轉閾值 X（0% 到 50%）
 "X）時，通道會動態翻轉，以便較厚的組件打印在底部，較薄的組件打印在頂部，以獲得更好的視覺突出效果。設定為 0%（預設）以停用動態翻轉；設定為 50% "
 "以啟用所有非 50/50 比率的動態翻轉。"
 
+msgid "Command rate window"
+msgstr "命令速率視窗"
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\n Smaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "時間視窗（以秒為單位），用於計算命令速率配色方案中顯示的命令執行速率。\n 較小的值突出顯示短突發命令。最小值：0.05 秒。"
+
+msgid "Maximum command rate"
+msgstr "最大指令速率"
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\n When the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\n Minimum value: "
+"1.0 cmds/s."
+msgstr "高於此值的指令使用指令速率顏色方案的最高顏色帶。\n 當實際速率低於它時，色帶分佈在實際最小速率和最大速率之間。\n 最小值：1.0 "
+"cmds/s。"
+
+msgid "Multiple nozzle diameters detected. Multi-nozzle diameter mode will be "
+"enabled: the plate is sliced on the layer grid of the smallest nozzle, and "
+"each nozzle merges the layers it covers into a single thicker extrusion.\n\n "
+"Note: Multi-nozzle diameter mode is experimental and may have some "
+"limitations or bugs. Dedicated profiles are not yet available, so you will "
+"need to manually tune your extruder and filament settings."
+msgstr "偵測到多個噴嘴直徑。將啟用多噴嘴直徑模式：板材在最小噴嘴的層網格上進行切片，每個噴嘴將其覆蓋的層合併為單個更厚的擠出。\n\n "
+"注意：多噴嘴直徑模式是實驗性的，可能有一些限製或錯誤。專用設定檔尚不可用，因此您需要手動調整擠出機和燈絲設定。"
+
+msgid "Command Rate"
+msgstr "指令率"
+
+msgid "Multiple nozzle diameters detected. Multi-nozzle diameter mode will be "
+"enabled: the plate is sliced on the layer grid of the smallest nozzle, and "
+"each nozzle merges the layers it covers into a single thicker "
+"extrusion.\n\nNote: Multi-nozzle diameter mode is experimental and may have "
+"some limitations or bugs. Dedicated profiles are not yet available, so you "
+"will need to manually tune your extruder and filament settings."
+msgstr "偵測到多個噴嘴直徑。將啟用多噴嘴直徑模式：板材在最小噴嘴的層網格上進行切片，每個噴嘴將其覆蓋的層合併為單個更厚的擠出。\n\n注意：多噴嘴直徑模式是實驗性的，可能有一些限製或錯誤。專用設定檔尚不可用，因此您需要手動調整擠出機和燈絲設定。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
 
