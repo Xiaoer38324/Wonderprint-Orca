@@ -1227,10 +1227,20 @@ void PlaterPresetComboBox::update()
             //BBS: move system to the end
             if (m_type == Preset::TYPE_PRINTER) {
                 auto printer_model = preset.config.opt_string("printer_model");
-                name = from_u8(printer_model);
-                if (system_printer_models.count(printer_model) == 0) {
-                    system_presets.emplace(name, bmp);
-                    system_printer_models.insert(printer_model);
+                if (printer_model.empty()) {
+                    // Project-embedded synthetic parent without a vendor model definition:
+                    // fall back to the preset name, otherwise the combo gets a blank item.
+                    name = from_u8(preset.name);
+                    if (system_printer_models.count(preset.name) == 0) {
+                        system_presets.emplace(name, bmp);
+                        system_printer_models.insert(preset.name);
+                    }
+                } else {
+                    name = from_u8(printer_model);
+                    if (system_printer_models.count(printer_model) == 0) {
+                        system_presets.emplace(name, bmp);
+                        system_printer_models.insert(printer_model);
+                    }
                 }
             } else {
                 system_presets.emplace(name, bmp);

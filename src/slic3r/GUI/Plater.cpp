@@ -4932,47 +4932,85 @@ std::string& Sidebar::get_search_line()
     return p->searcher.search_string();
 }
 
-static std::map<std::string, std::string> printer_thumbnails = {};
 
+#include <wx/wx.h>
+#include <wx/image.h>
+
+// 返回 false：检测到四角标记，视为无效/占位图
+bool isValidBitMap(const wxBitmap& bitmap)
+{
+    if (!bitmap.IsOk())
+        return true;
+
+    wxImage img = bitmap.ConvertToImage();
+    if (!img.IsOk())
+        return true;
+
+    const int w = img.GetWidth();
+    const int h = img.GetHeight();
+    if (w <= 0 || h <= 0)
+        return true;
+
+    const unsigned char R = 123;
+    const unsigned char G = 145;
+    const unsigned char B = 236;
+
+    auto isMarker = [&](int x, int y) -> bool {
+        return img.GetRed(x, y)   == R &&
+               img.GetGreen(x, y) == G &&
+               img.GetBlue(x, y)  == B;
+    };
+
+    return !(isMarker(0, 0) &&
+           isMarker(w - 1, 0) &&
+           isMarker(0, h - 1) &&
+           isMarker(w - 1, h - 1));
+}
+static std::map<std::string, std::string> printer_thumbnails = {};
 void Sidebar::update_printer_thumbnail()
 {
     auto& preset_bundle = wxGetApp().preset_bundle;
     Preset & selected_preset = preset_bundle->printers.get_edited_preset();
     std::string printer_type    = selected_preset.get_current_printer_type(preset_bundle);
-    if (printer_thumbnails.find(printer_type) != printer_thumbnails.end()) // Use known cache first
+    if (printer_thumbnails.find(printer_type) != printer_thumbnails.end()) { // Use known cache first
         p->image_printer->SetBitmap(create_scaled_bitmap(printer_thumbnails[printer_type], this, PRINTER_THUMBNAIL_SIZE.GetHeight()));
-    else {
-        try {
-            // No cache, try dedicated printer preview
-            p->image_printer->SetBitmap(create_scaled_bitmap("printer_preview_" + printer_type, this, 48));
-            // Success, cache it
-            printer_thumbnails[printer_type] = "printer_preview_" + printer_type;
-            return;
-        } catch (...) {}
+        return;
+    }
 
-        // Orca: try to use the printer model cover as the thumbnail
-        const auto model_name = selected_preset.config.opt_string("printer_model");
-        std::string cover_file = model_name + "_cover.png";
-        for (auto vendor_profile : preset_bundle->vendors) {
-            for (auto vendor_model : vendor_profile.second.models) {
-                if (vendor_model.name == model_name) {
-                    // Try to find the printer cover
-                    boost::filesystem::path cover_path = boost::filesystem::absolute(boost::filesystem::path(resources_dir()) /
-                                                                                     "/profiles/" / vendor_profile.second.id / cover_file)
-                                                             .make_preferred();
-                    if (boost::filesystem::exists(cover_path)) {
-                        try {
-                            p->image_printer->SetBitmap(create_scaled_bitmap(cover_path.string(), this, PRINTER_THUMBNAIL_SIZE.GetHeight()));
-                            printer_thumbnails[printer_type] = cover_path.string(); // Cache the path so we don't look up again
-                            return;
-                        } catch (...) {}
+    // No cache, try dedicated printer preview.
+    // create_scaled_bitmap() returns a 1x1 transparent bitmap when the resource is missing instead of throwing.
+    wxBitmap printer_bmp = create_scaled_bitmap("printer_preview_" + printer_type, this, 48);
+    if (isValidBitMap(printer_bmp)) {
+        // Success, cache it
+        p->image_printer->SetBitmap(printer_bmp);
+        printer_thumbnails[printer_type] = "printer_preview_" + printer_type;
+        return;
+    }
+
+    // Orca: try to use the printer model cover as the thumbnail
+    const auto model_name = selected_preset.config.opt_string("printer_model");
+    std::string cover_file = model_name + "_cover.png";
+    for (auto vendor_profile : preset_bundle->vendors) {
+        for (auto vendor_model : vendor_profile.second.models) {
+            if (vendor_model.name == model_name) {
+                // Try to find the printer cover
+                boost::filesystem::path cover_path = boost::filesystem::absolute(boost::filesystem::path(resources_dir()) /
+                                                                                 "/profiles/" / vendor_profile.second.id / cover_file)
+                                                         .make_preferred();
+                if (boost::filesystem::exists(cover_path)) {
+                    wxBitmap cover_bmp = create_scaled_bitmap(cover_path.string(), this, PRINTER_THUMBNAIL_SIZE.GetHeight());
+                    if (cover_bmp.GetWidth() != 1 || cover_bmp.GetHeight() != 1) {
+                        p->image_printer->SetBitmap(cover_bmp);
+                        printer_thumbnails[printer_type] = cover_path.string(); // Cache the path so we don't look up again
+                        return;
                     }
                 }
             }
         }
-        p->image_printer->SetBitmap(create_scaled_bitmap("printer_placeholder", this, PRINTER_THUMBNAIL_SIZE.GetHeight()));
-        printer_thumbnails[printer_type] = "printer_placeholder"; // Avoid unnecessary try
     }
+
+    // Neither the dedicated preview nor the model cover exists, show a 1x1 transparent bitmap.
+    p->image_printer->SetBitmap(wxBitmap(1, 1, 32));
 }
 
 void Sidebar::auto_calc_flushing_volumes(const int filament_idx, const int extruder_id) {
@@ -11101,8 +11139,11 @@ void Plater::priv::on_select_preset(wxCommandEvent &evt)
             if (combo->is_selected_printer_model()) {
                 auto preset = wxGetApp().preset_bundle->get_similar_printer_preset(preset_name, {});
                 if (preset == nullptr) {
-                    MessageDialog dlg(this->sidebar, "", "");
+                    MessageDialog dlg(this->sidebar,
+                                      _L("Unable to switch to this printer model. Please select another printer."),
+                                      _L("Warning"));
                     dlg.ShowModal();
+                    return;
                 }
                 preset->is_visible = true; // force visible
                 preset_name = preset->name;

@@ -475,7 +475,6 @@ wxBitmap create_scaled_bitmap(  const std::string& bmp_name_in,
                 bmp = cache.load_png(fallback_name, width, height, grayscale, resize ? win->FromDIP(10) * 0.1f : 0.f);
             }
         }
-
         // 2. 若连回退资源也不存在，动态构造一个有效尺寸的透明占位 wxBitmap，防止下游 wxWidgets 控件断言失败
         if (bmp == nullptr) {
             const int fallback_w = (width > 0) ? width : 16;
