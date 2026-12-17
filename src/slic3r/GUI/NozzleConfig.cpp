@@ -126,11 +126,14 @@ public:
         main_sizer->Add(title, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(20));
 
         auto *message = new Label(this, enabling ?
-            _L("The nozzle diameters are not all the same. Multi nozzle diameter mode will be enabled: the plate "
-               "is sliced on the layer grid of the smallest nozzle and every nozzle merges the layers it covers "
-               "into one thicker extrusion.") :
-            _L("All nozzle diameters are the same now. Multi nozzle diameter mode will be disabled and the plate "
-               "is sliced with a single nozzle diameter again."));
+            _L("Multiple nozzle diameters detected. Multi-nozzle diameter mode will be enabled: the plate "
+               "is sliced on the layer grid of the smallest nozzle, and each nozzle merges the layers it covers "
+               "into a single thicker extrusion.\n\n"
+               "Note: Multi-nozzle diameter mode is experimental and may have some limitations or bugs. "
+               "Dedicated profiles are not yet available, so you will need to manually tune your extruder "
+               "and filament settings.") :
+            _L("All nozzle diameters are now identical. Multi-nozzle diameter mode will be disabled, and "
+               "the plate will be sliced using a single nozzle diameter."));
         message->SetFont(Label::Body_14);
         message->Wrap(FromDIP(460));
         main_sizer->Add(message, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(20));
