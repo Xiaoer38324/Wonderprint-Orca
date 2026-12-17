@@ -53,13 +53,13 @@ constexpr size_t  MAX_SERVER_NOZZLES       = 16;
 
 // Fallback when the application config is not available (for example very early in the startup).
 std::string                     g_mock_server_json;
-bool                            g_disable_server_calibration   = false;
+bool                            g_disable_server_calibration   = true;
 bool                            g_experimental_features_enabled = false;
-std::string                     g_experimental_features_labels;
+std::string                     g_experimental_features_labels="mixed_filament_local_z_flip_threshold,smart_nozzle_adaptation";
 bool                            g_experimental_cache_initialized = false;
 std::string                     g_cached_experimental_raw;
 std::unordered_set<std::string> g_cached_experimental_tokens;
-std::string                     g_wondermaker_pref_labels;
+std::string                     g_wondermaker_pref_labels="smart_nozzle_adaptation,gcode_cmd_rate_window,gcode_cmd_rate_max,preview_render_type,quick_load_printer,quick_change,auto_mixing_match";
 bool                            g_wondermaker_cache_initialized = false;
 std::string                     g_cached_wondermaker_raw;
 std::unordered_set<std::string> g_cached_wondermaker_tokens;

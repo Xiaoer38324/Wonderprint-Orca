@@ -120,7 +120,7 @@ void AppConfig::set_defaults()
             set("auto_slice_change_delay_seconds", "1");
 
         if (get("smart_nozzle_adaptation").empty())
-            set_bool("smart_nozzle_adaptation", true);
+            set_bool("smart_nozzle_adaptation", false);
 
         if (get("drop_project_action").empty())
             set_bool("drop_project_action", true);
@@ -377,6 +377,17 @@ void AppConfig::set_defaults()
     if (get("quick_change").empty()) {
         set_bool("quick_change", false);
     }
+    if (get("multi_nozzle", "experimental_features_labels").empty()){
+        set_str("multi_nozzle", "experimental_features_labels", "mixed_filament_local_z_flip_threshold,smart_nozzle_adaptation");
+    }   
+
+    if (get("multi_nozzle", "disable_server_calibration").empty()){
+        set("multi_nozzle", "disable_server_calibration", true);
+    }  
+    
+    if (get("multi_nozzle", "wondermaker_pref_labels").empty()){
+        set_str("multi_nozzle", "wondermaker_pref_labels", "smart_nozzle_adaptation,gcode_cmd_rate_window,gcode_cmd_rate_max,preview_render_type,quick_load_printer,quick_change,auto_mixing_match");
+    }  
 
     // Quick Load: printer preset which is always applied when a file is loaded. Empty means "None".
     if (get("quick_load_printer").empty()) {
