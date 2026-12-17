@@ -1,5 +1,6 @@
 
 var m_ProfileItem;
+var m_HasProfileData=false;
 
 var FilamentPriority=new Array( "pla","abs","pet","tpu","pc");
 var VendorPriority=new Array("generic");
@@ -28,8 +29,14 @@ function HandleStudio(pVal)
 	
 	if(strCmd=='response_userguide_profile')
 	{
+		m_HasProfileData=true;
 		m_ProfileItem=pVal['response'];
 		SortUI();
+	}
+	else if(strCmd=='userguide_profile_load_finish')
+	{
+		if(!m_HasProfileData)
+			RequestProfile();
 	}
 }
 
@@ -43,6 +50,14 @@ function GetFilamentShortname( sName )
 
 function SortUI()
 {
+	if (!m_ProfileItem || !m_ProfileItem.hasOwnProperty("model") || !m_ProfileItem.hasOwnProperty("filament"))
+		return;
+
+	$('#MachineList .CValues label:not(:first)').remove();
+	$('#FilatypeList .CValues label:not(:first)').remove();
+	$('#VendorList .CValues label:not(:first)').remove();
+	$('#ItemBlockArea label.MItem').remove();
+
 	var ModelList=new Array();
 	
 	let nMode=m_ProfileItem["model"].length;

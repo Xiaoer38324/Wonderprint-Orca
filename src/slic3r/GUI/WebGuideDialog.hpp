@@ -30,6 +30,8 @@
 #include "libslic3r/PresetBundle.hpp"
 #include "slic3r/Utils/PresetUpdater.hpp"
 
+#include <atomic>
+#include <memory>
 #include <nlohmann/json.hpp>
 
 namespace Slic3r { namespace GUI {
@@ -75,9 +77,9 @@ public:
     //Model - Machine - Filaments
     int LoadProfileData();
     int SaveProfileData();
-    int LoadProfileFamily(std::string strVendor, std::string strFilePath);
+    int LoadProfileFamily(const std::string &strVendor, const std::string &strFilePath, json &profile_json, json &orca_fila_list, const std::string &orca_fila_lib_path);
     int SaveProfile();
-    int GetFilamentInfo( std::string VendorDirectory,json & pFilaList, std::string filepath, std::string &sVendor, std::string &sType);
+    int GetFilamentInfo(const std::string &VendorDirectory, json &pFilaList, const std::string &filepath, std::string &sVendor, std::string &sType, const std::string &orca_fila_lib_path);
 
 
     bool apply_config(AppConfig *app_config, PresetBundle *preset_bundle, const PresetUpdater *updater, bool& apply_keeped_changes);
@@ -96,6 +98,12 @@ public:
     void on_dpi_changed(const wxRect &suggested_rect) {}
 
 private:
+    void StartLoadProfileTask();
+    void OnProfileDataLoaded(json &&loaded_profile, bool local_orca_bundle_rsrc);
+    void SendProfileResponse();
+    void SendProfileLoadFinish();
+    void SendProfileLoading();
+
     GUI_App *m_MainPtr;
     AppConfig m_appconfig_new;
 
@@ -104,14 +112,18 @@ private:
 
     wxString m_SectionName;
 
-    bool orca_bundle_rsrc;
+    bool orca_bundle_rsrc{false};
     boost::filesystem::path vendor_dir;
     boost::filesystem::path rsrc_vendor_dir;
 
     //First Load
     bool bFirstComplete{false};
-    bool m_destroy{false};
+    std::atomic<bool> m_destroy{false};
     boost::thread* m_load_task{ nullptr };
+    json m_ProfileJson;
+    bool m_profile_loaded{false};
+    bool m_pending_profile_request{false};
+    std::shared_ptr<int> m_alive_token{std::make_shared<int>(0)};
 
     // User Config
     bool PrivacyUse;

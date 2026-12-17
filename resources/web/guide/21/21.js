@@ -1,3 +1,5 @@
+var m_HasProfileData=false;
+
 function OnInit()
 {
 	//let strInput=JSON.stringify(cData);
@@ -36,7 +38,13 @@ function HandleStudio( pVal )
 	
 	if(strCmd=='response_userguide_profile')
 	{
+		m_HasProfileData=true;
 		HandleModelList(pVal['response']);
+	}
+	else if(strCmd=='userguide_profile_load_finish')
+	{
+		if(!m_HasProfileData)
+			RequestProfile();
 	}
 }
 
@@ -63,8 +71,11 @@ function ChooseModel( vendor, ModelName )
 
 function HandleModelList( pVal )
 {
-	if( !pVal.hasOwnProperty("model") )
+	if( !pVal || !pVal.hasOwnProperty("model") )
 		return;
+
+	$('#Content').empty();
+	ModelNozzleSelected = {};
 
     pModel=pVal['model'];
 	
@@ -138,6 +149,11 @@ function HandleModelList( pVal )
 	// }
 	
 	TranslatePage();
+
+	let keyword = $('.searchTerm').val();
+	if (keyword && keyword.trim() !== '') {
+		FilterModelList(keyword);
+	}
 }
 
 function SetModelSelect(vendor, model, checked) {

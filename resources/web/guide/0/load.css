@@ -33,4 +33,5 @@ body
 	font-size: 15px;
 	font-weight: 700;
 	color: #009688;
+	white-space: pre-line;
 }

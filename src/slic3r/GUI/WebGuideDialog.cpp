@@ -38,8 +38,6 @@ using namespace nlohmann;
 
 namespace Slic3r { namespace GUI {
 
-json m_ProfileJson;
-
 static wxString update_custom_filaments()
 {
     json m_Res                                                                     = json::object();
@@ -118,6 +116,12 @@ GuideFrame::GuideFrame(GUI_App *pGUI, long style)
 
     m_MainPtr = pGUI;
 
+    m_ProfileJson             = json::object();
+    m_ProfileJson["model"]    = json::array();
+    m_ProfileJson["machine"]  = json::object();
+    m_ProfileJson["filament"] = json::object();
+    m_ProfileJson["process"]  = json::array();
+
     // set the frame icon
     wxBoxSizer *topsizer = new wxBoxSizer(wxVERTICAL);
 
@@ -180,6 +184,7 @@ GuideFrame::GuideFrame(GUI_App *pGUI, long style)
 
     // UI
     SetStartPage(BBL_REGION);
+    StartLoadProfileTask();
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  finished");
     wxGetApp().UpdateDlgDarkUI(this);
@@ -187,9 +192,11 @@ GuideFrame::GuideFrame(GUI_App *pGUI, long style)
 
 GuideFrame::~GuideFrame()
 {
-    m_destroy = true;
-    if (m_load_task && m_load_task->joinable()) {
-        m_load_task->join();
+    m_destroy.store(true);
+    m_alive_token.reset();
+    if (m_load_task) {
+        if (m_load_task->joinable())
+            m_load_task->join();
         delete m_load_task;
         m_load_task = nullptr;
     }
@@ -229,7 +236,7 @@ wxString GuideFrame::SetStartPage(GuidePage startpage, bool load)
     } else if (startpage == BBL_FILAMENTS) {
         SetTitle(_L("Setup Wizard"));
 
-        int nSize = m_ProfileJson["model"].size();
+        size_t nSize = (m_ProfileJson.contains("model") && m_ProfileJson["model"].is_array()) ? m_ProfileJson["model"].size() : 0;
 
         if (nSize>0)
             TargetUrl = from_u8((boost::filesystem::path(resources_dir()) / "web/guide/0/index.html?target=22").make_preferred().string());
@@ -292,6 +299,7 @@ void GuideFrame::OnNavigationRequest(wxWebViewEvent &evt)
     // wxLogMessage("%s", "Navigation request to '" + evt.GetURL() + "'
     // (target='" + evt.GetTarget() + "')");
 
+    m_pending_profile_request = false;
     UpdateState();
 }
 
@@ -301,13 +309,7 @@ void GuideFrame::OnNavigationRequest(wxWebViewEvent &evt)
 void GuideFrame::OnNavigationComplete(wxWebViewEvent &evt)
 {
     //wxLogMessage("%s", "Navigation complete; url='" + evt.GetURL() + "'");
-    if (!bFirstComplete) {
-        m_load_task = new boost::thread(boost::bind(&GuideFrame::LoadProfileData, this));
-       // boost::thread LoadProfileThread(boost::bind(&GuideFrame::LoadProfileData, this));
-        //LoadProfileThread.detach();
-
-        bFirstComplete = true;
-    }
+    StartLoadProfileTask();
 
     m_browser->Show();
     Layout();
@@ -368,6 +370,80 @@ void GuideFrame::OnFullScreenChanged(wxWebViewEvent &evt)
     ShowFullScreen(evt.GetInt() != 0);
 }
 
+void GuideFrame::StartLoadProfileTask()
+{
+    if (!bFirstComplete) {
+        bFirstComplete = true;
+        m_load_task    = new boost::thread(boost::bind(&GuideFrame::LoadProfileData, this));
+    }
+}
+
+void GuideFrame::SendProfileResponse()
+{
+    json res           = json::object();
+    res["command"]     = "response_userguide_profile";
+    res["sequence_id"] = "10001";
+    res["response"]    = m_ProfileJson;
+
+    wxString strJS = wxString::FromUTF8("HandleStudio(" + res.dump(-1, ' ', true, json::error_handler_t::ignore) + ")");
+    BOOST_LOG_TRIVIAL(trace) << "GuideFrame::SendProfileResponse:" << strJS.c_str();
+
+    std::weak_ptr<int> weak_token = m_alive_token;
+    wxGetApp().CallAfter([this, weak_token, strJS] {
+        if (weak_token.expired() || m_destroy.load())
+            return;
+        RunScript(strJS);
+    });
+}
+
+void GuideFrame::SendProfileLoadFinish()
+{
+    json res           = json::object();
+    res["command"]     = "userguide_profile_load_finish";
+    res["sequence_id"] = "10001";
+
+    wxString strJS = wxString::FromUTF8("HandleStudio(" + res.dump(-1, ' ', true, json::error_handler_t::ignore) + ")");
+    std::weak_ptr<int> weak_token = m_alive_token;
+    wxGetApp().CallAfter([this, weak_token, strJS] {
+        if (weak_token.expired() || m_destroy.load())
+            return;
+        RunScript(strJS);
+    });
+}
+
+void GuideFrame::SendProfileLoading()
+{
+    json res           = json::object();
+    res["command"]     = "userguide_profile_loading";
+    res["sequence_id"] = "10001";
+
+    wxString strJS = wxString::FromUTF8("HandleStudio(" + res.dump(-1, ' ', true, json::error_handler_t::ignore) + ")");
+    std::weak_ptr<int> weak_token = m_alive_token;
+    wxGetApp().CallAfter([this, weak_token, strJS] {
+        if (weak_token.expired() || m_destroy.load())
+            return;
+        RunScript(strJS);
+    });
+}
+
+void GuideFrame::OnProfileDataLoaded(json &&loaded_profile, bool local_orca_bundle_rsrc)
+{
+    m_ProfileJson    = std::move(loaded_profile);
+    orca_bundle_rsrc = local_orca_bundle_rsrc;
+
+    // Populate nozzle_selected, filament selected, region, network_plugin_*, and stealth_mode
+    // before sending profile data or finish notifications to the web UI.
+    SaveProfileData();
+    m_profile_loaded = true;
+
+    if (m_pending_profile_request) {
+        m_pending_profile_request = false;
+        SendProfileResponse();
+    }
+
+    SendProfileLoadFinish();
+}
+
 void GuideFrame::OnScriptMessage(wxWebViewEvent &evt)
 {
     try {
@@ -400,20 +476,30 @@ void GuideFrame::OnScriptMessage(wxWebViewEvent &evt)
             }
         }
         else if (strCmd == "request_userguide_profile") {
-            json m_Res = json::object();
-            m_Res["command"] = "response_userguide_profile";
-            m_Res["sequence_id"] = "10001";
-            m_Res["response"]        = m_ProfileJson;
-
-            //wxString strJS = wxString::Format("HandleStudio(%s)", m_Res.dump(-1, ' ', false, json::error_handler_t::ignore));
-            wxString strJS = wxString::Format("HandleStudio(%s)", m_Res.dump(-1, ' ', true));
-
-            BOOST_LOG_TRIVIAL(trace) << "GuideFrame::OnScriptMessage;request_userguide_profile:" << strJS.c_str();
-            wxGetApp().CallAfter([this,strJS] { RunScript(strJS); });
+            StartLoadProfileTask();
+            if (m_profile_loaded) {
+                SendProfileResponse();
+            } else {
+                BOOST_LOG_TRIVIAL(info) << "GuideFrame::OnScriptMessage;request_userguide_profile deferred until profile loading finishes";
+                m_pending_profile_request = true;
+            }
+        }
+        else if (strCmd == "request_userguide_profile_status") {
+            StartLoadProfileTask();
+            if (m_profile_loaded) {
+                SendProfileLoadFinish();
+            } else {
+                SendProfileLoading();
+            }
         }
         else if (strCmd == "request_custom_filaments") {
-            wxString strJS = update_custom_filaments();
-            wxGetApp().CallAfter([this, strJS] { RunScript(strJS); });
+            wxString           strJS      = update_custom_filaments();
+            std::weak_ptr<int> weak_token = m_alive_token;
+            wxGetApp().CallAfter([this, weak_token, strJS] {
+                if (weak_token.expired() || m_destroy.load())
+                    return;
+                RunScript(strJS);
+            });
         }
         else if (strCmd == "create_custom_filament") {
             this->EndModal(wxID_OK);
@@ -424,45 +510,50 @@ void GuideFrame::OnScriptMessage(wxWebViewEvent &evt)
         }
         else if (strCmd == "save_userguide_models")
         {
-            json MSelected = j["data"];
+            if (m_ProfileJson.contains("model") && m_ProfileJson["model"].is_array()) {
+                json MSelected = j["data"];
 
-            int nModel = m_ProfileJson["model"].size();
-            for (int m = 0; m < nModel; m++) {
-                json TmpModel = m_ProfileJson["model"][m];
-                m_ProfileJson["model"][m]["nozzle_selected"] = "";
+                int nModel = m_ProfileJson["model"].size();
+                for (int m = 0; m < nModel; m++) {
+                    json TmpModel = m_ProfileJson["model"][m];
+                    m_ProfileJson["model"][m]["nozzle_selected"] = "";
 
-                for (auto it = MSelected.begin(); it != MSelected.end(); ++it) {
-                    json OneSelect = it.value();
+                    for (auto it = MSelected.begin(); it != MSelected.end(); ++it) {
+                        json OneSelect = it.value();
 
-                    wxString s1 = TmpModel["model"];
-                    wxString s2 = OneSelect["model"];
-                    if (s1.compare(s2) == 0) {
-                        m_ProfileJson["model"][m]["nozzle_selected"] = m_ProfileJson["model"][m]["nozzle_diameter"];
-                        break;
+                        wxString s1 = TmpModel["model"];
+                        wxString s2 = OneSelect["model"];
+                        if (s1.compare(s2) == 0) {
+                            m_ProfileJson["model"][m]["nozzle_selected"] = m_ProfileJson["model"][m]["nozzle_diameter"];
+                            break;
+                        }
                     }
                 }
             }
         }
         else if (strCmd == "save_userguide_filaments") {
-            //reset
-            for (auto it = m_ProfileJson["filament"].begin(); it != m_ProfileJson["filament"].end(); ++it)
-            {
-                m_ProfileJson["filament"][it.key()]["selected"] = 0;
-            }
+            if (m_ProfileJson.contains("filament") && m_ProfileJson["filament"].is_object()) {
+                //reset
+                for (auto it = m_ProfileJson["filament"].begin(); it != m_ProfileJson["filament"].end(); ++it)
+                {
+                    m_ProfileJson["filament"][it.key()]["selected"] = 0;
+                }
 
-            json fSelected = j["data"]["filament"];
-            int nF = fSelected.size();
-            for (int m = 0; m < nF; m++)
-            {
-                std::string fName = fSelected[m];
+                json fSelected = j["data"]["filament"];
+                int nF = fSelected.size();
+                for (int m = 0; m < nF; m++)
+                {
+                    std::string fName = fSelected[m];
 
-                m_ProfileJson["filament"][fName]["selected"] = 1;
+                    if (m_ProfileJson["filament"].contains(fName))
+                        m_ProfileJson["filament"][fName]["selected"] = 1;
+                }
             }
         }
         else if (strCmd == "user_guide_finish") {
             SaveProfile();
 
-            std::string oldregion = m_ProfileJson["region"];
+            std::string oldregion = m_ProfileJson.value("region", std::string());
             bool        bLogin    = false;
             if (m_Region != oldregion) {
                 AppConfig* config = GUI::wxGetApp().app_config;
@@ -516,8 +607,6 @@ void GuideFrame::OnScriptMessage(wxWebViewEvent &evt)
         // wxMessageBox(e.what(), "json Exception", MB_OK);
         BOOST_LOG_TRIVIAL(trace) << "GuideFrame::OnScriptMessage;Error:" << e.what();
     }
-
-    wxString strAll = m_ProfileJson.dump(-1,' ',false, json::error_handler_t::ignore);
 }
 
 void GuideFrame::RunScript(const wxString &javascript)
@@ -632,9 +721,11 @@ int GuideFrame::SaveProfile()
     const std::string &section_name = AppConfig::SECTION_FILAMENTS;
     std::map<std::string, std::string> section_new;
     m_appconfig_new.clear_section(section_name);
-    for (auto it = m_ProfileJson["filament"].begin(); it != m_ProfileJson["filament"].end(); ++it) {
-        if (it.value()["selected"] == 1){
-            section_new[it.key()] = "true";
+    if (m_ProfileJson.contains("filament") && m_ProfileJson["filament"].is_object()) {
+        for (auto it = m_ProfileJson["filament"].begin(); it != m_ProfileJson["filament"].end(); ++it) {
+            if (it.value().is_object() && it.value().value("selected", 0) == 1) {
+                section_new[it.key()] = "true";
+            }
         }
     }
     m_appconfig_new.set_section(section_name, section_new);
@@ -642,28 +733,30 @@ int GuideFrame::SaveProfile()
     //set vendors to app_config
     Slic3r::AppConfig::VendorMap empty_vendor_map;
     m_appconfig_new.set_vendors(empty_vendor_map);
-    for (auto it = m_ProfileJson["model"].begin(); it != m_ProfileJson["model"].end(); ++it)
-    {
-        if (it.value().is_object()) {
-            json temp_model = it.value();
-            std::string model_name = temp_model["model"];
-            std::string vendor_name = temp_model["vendor"];
-            std::string selected = temp_model["nozzle_selected"];
-            boost::trim(selected);
-            std::string nozzle;
-            while (selected.size() > 0) {
-                auto pos = selected.find(';');
-                if (pos != std::string::npos) {
-                    nozzle   = selected.substr(0, pos);
-                    m_appconfig_new.set_variant(vendor_name, model_name, nozzle, "true");
-                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format("vendor_name %1%, model_name %2%, nozzle %3% selected")%vendor_name %model_name %nozzle;
-                    selected = selected.substr(pos + 1);
-                    boost::trim(selected);
-                }
-                else {
-                    m_appconfig_new.set_variant(vendor_name, model_name, selected, "true");
-                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format("vendor_name %1%, model_name %2%, nozzle %3% selected")%vendor_name %model_name %selected;
-                    break;
+    if (m_ProfileJson.contains("model") && m_ProfileJson["model"].is_array()) {
+        for (auto it = m_ProfileJson["model"].begin(); it != m_ProfileJson["model"].end(); ++it)
+        {
+            if (it.value().is_object()) {
+                json temp_model = it.value();
+                std::string model_name = temp_model["model"];
+                std::string vendor_name = temp_model["vendor"];
+                std::string selected = temp_model["nozzle_selected"];
+                boost::trim(selected);
+                std::string nozzle;
+                while (selected.size() > 0) {
+                    auto pos = selected.find(';');
+                    if (pos != std::string::npos) {
+                        nozzle   = selected.substr(0, pos);
+                        m_appconfig_new.set_variant(vendor_name, model_name, nozzle, "true");
+                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format("vendor_name %1%, model_name %2%, nozzle %3% selected")%vendor_name %model_name %nozzle;
+                        selected = selected.substr(pos + 1);
+                        boost::trim(selected);
+                    }
+                    else {
+                        m_appconfig_new.set_variant(vendor_name, model_name, selected, "true");
+                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format("vendor_name %1%, model_name %2%, nozzle %3% selected")%vendor_name %model_name %selected;
+                        break;
+                    }
                 }
             }
         }
@@ -972,19 +1065,22 @@ bool GuideFrame::run()
         return false;
 }
 
-int GuideFrame::GetFilamentInfo( std::string VendorDirectory, json & pFilaList, std::string filepath, std::string &sVendor, std::string &sType)
+int GuideFrame::GetFilamentInfo(const std::string &VendorDirectory, json &pFilaList, const std::string &filepath, std::string &sVendor, std::string &sType, const std::string &orca_fila_lib_path)
 {
     //GetStardardFilePath(filepath);
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " GetFilamentInfo:VendorDirectory - " << VendorDirectory << ", Filepath - "<<filepath;
 
     try {
         std::string contents;
-        LoadFile(filepath, contents);
+        if (!LoadFile(filepath, contents) || contents.empty()) {
+            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": failed to load " << filepath;
+            return -1;
+        }
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": Json Contents: " << contents;
         json jLocal = json::parse(contents);
 
         if (sVendor == "") {
-            if (jLocal.contains("filament_vendor"))
+            if (jLocal.contains("filament_vendor") && jLocal["filament_vendor"].is_array() && !jLocal["filament_vendor"].empty())
                 sVendor = jLocal["filament_vendor"][0];
             else {
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << filepath << " - Not Contains filament_vendor";
@@ -992,7 +1088,7 @@ int GuideFrame::GetFilamentInfo( std::string VendorDirectory, json & pFilaList, 
         }
 
         if (sType == "") {
-            if (jLocal.contains("filament_type"))
+            if (jLocal.contains("filament_type") && jLocal["filament_type"].is_array() && !jLocal["filament_type"].empty())
                 sType = jLocal["filament_type"][0];
             else {
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << filepath << " - Not Contains filament_type";
@@ -1011,14 +1107,13 @@ int GuideFrame::GetFilamentInfo( std::string VendorDirectory, json & pFilaList, 
 
                 std::string FPath = pFilaList[FName]["sub_path"];
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Before Format Inherits Path: VendorDirectory - " << VendorDirectory << ", sub_path - " << FPath;
-                wxString strNewFile = wxString::Format("%s%c%s", wxString(VendorDirectory.c_str(), wxConvUTF8), boost::filesystem::path::preferred_separator, FPath);
-                boost::filesystem::path inherits_path(w2s(strNewFile));
+                boost::filesystem::path inherits_path = (boost::filesystem::path(VendorDirectory) / boost::filesystem::path(FPath)).make_preferred();
                 if (!boost::filesystem::exists(inherits_path))
-                    inherits_path = (boost::filesystem::path(m_OrcaFilaLibPath) / boost::filesystem::path(FPath)).make_preferred();
+                    inherits_path = (boost::filesystem::path(orca_fila_lib_path) / boost::filesystem::path(FPath)).make_preferred();
 
                 //boost::filesystem::path nf(strNewFile.c_str());
                 if (boost::filesystem::exists(inherits_path))
-                    return GetFilamentInfo(VendorDirectory,pFilaList, inherits_path.string(), sVendor, sType);
+                    return GetFilamentInfo(VendorDirectory, pFilaList, inherits_path.string(), sVendor, sType, orca_fila_lib_path);
                 else {
                     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " inherits File Not Exist: " << inherits_path;
                     return -1;
@@ -1054,96 +1149,127 @@ int GuideFrame::GetFilamentInfo( std::string VendorDirectory, json & pFilaList, 
 
 int GuideFrame::LoadProfileData()
 {
-    try {
-        m_ProfileJson             = json::parse("{}");
-        m_ProfileJson["model"]    = json::array();
-        m_ProfileJson["machine"]  = json::object();
-        m_ProfileJson["filament"] = json::object();
-        m_ProfileJson["process"]  = json::array();
+    json loaded_profile = json::object();
+    loaded_profile["model"]    = json::array();
+    loaded_profile["machine"]  = json::object();
+    loaded_profile["filament"] = json::object();
+    loaded_profile["process"]  = json::array();
 
-        vendor_dir      = (boost::filesystem::path(Slic3r::data_dir()) / PRESET_SYSTEM_DIR).make_preferred();
-        rsrc_vendor_dir = (boost::filesystem::path(resources_dir()) / "profiles").make_preferred();
+    bool        local_orca_bundle_rsrc = true;
+    json        local_orca_fila_list   = json::object();
+    std::string local_orca_fila_lib_path;
+
+    try {
+        boost::filesystem::path local_vendor_dir      = (boost::filesystem::path(Slic3r::data_dir()) / PRESET_SYSTEM_DIR).make_preferred();
+        boost::filesystem::path local_rsrc_vendor_dir = (boost::filesystem::path(resources_dir()) / "profiles").make_preferred();
+
+        const bool has_vendor_dir      = boost::filesystem::exists(local_vendor_dir) && boost::filesystem::is_directory(local_vendor_dir);
+        const bool has_rsrc_vendor_dir = boost::filesystem::exists(local_rsrc_vendor_dir) && boost::filesystem::is_directory(local_rsrc_vendor_dir);
 
         // Orca: add custom as default
         // Orca: add json logic for vendor bundle
-        orca_bundle_rsrc = true;
-
         // search if there exists a .json file in vendor_dir folder, if exists, set orca_bundle_rsrc to false
-        for (const auto& entry : boost::filesystem::directory_iterator(vendor_dir)) {
-            if (!boost::filesystem::is_directory(entry) && boost::iequals(entry.path().extension().string(), ".json") && !boost::iequals(entry.path().stem().string(), PresetBundle::ORCA_FILAMENT_LIBRARY)) {
-                orca_bundle_rsrc = false;
-                break;
+        if (has_vendor_dir) {
+            try {
+                for (const auto& entry : boost::filesystem::directory_iterator(local_vendor_dir)) {
+                    if (!boost::filesystem::is_directory(entry) && boost::iequals(entry.path().extension().string(), ".json") && !boost::iequals(entry.path().stem().string(), PresetBundle::ORCA_FILAMENT_LIBRARY)) {
+                        local_orca_bundle_rsrc = false;
+                        break;
+                    }
+                }
+            } catch (const std::exception& e) {
+                BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ", scan vendor_dir error: " << e.what();
             }
         }
 
         // load the default filament library first
         std::set<std::string> loaded_vendors;
         auto filament_library_name = boost::filesystem::path(PresetBundle::ORCA_FILAMENT_LIBRARY).replace_extension(".json");
-        if (boost::filesystem::exists(vendor_dir / filament_library_name)) {
-            m_OrcaFilaLibPath = (vendor_dir / PresetBundle::ORCA_FILAMENT_LIBRARY).string();
-            LoadProfileFamily(PresetBundle::ORCA_FILAMENT_LIBRARY, (vendor_dir / filament_library_name).string());
-        } else {
-            m_OrcaFilaLibPath = (rsrc_vendor_dir / PresetBundle::ORCA_FILAMENT_LIBRARY).string();
-            LoadProfileFamily(PresetBundle::ORCA_FILAMENT_LIBRARY, (rsrc_vendor_dir / filament_library_name).string());
+        try {
+            if (has_vendor_dir && boost::filesystem::exists(local_vendor_dir / filament_library_name)) {
+                local_orca_fila_lib_path = (local_vendor_dir / PresetBundle::ORCA_FILAMENT_LIBRARY).string();
+                LoadProfileFamily(PresetBundle::ORCA_FILAMENT_LIBRARY, (local_vendor_dir / filament_library_name).string(), loaded_profile, local_orca_fila_list, local_orca_fila_lib_path);
+            } else if (has_rsrc_vendor_dir && boost::filesystem::exists(local_rsrc_vendor_dir / filament_library_name)) {
+                local_orca_fila_lib_path = (local_rsrc_vendor_dir / PresetBundle::ORCA_FILAMENT_LIBRARY).string();
+                LoadProfileFamily(PresetBundle::ORCA_FILAMENT_LIBRARY, (local_rsrc_vendor_dir / filament_library_name).string(), loaded_profile, local_orca_fila_list, local_orca_fila_lib_path);
+            }
+        } catch (const std::exception& e) {
+            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ", load filament library error: " << e.what();
         }
         loaded_vendors.insert(PresetBundle::ORCA_FILAMENT_LIBRARY);
 
         //load custom bundle from user data path
-        boost::filesystem::directory_iterator endIter;
-        for (boost::filesystem::directory_iterator iter(vendor_dir); iter != endIter; iter++) {
-            if (!boost::filesystem::is_directory(*iter)) {
-                wxString strVendor = from_u8(iter->path().string()).BeforeLast('.');
-                strVendor          = strVendor.AfterLast('\\');
-                strVendor          = strVendor.AfterLast('/');
+        if (has_vendor_dir) {
+            try {
+                boost::filesystem::directory_iterator endIter;
+                for (boost::filesystem::directory_iterator iter(local_vendor_dir); iter != endIter; ++iter) {
+                    if (m_destroy.load())
+                        return 0;
+                    if (!boost::filesystem::is_directory(*iter)) {
+                        if (!boost::iequals(iter->path().extension().string(), ".json"))
+                            continue;
+                        std::string strVendor = iter->path().stem().string();
+                        if (loaded_vendors.find(strVendor) != loaded_vendors.end())
+                            continue;
 
-                wxString strExtension = from_u8(iter->path().string()).AfterLast('.').Lower();
-                if(strExtension.CmpNoCase("json") != 0 || loaded_vendors.find(w2s(strVendor)) != loaded_vendors.end())
-                    continue;
-
-                LoadProfileFamily(w2s(strVendor), iter->path().string());
-                loaded_vendors.insert(w2s(strVendor));
+                        try {
+                            if (LoadProfileFamily(strVendor, iter->path().string(), loaded_profile, local_orca_fila_list, local_orca_fila_lib_path) == 0)
+                                loaded_vendors.insert(strVendor);
+                        } catch (const std::exception& e) {
+                            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ", LoadProfileFamily(" << strVendor << ") error: " << e.what();
+                        }
+                    }
+                }
+            } catch (const std::exception& e) {
+                BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ", iterate vendor_dir error: " << e.what();
             }
-            if (m_destroy)
-                return 0;
         }
 
-        boost::filesystem::directory_iterator others_endIter;
-        for (boost::filesystem::directory_iterator iter(rsrc_vendor_dir); iter != others_endIter; iter++) {
-            if (!boost::filesystem::is_directory(*iter)) {
-                wxString strVendor = from_u8(iter->path().string()).BeforeLast('.');
-                strVendor          = strVendor.AfterLast('\\');
-                strVendor          = strVendor.AfterLast('/');
-                wxString strExtension = from_u8(iter->path().string()).AfterLast('.').Lower();
-                if (strExtension.CmpNoCase("json") != 0 || loaded_vendors.find(w2s(strVendor)) != loaded_vendors.end())
-                    continue;
+        if (has_rsrc_vendor_dir) {
+            try {
+                boost::filesystem::directory_iterator others_endIter;
+                for (boost::filesystem::directory_iterator iter(local_rsrc_vendor_dir); iter != others_endIter; ++iter) {
+                    if (m_destroy.load())
+                        return 0;
+                    if (!boost::filesystem::is_directory(*iter)) {
+                        if (!boost::iequals(iter->path().extension().string(), ".json"))
+                            continue;
+                        std::string strVendor = iter->path().stem().string();
+                        if (loaded_vendors.find(strVendor) != loaded_vendors.end())
+                            continue;
 
-                LoadProfileFamily(w2s(strVendor), iter->path().string());
-                loaded_vendors.insert(w2s(strVendor));
+                        try {
+                            if (LoadProfileFamily(strVendor, iter->path().string(), loaded_profile, local_orca_fila_list, local_orca_fila_lib_path) == 0)
+                                loaded_vendors.insert(strVendor);
+                        } catch (const std::exception& e) {
+                            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ", LoadProfileFamily(" << strVendor << ") error: " << e.what();
+                        }
+                    }
+                }
+            } catch (const std::exception& e) {
+                BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ", iterate rsrc_vendor_dir error: " << e.what();
             }
-            if (m_destroy)
-                return 0;
         }
-
-        //sync to web
-        std::string strAll = m_ProfileJson.dump(-1, ' ', false, json::error_handler_t::ignore);
-
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ", finished, json contents: " << std::endl << strAll;
-        json m_Res           = json::object();
-        m_Res["command"]     = "userguide_profile_load_finish";
-        m_Res["sequence_id"] = "10001";
-        wxString strJS       = wxString::Format("HandleStudio(%s)", m_Res.dump(-1, ' ', true));
-        if (!m_destroy)
-            wxGetApp().CallAfter([this, strJS] { RunScript(strJS); });
-
-        //sync to appconfig
-        if (!m_destroy)
-            wxGetApp().CallAfter([this] { SaveProfileData(); });
-
     } catch (std::exception& e) {
         // wxLogMessage("GUIDE: load_profile_error  %s ", e.what());
         //  wxMessageBox(e.what(), "", MB_OK);
         BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ", error: " << e.what() << std::endl;
     }
+
+    if (m_destroy.load())
+        return 0;
+
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ", finished, models=" << loaded_profile["model"].size()
+                            << ", machines=" << loaded_profile["machine"].size()
+                            << ", filaments=" << loaded_profile["filament"].size()
+                            << ", processes=" << loaded_profile["process"].size();
+
+    std::weak_ptr<int> weak_token = m_alive_token;
+    wxGetApp().CallAfter([this, weak_token, loaded_profile = std::move(loaded_profile), local_orca_bundle_rsrc]() mutable {
+        if (weak_token.expired() || m_destroy.load())
+            return;
+        OnProfileDataLoaded(std::move(loaded_profile), local_orca_bundle_rsrc);
+    });
 
     return 0;
 }
@@ -1155,57 +1281,60 @@ int GuideFrame::SaveProfileData()
         m_appconfig_new.set_vendors(*wxGetApp().app_config);
         m_appconfig_new.set_section(AppConfig::SECTION_FILAMENTS, enabled_filaments);
 
-        for (auto it = m_ProfileJson["model"].begin(); it != m_ProfileJson["model"].end(); ++it)
-        {
-            if (it.value().is_object()) {
-                json& temp_model = it.value();
-                std::string model_name = temp_model["model"];
-                std::string vendor_name = temp_model["vendor"];
-                std::string nozzle_diameter = temp_model["nozzle_diameter"];
-                std::string selected;
-                boost::trim(nozzle_diameter);
-                std::string nozzle;
-                bool enabled = false, first=true;
-                while (nozzle_diameter.size() > 0) {
-                    auto pos = nozzle_diameter.find(';');
-                    if (pos != std::string::npos) {
-                        nozzle   = nozzle_diameter.substr(0, pos);
-                        enabled = m_appconfig_new.get_variant(vendor_name, model_name, nozzle);
-                        if (enabled) {
-                            if (!first)
-                                selected += ";";
-                            selected += nozzle;
-                            first = false;
+        if (m_ProfileJson.contains("model") && m_ProfileJson["model"].is_array()) {
+            for (auto it = m_ProfileJson["model"].begin(); it != m_ProfileJson["model"].end(); ++it)
+            {
+                if (it.value().is_object()) {
+                    json& temp_model = it.value();
+                    std::string model_name = temp_model["model"];
+                    std::string vendor_name = temp_model["vendor"];
+                    std::string nozzle_diameter = temp_model["nozzle_diameter"];
+                    std::string selected;
+                    boost::trim(nozzle_diameter);
+                    std::string nozzle;
+                    bool enabled = false, first=true;
+                    while (nozzle_diameter.size() > 0) {
+                        auto pos = nozzle_diameter.find(';');
+                        if (pos != std::string::npos) {
+                            nozzle   = nozzle_diameter.substr(0, pos);
+                            enabled = m_appconfig_new.get_variant(vendor_name, model_name, nozzle);
+                            if (enabled) {
+                                if (!first)
+                                    selected += ";";
+                                selected += nozzle;
+                                first = false;
+                            }
+                            nozzle_diameter = nozzle_diameter.substr(pos + 1);
+                            boost::trim(nozzle_diameter);
                         }
-                        nozzle_diameter = nozzle_diameter.substr(pos + 1);
-                        boost::trim(nozzle_diameter);
-                    }
-                    else {
-                        enabled = m_appconfig_new.get_variant(vendor_name, model_name, nozzle_diameter);
-                        if (enabled) {
-                            if (!first)
-                                selected += ";";
-                            selected += nozzle_diameter;
+                        else {
+                            enabled = m_appconfig_new.get_variant(vendor_name, model_name, nozzle_diameter);
+                            if (enabled) {
+                                if (!first)
+                                    selected += ";";
+                                selected += nozzle_diameter;
+                            }
+                            break;
                         }
-                        break;
                     }
+                    temp_model["nozzle_selected"] = selected;
+                    //m_ProfileJson["model"][a]["nozzle_selected"]
                 }
-                temp_model["nozzle_selected"] = selected;
-                //m_ProfileJson["model"][a]["nozzle_selected"]
+            }
+
+            if (m_ProfileJson["model"].size() == 1) {
+                std::string strNozzle = m_ProfileJson["model"][0]["nozzle_diameter"];
+                m_ProfileJson["model"][0]["nozzle_selected"]=strNozzle;
             }
         }
 
-        if (m_ProfileJson["model"].size() == 1) {
-            std::string strNozzle = m_ProfileJson["model"][0]["nozzle_diameter"];
-            m_ProfileJson["model"][0]["nozzle_selected"]=strNozzle;
-        }
-
-
-        for (auto it = m_ProfileJson["filament"].begin(); it != m_ProfileJson["filament"].end(); ++it) {
-            //json temp_filament = it.value();
-            std::string filament_name = it.key();
-            if (enabled_filaments.find(filament_name) != enabled_filaments.end())
-                m_ProfileJson["filament"][filament_name]["selected"] = 1;
+        if (m_ProfileJson.contains("filament") && m_ProfileJson["filament"].is_object()) {
+            for (auto it = m_ProfileJson["filament"].begin(); it != m_ProfileJson["filament"].end(); ++it) {
+                //json temp_filament = it.value();
+                std::string filament_name = it.key();
+                if (enabled_filaments.find(filament_name) != enabled_filaments.end())
+                    m_ProfileJson["filament"][filament_name]["selected"] = 1;
+            }
         }
 
         //----region
@@ -1239,195 +1368,234 @@ void StringReplace(string &strBase, string strSrc, string strDes)
 }
 
 
-int GuideFrame::LoadProfileFamily(std::string strVendor, std::string strFilePath)
+int GuideFrame::LoadProfileFamily(const std::string &strVendor, const std::string &strFilePath, json &profile_json, json &orca_fila_list, const std::string &orca_fila_lib_path)
 {
     // wxString strFolder = strFilePath.BeforeLast(boost::filesystem::path::preferred_separator);
     boost::filesystem::path file_path(strFilePath);
-    boost::filesystem::path vendor_dir = boost::filesystem::absolute(file_path.parent_path() / strVendor).make_preferred();
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  vendor path %1%.") % vendor_dir.string();
+    boost::filesystem::path local_vendor_dir = boost::filesystem::absolute(file_path.parent_path() / strVendor).make_preferred();
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  vendor path %1%.") % local_vendor_dir.string();
     try {
         // wxLogMessage("GUIDE: json_path1  %s", w2s(strFilePath));
 
         std::string contents;
-        LoadFile(strFilePath, contents);
+        if (!LoadFile(strFilePath, contents) || contents.empty()) {
+            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": failed to load " << strFilePath;
+            return -1;
+        }
         // wxLogMessage("GUIDE: json_path1 content: %s", contents);
         json jLocal = json::parse(contents);
         // wxLogMessage("GUIDE: json_path1 Loaded");
 
         // BBS:models
-        json pmodels = jLocal["machine_model_list"];
-        int  nsize   = pmodels.size();
+        if (jLocal.contains("machine_model_list") && jLocal["machine_model_list"].is_array()) {
+            const json &pmodels = jLocal["machine_model_list"];
+            const size_t nsize  = pmodels.size();
 
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% machine models") % nsize;
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% machine models") % nsize;
 
-        for (int n = 0; n < nsize; n++) {
-            json OneModel = pmodels.at(n);
+            for (size_t n = 0; n < nsize; ++n) {
+                if (m_destroy.load())
+                    return 0;
+                try {
+                    json OneModel = pmodels.at(n);
 
-            OneModel["model"] = OneModel["name"];
-            OneModel.erase("name");
+                    OneModel["model"] = OneModel["name"];
+                    OneModel.erase("name");
 
-            std::string s1 = OneModel["model"];
-            std::string s2 = OneModel["sub_path"];
+                    std::string s1 = OneModel["model"];
+                    std::string s2 = OneModel["sub_path"];
 
-            boost::filesystem::path sub_path = boost::filesystem::absolute(vendor_dir / s2).make_preferred();
-            if (!boost::filesystem::exists(sub_path)) continue;
+                    boost::filesystem::path sub_path = boost::filesystem::absolute(local_vendor_dir / s2).make_preferred();
+                    if (!boost::filesystem::exists(sub_path)) continue;
 
-            std::string             sub_file = sub_path.string();
+                    std::string sub_file = sub_path.string();
 
-            // wxLogMessage("GUIDE: json_path2  %s", w2s(ModelFilePath));
-            LoadFile(sub_file, contents);
-            // wxLogMessage("GUIDE: json_path2 content: %s", contents);
-            json pm = json::parse(contents);
-            // wxLogMessage("GUIDE: json_path2  loaded");
+                    // wxLogMessage("GUIDE: json_path2  %s", w2s(ModelFilePath));
+                    if (!LoadFile(sub_file, contents) || contents.empty()) continue;
+                    // wxLogMessage("GUIDE: json_path2 content: %s", contents);
+                    json pm = json::parse(contents);
+                    // wxLogMessage("GUIDE: json_path2  loaded");
 
-            OneModel["name"]      = pm["name"];
-            OneModel["vendor"]    = strVendor;
-            std::string NozzleOpt = pm["nozzle_diameter"];
-            StringReplace(NozzleOpt, " ", "");
-            OneModel["nozzle_diameter"] = NozzleOpt;
-            OneModel["materials"]       = pm["default_materials"];
+                    OneModel["name"]      = pm["name"];
+                    OneModel["vendor"]    = strVendor;
+                    std::string NozzleOpt = pm["nozzle_diameter"];
+                    StringReplace(NozzleOpt, " ", "");
+                    OneModel["nozzle_diameter"] = NozzleOpt;
+                    OneModel["materials"]       = pm["default_materials"];
 
-            // wxString strCoverPath = wxString::Format("%s\\%s\\%s_cover.png", strFolder, strVendor, std::string(s1.mb_str()));
-            std::string             cover_file = s1 + "_cover.png";
-            boost::filesystem::path cover_path = boost::filesystem::absolute(boost::filesystem::path(resources_dir()) / "/profiles/" / strVendor / cover_file).make_preferred();
-            if (!boost::filesystem::exists(cover_path)) {
-                cover_path =
-                    (boost::filesystem::absolute(boost::filesystem::path(resources_dir()) / "/web/image/printer/") /
-                     cover_file)
-                        .make_preferred();
+                    // wxString strCoverPath = wxString::Format("%s\\%s\\%s_cover.png", strFolder, strVendor, std::string(s1.mb_str()));
+                    std::string             cover_file = s1 + "_cover.png";
+                    boost::filesystem::path cover_path = boost::filesystem::absolute(boost::filesystem::path(resources_dir()) / "/profiles/" / strVendor / cover_file).make_preferred();
+                    if (!boost::filesystem::exists(cover_path)) {
+                        cover_path =
+                            (boost::filesystem::absolute(boost::filesystem::path(resources_dir()) / "/web/image/printer/") /
+                             cover_file)
+                                .make_preferred();
+                    }
+                    OneModel["cover"]           = cover_path.string();
+                    OneModel["nozzle_selected"] = "";
+
+                    profile_json["model"].push_back(OneModel);
+                } catch (const std::exception &e) {
+                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse model in " << strVendor << " failed: " << e.what();
+                    continue;
+                }
             }
-            OneModel["cover"]                  = cover_path.string();
-
-            OneModel["nozzle_selected"] = "";
-
-            m_ProfileJson["model"].push_back(OneModel);
         }
 
         // BBS:Machine
-        json pmachine = jLocal["machine_list"];
-        nsize         = pmachine.size();
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% machines") % nsize;
-        for (int n = 0; n < nsize; n++) {
-            json OneMachine = pmachine.at(n);
+        if (jLocal.contains("machine_list") && jLocal["machine_list"].is_array()) {
+            const json &pmachine = jLocal["machine_list"];
+            const size_t nsize   = pmachine.size();
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% machines") % nsize;
+            for (size_t n = 0; n < nsize; ++n) {
+                if (m_destroy.load())
+                    return 0;
+                try {
+                    json OneMachine = pmachine.at(n);
 
-            std::string s1 = OneMachine["name"];
-            std::string s2 = OneMachine["sub_path"];
+                    std::string s1 = OneMachine["name"];
+                    std::string s2 = OneMachine["sub_path"];
 
-            // wxString ModelFilePath = wxString::Format("%s\\%s\\%s", strFolder, strVendor, s2);
-            boost::filesystem::path sub_path = boost::filesystem::absolute(vendor_dir / s2).make_preferred();
-            if (!boost::filesystem::exists(sub_path)) continue;
+                    // wxString ModelFilePath = wxString::Format("%s\\%s\\%s", strFolder, strVendor, s2);
+                    boost::filesystem::path sub_path = boost::filesystem::absolute(local_vendor_dir / s2).make_preferred();
+                    if (!boost::filesystem::exists(sub_path)) continue;
 
-            std::string             sub_file = sub_path.string();
-            LoadFile(sub_file, contents);
-            json pm = json::parse(contents);
+                    std::string sub_file = sub_path.string();
+                    if (!LoadFile(sub_file, contents) || contents.empty()) continue;
+                    json pm = json::parse(contents);
 
-            std::string strInstant = pm["instantiation"];
-            if (strInstant.compare("true") == 0) {
-                OneMachine["model"] = pm["printer_model"];
-                OneMachine["nozzle"] = pm["nozzle_diameter"][0];
+                    std::string strInstant = pm.value("instantiation", std::string());
+                    if (strInstant == "true" && pm.contains("nozzle_diameter") && pm["nozzle_diameter"].is_array() && !pm["nozzle_diameter"].empty()) {
+                        OneMachine["model"]  = pm["printer_model"];
+                        OneMachine["nozzle"] = pm["nozzle_diameter"][0];
 
-                m_ProfileJson["machine"][s1]=OneMachine;
+                        profile_json["machine"][s1] = OneMachine;
+                    }
+                } catch (const std::exception &e) {
+                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse machine in " << strVendor << " failed: " << e.what();
+                    continue;
+                }
             }
         }
 
         // BBS:Filament
-        json pFilament = jLocal["filament_list"];
-        json tFilaList = m_OrcaFilaList;
-        nsize          = pFilament.size();
+        if (jLocal.contains("filament_list") && jLocal["filament_list"].is_array()) {
+            const json &pFilament = jLocal["filament_list"];
+            json        tFilaList = orca_fila_list;
+            const size_t nsize    = pFilament.size();
 
-        for (int n = 0; n < nsize; n++) {
-            json OneFF = pFilament.at(n);
+            for (size_t n = 0; n < nsize; ++n) {
+                try {
+                    json OneFF = pFilament.at(n);
 
-            std::string s1    = OneFF["name"];
-            std::string s2    = OneFF["sub_path"];
+                    std::string s1 = OneFF["name"];
+                    std::string s2 = OneFF["sub_path"];
 
-            tFilaList[s1] = OneFF;
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "Vendor: " << strVendor <<", tFilaList Add: " << s1;
-        }
+                    tFilaList[s1] = OneFF;
+                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "Vendor: " << strVendor << ", tFilaList Add: " << s1;
+                } catch (const std::exception &e) {
+                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": index filament in " << strVendor << " failed: " << e.what();
+                    continue;
+                }
+            }
 
-        int nFalse  = 0;
-        int nModel  = 0;
-        int nFinish = 0;
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% filaments") % nsize;
-        for (int n = 0; n < nsize; n++) {
-            json OneFF = pFilament.at(n);
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% filaments") % nsize;
+            for (size_t n = 0; n < nsize; ++n) {
+                if (m_destroy.load())
+                    return 0;
+                try {
+                    json OneFF = pFilament.at(n);
 
-            std::string s1 = OneFF["name"];
-            std::string s2 = OneFF["sub_path"];
+                    std::string s1 = OneFF["name"];
+                    std::string s2 = OneFF["sub_path"];
 
-            if (!m_ProfileJson["filament"].contains(s1)) {
-                // wxString ModelFilePath = wxString::Format("%s\\%s\\%s", strFolder, strVendor, s2);
-                boost::filesystem::path sub_path = boost::filesystem::absolute(vendor_dir / s2).make_preferred();
-                if (!boost::filesystem::exists(sub_path)) continue;
+                    if (!profile_json["filament"].contains(s1)) {
+                        // wxString ModelFilePath = wxString::Format("%s\\%s\\%s", strFolder, strVendor, s2);
+                        boost::filesystem::path sub_path = boost::filesystem::absolute(local_vendor_dir / s2).make_preferred();
+                        if (!boost::filesystem::exists(sub_path)) continue;
 
-                std::string             sub_file = sub_path.string();
-                LoadFile(sub_file, contents);
-                json pm = json::parse(contents);
+                        std::string sub_file = sub_path.string();
+                        if (!LoadFile(sub_file, contents) || contents.empty()) continue;
+                        json pm = json::parse(contents);
 
-                std::string strInstant = pm["instantiation"];
-                BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "Load Filament:" << s1 << ",Path:" << sub_file << ",instantiation?" << strInstant;
+                        std::string strInstant = pm.value("instantiation", std::string());
+                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "Load Filament:" << s1 << ",Path:" << sub_file << ",instantiation?" << strInstant;
 
-                if (strInstant == "true") {
-                    std::string sV;
-                    std::string sT;
+                        if (strInstant == "true") {
+                            std::string sV;
+                            std::string sT;
 
-                    int nRet = GetFilamentInfo(vendor_dir.string(),tFilaList, sub_file, sV, sT);
-                    if (nRet != 0) {
-                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "Load Filament:" << s1 << ",GetFilamentInfo Failed, Vendor:" << sV << ",Type:"<< sT;
-                        continue;
-                    }
+                            int nRet = GetFilamentInfo(local_vendor_dir.string(), tFilaList, sub_file, sV, sT, orca_fila_lib_path);
+                            if (nRet != 0) {
+                                BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "Load Filament:" << s1 << ",GetFilamentInfo Failed, Vendor:" << sV << ",Type:" << sT;
+                                continue;
+                            }
 
-                    OneFF["vendor"] = sV;
-                    OneFF["type"]   = sT;
+                            OneFF["vendor"] = sV;
+                            OneFF["type"]   = sT;
+                            OneFF["models"] = "";
 
-                    OneFF["models"]   = "";
+                            std::string ModelList = "";
+                            if (pm.contains("compatible_printers") && pm["compatible_printers"].is_array()) {
+                                const json &pPrinters = pm["compatible_printers"];
+                                const size_t nPrinter = pPrinters.size();
+                                for (size_t i = 0; i < nPrinter; ++i)
+                                {
+                                    std::string sP = pPrinters.at(i);
+                                    if (profile_json["machine"].contains(sP))
+                                    {
+                                        std::string mModel   = profile_json["machine"][sP]["model"];
+                                        std::string mNozzle  = profile_json["machine"][sP]["nozzle"];
+                                        std::string NewModel = mModel + "++" + mNozzle;
 
-                    json pPrinters = pm["compatible_printers"];
-                    int nPrinter   = pPrinters.size();
-                    std::string ModelList = "";
-                    for (int i = 0; i < nPrinter; i++)
-                    {
-                        std::string sP = pPrinters.at(i);
-                        if (m_ProfileJson["machine"].contains(sP))
-                        {
-                            std::string mModel = m_ProfileJson["machine"][sP]["model"];
-                            std::string mNozzle = m_ProfileJson["machine"][sP]["nozzle"];
-                            std::string NewModel = mModel + "++" + mNozzle;
+                                        ModelList = (boost::format("%1%[%2%]") % ModelList % NewModel).str();
+                                    }
+                                }
+                            }
 
-                            ModelList = (boost::format("%1%[%2%]") % ModelList % NewModel).str();
+                            OneFF["models"]   = ModelList;
+                            OneFF["selected"] = 0;
+
+                            profile_json["filament"][s1] = OneFF;
                         }
                     }
-
-                    OneFF["models"]    = ModelList;
-                    OneFF["selected"] = 0;
-
-                    m_ProfileJson["filament"][s1] = OneFF;
-                } else
+                } catch (const std::exception &e) {
+                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse filament in " << strVendor << " failed: " << e.what();
                     continue;
-
+                }
             }
+            if (strVendor == PresetBundle::ORCA_FILAMENT_LIBRARY)
+                orca_fila_list = tFilaList;
         }
-        if(strVendor == PresetBundle::ORCA_FILAMENT_LIBRARY)
-            m_OrcaFilaList = tFilaList;
 
         // process
-        json pProcess = jLocal["process_list"];
-        nsize         = pProcess.size();
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% processes") % nsize;
-        for (int n = 0; n < nsize; n++) {
-            json OneProcess = pProcess.at(n);
+        if (jLocal.contains("process_list") && jLocal["process_list"].is_array()) {
+            const json &pProcess = jLocal["process_list"];
+            const size_t nsize   = pProcess.size();
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% processes") % nsize;
+            for (size_t n = 0; n < nsize; ++n) {
+                if (m_destroy.load())
+                    return 0;
+                try {
+                    json OneProcess = pProcess.at(n);
 
-            std::string s2 = OneProcess["sub_path"];
-            // wxString ModelFilePath = wxString::Format("%s\\%s\\%s", strFolder, strVendor, s2);
-            boost::filesystem::path sub_path = boost::filesystem::absolute(vendor_dir / s2).make_preferred();
-            if (!boost::filesystem::exists(sub_path)) continue;
+                    std::string s2 = OneProcess["sub_path"];
+                    // wxString ModelFilePath = wxString::Format("%s\\%s\\%s", strFolder, strVendor, s2);
+                    boost::filesystem::path sub_path = boost::filesystem::absolute(local_vendor_dir / s2).make_preferred();
+                    if (!boost::filesystem::exists(sub_path)) continue;
 
-            std::string             sub_file = sub_path.string();
-            LoadFile(sub_file, contents);
-            json pm = json::parse(contents);
+                    std::string sub_file = sub_path.string();
+                    if (!LoadFile(sub_file, contents) || contents.empty()) continue;
+                    json pm = json::parse(contents);
 
-            std::string bInstall = pm["instantiation"];
-            if (bInstall == "true") { m_ProfileJson["process"].push_back(OneProcess); }
+                    std::string bInstall = pm.value("instantiation", std::string());
+                    if (bInstall == "true") { profile_json["process"].push_back(OneProcess); }
+                } catch (const std::exception &e) {
+                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse process in " << strVendor << " failed: " << e.what();
+                    continue;
+                }
+            }
         }
 
     } catch (nlohmann::detail::parse_error &err) {
