@@ -762,8 +762,23 @@ std::string AppConfig::load()
                     m_printer_cali_infos.emplace_back(cali_info);
                 }
             } else if (it.key() == "orca_presets") {
-                for (auto& j_model : it.value()) {
-                    m_printer_settings[j_model["machine"].get<std::string>()] = j_model;
+                if (!it.value().is_array()) {
+                    BOOST_LOG_TRIVIAL(warning) << "Parsing app config: ignoring \"orca_presets\" section which is not an array.";
+                    continue;
+                }
+                for (const auto& j_model : it.value()) {
+                    // An entry without a valid "machine" key cannot be associated with any
+                    // printer. Skip it instead of aborting the whole config load (older
+                    // builds could persist such entries after a bed type change).
+                    if (!j_model.is_object())
+                        continue;
+                    const auto machine_it = j_model.find("machine");
+                    if (machine_it == j_model.end() || !machine_it->is_string() || machine_it->get<std::string>().empty()) {
+                        BOOST_LOG_TRIVIAL(warning)
+                            << "Parsing app config: ignoring malformed \"orca_presets\" entry without a valid \"machine\" key.";
+                        continue;
+                    }
+                    m_printer_settings[machine_it->get<std::string>()] = j_model;
                 }
             } else if (it.key() == "local_machines") {
                 for (auto m = it.value().begin(); m != it.value().end(); ++m) {
@@ -806,7 +821,7 @@ std::string AppConfig::load()
                 }
             }
         }
-    } catch(std::exception err) {
+    } catch(const std::exception &err) {
         BOOST_LOG_TRIVIAL(info) << format("parse app config \"%1%\", error: %2%", AppConfig::loading_path(), err.what());
 
         return err.what();
@@ -967,7 +982,14 @@ void AppConfig::save()
 
     // write machine settings
     for (const auto& preset : m_printer_settings) {
-        j["orca_presets"].push_back(preset.second);
+        if (!preset.second.is_object())
+            continue;
+        // Guarantee the persisted entry always carries the key it is loaded by, even if
+        // an entry was mutated through another code path.
+        json j_preset = preset.second;
+        if (!j_preset.contains("machine") || !j_preset["machine"].is_string() || j_preset["machine"].get<std::string>().empty())
+            j_preset["machine"] = preset.first;
+        j["orca_presets"].push_back(std::move(j_preset));
     }
     for (const auto& local_machine : m_local_machines) {
         json m_json;

@@ -253,7 +253,16 @@ public:
         return m_printer_settings[printer][name];
     }
     void set_printer_setting(std::string printer, std::string name, std::string value) {
-        m_printer_settings[printer][name] = value;
+        auto &settings = m_printer_settings[printer];
+        if (!settings.is_object())
+            settings = nlohmann::json::object();
+        // "machine" is the key AppConfig::load() uses to match an orca_presets entry
+        // with its printer. Keep it in sync on every write so that a settings-only
+        // update for a printer without an existing entry (e.g. a bed type change for a
+        // transient project printer) can never create an entry that is unreadable on
+        // the next start. Note: for a "machine" write the explicit value below wins.
+        settings["machine"] = printer;
+        settings[name] = value;
         m_dirty = true;
     }
 
