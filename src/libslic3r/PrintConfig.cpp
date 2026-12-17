@@ -2535,7 +2535,7 @@ void PrintConfigDef::init_fff_params()
                      "raising this value lengthens the mixing period and makes surface banding more visible.");
     def->sidetext = "mm";
     def->min = 0.0;
-    def->mode = comAdvanced;
+    def->mode = comSimple;
     def->set_default_value(new ConfigOptionFloat(0.1));
 
     def = this->add("mixed_filament_local_z_continuous_step", coBool);

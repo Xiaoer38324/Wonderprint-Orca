@@ -869,21 +869,29 @@ bool GuideFrame::apply_config(AppConfig *app_config, PresetBundle *preset_bundle
         if (config == enabled_vendors.end())
             return std::string();
 
-        const VendorProfile & printer_profile = preset_bundle->vendors[bundle_name];
+        const auto vendor_it = preset_bundle->vendors.find(bundle_name);
         const std::map<std::string, std::set<std::string>>& model_maps = config->second;
         //for (const auto& vendor_profile : preset_bundle->vendors) {
         for (const auto& model_it: model_maps) {
             if (model_it.second.size() > 0) {
                 variant = *model_it.second.begin();
                 if (model_it.second.size() > 1) {
-                    if (printer_profile.models.size() > 0) {
-                        const VendorProfile::PrinterModel& printer_model = *std::find_if(printer_profile.models.begin(), printer_profile.models.end(),
-                            [id = model_it.first](auto& m) { return m.id == id; });
-                        for (auto& vt : printer_model.variants) {
-                            if (std::find(model_it.second.begin(), model_it.second.end(), vt.name) != model_it.second.end()) { variant = vt.name; break; }
+                    bool matched_model_variant = false;
+                    if (vendor_it != preset_bundle->vendors.end() && !vendor_it->second.models.empty()) {
+                        const auto &models = vendor_it->second.models;
+                        const auto model_iter = std::find_if(models.begin(), models.end(),
+                            [id = model_it.first](const auto& m) { return m.id == id; });
+                        if (model_iter != models.end()) {
+                            matched_model_variant = true;
+                            for (const auto& vt : model_iter->variants) {
+                                if (std::find(model_it.second.begin(), model_it.second.end(), vt.name) != model_it.second.end()) {
+                                    variant = vt.name;
+                                    break;
+                                }
+                            }
                         }
                     }
-                    else if (variant != PresetBundle::ORCA_DEFAULT_PRINTER_VARIANT){
+                    if (!matched_model_variant && variant != PresetBundle::ORCA_DEFAULT_PRINTER_VARIANT) {
                         if (std::find(model_it.second.begin(), model_it.second.end(), PresetBundle::ORCA_DEFAULT_PRINTER_VARIANT) != model_it.second.end())
                             variant = PresetBundle::ORCA_DEFAULT_PRINTER_VARIANT;
                     }
