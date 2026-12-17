@@ -32,6 +32,7 @@
 #include <sstream>
 #include <stdlib.h>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <string_view>
 
@@ -2336,6 +2337,38 @@ bool GCode::filament_in_first_layer_phase(unsigned int filament_id) const
     return this->first_printing_phase();
 }
 
+static bool has_non_empty_wipe_tower_layer_at(const WipeTowerData &wt_data, size_t wt_layer_idx)
+{
+    if (wt_layer_idx >= wt_data.tool_changes.size())
+        return false;
+    const bool tc_empty = wt_data.tool_changes[wt_layer_idx].empty();
+    const bool lz_empty = (wt_layer_idx >= wt_data.local_z_tool_changes.size()) || wt_data.local_z_tool_changes[wt_layer_idx].empty();
+    return !(tc_empty && lz_empty);
+}
+
+static bool should_skip_layer_for_gcode(const std::vector<GCode::LayerToPrint> &layers,
+                                        const LayerTools &layer_tools,
+                                        bool has_non_empty_wipe_tower_layer)
+{
+    if (layer_tools.extruders.empty())
+        return true;
+
+    bool has_object_layer          = false;
+    bool all_objects_merged_out    = true;
+    bool any_support_has_extrusion = false;
+    for (const GCode::LayerToPrint &l : layers) {
+        if (l.object_layer != nullptr) {
+            has_object_layer = true;
+            if (!l.object_layer->is_adaptive_merged_out())
+                all_objects_merged_out = false;
+        }
+        if (l.support_layer != nullptr && l.support_layer->has_extrusions())
+            any_support_has_extrusion = true;
+    }
+
+    return !has_non_empty_wipe_tower_layer && has_object_layer && all_objects_merged_out && !any_support_has_extrusion;
+}
+
 // free functions called by GCode::do_export()
 namespace DoExport {
 //    static void update_print_estimated_times_stats(const GCodeProcessor& processor, PrintStatistics& print_statistics)
@@ -2916,50 +2949,11 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     
     m_writer.set_is_bbl_machine(is_bbl_printers);
 
-    // How many times will be change_layer() called?
-    // change_layer() in turn increments the progress bar status.
+    // How many times will change_layer() be called?
+    // Computed precisely below once tool_ordering and wipe-tower status are finalized so that
+    // merged-out multi-diameter layers and empty layers are excluded from total_layer_count.
     m_layer_count = 0;
-    if (print.config().print_sequence == PrintSequence::ByObject) {
-        // Add each of the object's layers separately.
-        for (auto object : print.objects()) {
-            std::vector<coordf_t> zs;
-            zs.reserve(object->layers().size() + object->support_layers().size());
-            for (auto layer : object->layers())
-                zs.push_back(layer->print_z);
-            for (auto layer : object->support_layers())
-                zs.push_back(layer->print_z);
-            std::sort(zs.begin(), zs.end());
-            //BBS: merge numerically very close Z values.
-            auto end_it = std::unique(zs.begin(), zs.end());
-            unsigned int temp_layer_count = (unsigned int)(end_it - zs.begin());
-            for (auto it = zs.begin(); it != end_it - 1; it++) {
-                if (abs(*it - *(it + 1)) < EPSILON)
-                    temp_layer_count--;
-            }
-            m_layer_count += (unsigned int)(object->instances().size() * temp_layer_count);
-        }
-    } else {
-        // Print all objects with the same print_z together.
-        std::vector<coordf_t> zs;
-        for (auto object : print.objects()) {
-            zs.reserve(zs.size() + object->layers().size() + object->support_layers().size());
-            for (auto layer : object->layers())
-                zs.push_back(layer->print_z);
-            for (auto layer : object->support_layers())
-                zs.push_back(layer->print_z);
-        }
-        if (!zs.empty())
-        {
-            std::sort(zs.begin(), zs.end());
-            //BBS: merge numerically very close Z values.
-            auto end_it = std::unique(zs.begin(), zs.end());
-            m_layer_count = (unsigned int)(end_it - zs.begin());
-            for (auto it = zs.begin(); it != end_it - 1; it++) {
-                if (abs(*it - *(it + 1)) < EPSILON)
-                    m_layer_count--;
-            }
-        }
-    }
+    m_layer_index = -1;
     print.throw_if_canceled();
 
     m_enable_cooling_markers = true;
@@ -3237,6 +3231,50 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         initial_non_support_extruder_id = initial_extruder_id;
 
     print.throw_if_canceled();
+
+    // Collect layers once and count only layers that will actually emit G-code (excluding
+    // adaptive-merged-out multi-diameter layers and empty tool layers), so placeholders like
+    // [total_layer_count] and the footer `; total layers count = ...` match actual exported layers.
+    std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> layers_to_print;
+    struct SequentialObjectPlan {
+        std::vector<LayerToPrint> layers;
+        unsigned int              emitted_layer_count = 0;
+    };
+    std::unordered_map<const PrintObject *, SequentialObjectPlan> sequential_plans;
+
+    if (print.calib_params().mode == CalibMode::Calib_PA_Line) {
+        m_layer_count = 1;
+    } else if (print.config().print_sequence == PrintSequence::ByObject && !has_wipe_tower) {
+        for (auto it = first_has_extrude_print_object; it != print_object_instances_ordering.end(); ++it) {
+            const PrintObject &object = *(*it)->print_object;
+            auto [plan_it, inserted] = sequential_plans.try_emplace(&object);
+            if (inserted) {
+                ToolOrdering obj_tool_ordering(object, (unsigned int)-1);
+                obj_tool_ordering.sort_and_build_data(object, (unsigned int)-1);
+                if (obj_tool_ordering.first_extruder() != (unsigned int)-1) {
+                    plan_it->second.layers = collect_layers_to_print(object);
+                    for (const LayerToPrint &ltp : plan_it->second.layers) {
+                        if (!should_skip_layer_for_gcode({ ltp }, obj_tool_ordering.tools_for_layer(ltp.print_z()), false))
+                            ++plan_it->second.emitted_layer_count;
+                    }
+                }
+            }
+            m_layer_count += plan_it->second.emitted_layer_count;
+        }
+    } else {
+        layers_to_print = collect_layers_to_print(print);
+        size_t wt_layer_idx = 0;
+        for (const auto &ltp_pair : layers_to_print) {
+            const LayerTools &lt = tool_ordering.tools_for_layer(ltp_pair.first);
+            bool has_non_empty_wt = false;
+            if (has_wipe_tower && lt.has_wipe_tower) {
+                has_non_empty_wt = has_non_empty_wipe_tower_layer_at(print.wipe_tower_data(), wt_layer_idx);
+                ++wt_layer_idx;
+            }
+            if (!should_skip_layer_for_gcode(ltp_pair.second, lt, has_non_empty_wt))
+                ++m_layer_count;
+        }
+    }
 
     m_cooling_buffer = make_unique<CoolingBuffer>(*this);
     m_cooling_buffer->set_current_extruder(initial_extruder_id);
@@ -3757,7 +3795,10 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 // and export G-code into file.
                 tool_ordering.cal_most_used_extruder(print.config());
                 m_printed_objects.emplace_back(&object);
-                this->process_layers(print, tool_ordering, collect_layers_to_print(object), *print_object_instance_sequential_active - object.instances().data(), file,
+                auto plan_it = sequential_plans.find(&object);
+                std::vector<LayerToPrint> object_layers = (plan_it != sequential_plans.end()) ?
+                    plan_it->second.layers : collect_layers_to_print(object);
+                this->process_layers(print, tool_ordering, std::move(object_layers), *print_object_instance_sequential_active - object.instances().data(), file,
                                      prime_extruder);
                 {
                     // save the flush statitics stored in tool ordering by object
@@ -3784,9 +3825,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 prev_object = &object;
             }
         } else {
-            // Sort layers by Z.
-            // All extrusion moves with the same top layer height are extruded uninterrupted.
-            std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> layers_to_print = collect_layers_to_print(print);
+            // Reuse layers sorted by Z collected above.
             // Prusa Multi-Material wipe tower.
             if (has_wipe_tower && ! layers_to_print.empty()) {
                 m_wipe_tower.reset(new WipeTowerIntegration(print.config(), print.get_plate_index(), print.get_plate_origin(), *print.wipe_tower_data().priming.get(),
@@ -3799,28 +3838,15 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 if (wipe_tower_type == WipeTowerType::Type2 && print.config().single_extruder_multi_material_priming) {
                     first_layer_z = print.skirt_first_layer_height();
                 } else {
-                    const auto &wt_tool_changes    = print.wipe_tower_data().tool_changes;
-                    const auto &wt_local_z_changes  = print.wipe_tower_data().local_z_tool_changes;
-                    size_t      wt_layer_idx        = 0;
+                    size_t wt_layer_idx = 0;
                     for (const auto &ltp_pair : layers_to_print) {
                         const LayerTools &lt = tool_ordering.tools_for_layer(ltp_pair.first);
-                        const bool has_non_empty_wt = lt.has_wipe_tower &&
-                            ((wt_layer_idx < wt_tool_changes.size() && ! wt_tool_changes[wt_layer_idx].empty()) ||
-                             (wt_layer_idx < wt_local_z_changes.size() && ! wt_local_z_changes[wt_layer_idx].empty()));
-                        if (lt.has_wipe_tower)
+                        bool has_non_empty_wt = false;
+                        if (lt.has_wipe_tower) {
+                            has_non_empty_wt = has_non_empty_wipe_tower_layer_at(print.wipe_tower_data(), wt_layer_idx);
                             ++wt_layer_idx;
-                        if (lt.extruders.empty())
-                            continue;
-                        const Layer        *obj_layer = nullptr;
-                        const SupportLayer *sup_layer = nullptr;
-                        for (const LayerToPrint &l : ltp_pair.second) {
-                            if (l.object_layer && ! obj_layer)
-                                obj_layer = l.object_layer;
-                            if (l.support_layer && ! sup_layer)
-                                sup_layer = l.support_layer;
                         }
-                        if (! has_non_empty_wt && obj_layer != nullptr && obj_layer->is_adaptive_merged_out() &&
-                            (sup_layer == nullptr || ! sup_layer->has_extrusions()))
+                        if (should_skip_layer_for_gcode(ltp_pair.second, lt, has_non_empty_wt))
                             continue;
                         first_layer_z = ltp_pair.first;
                         break;
@@ -3941,7 +3967,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         }
         file.writeln(this->placeholder_parser_process("machine_end_gcode", print.config().machine_end_gcode, m_writer.filament()->id(), &config));
     }
-    file.write(m_writer.update_progress(m_layer_count, m_layer_count, true)); // 100%
+    if (m_layer_count > 0)
+        file.write(m_writer.update_progress(m_layer_count, m_layer_count, true)); // 100%
     file.write(m_writer.postamble());
 
     if (activate_chamber_temp_control && max_chamber_temp > 0)
@@ -5580,18 +5607,20 @@ LayerResult GCode::process_layer(
     // Either printing all copies of all objects, or just a single copy of a single object.
     assert(single_object_instance_idx == size_t(-1) || layers.size() == 1);
 
-    // First object, support and raft layer, if available.
+    // Representative object, support and raft layer, if available.
+    // Prefer a non-merged-out object layer and a support layer with extrusions so multi-object plates
+    // with mixed nozzle diameters do not mistake a merged-out object for an empty layer.
     const Layer         *object_layer  = nullptr;
     const SupportLayer  *support_layer = nullptr;
     const SupportLayer  *raft_layer    = nullptr;
     for (const LayerToPrint &l : layers) {
-        if (l.object_layer && ! object_layer)
+        if (l.object_layer && (!object_layer || (object_layer->is_adaptive_merged_out() && !l.object_layer->is_adaptive_merged_out())))
             object_layer = l.object_layer;
         if (l.support_layer) {
-            if (! support_layer)
+            if (!support_layer || (!support_layer->has_extrusions() && l.support_layer->has_extrusions()))
                 support_layer = l.support_layer;
-            if (! raft_layer && support_layer->id() < support_layer->object()->slicing_parameters().raft_layers())
-                raft_layer = support_layer;
+            if (!raft_layer && l.support_layer->id() < l.support_layer->object()->slicing_parameters().raft_layers())
+                raft_layer = l.support_layer;
         }
     }
 
@@ -5602,19 +5631,10 @@ LayerResult GCode::process_layer(
         layer_ptr = support_layer;
     const Layer& layer = *layer_ptr;
     LayerResult   result { {}, layer.id(), false, last_layer };
-    if (layer_tools.extruders.empty())
-        // Nothing to extrude.
-        return result;
-
-    // Multi-diameter adaptive layer height: a swallowing layer keeps its geometry only as merge markers, the
-    // material is extruded on the band top. Tool ordering may still list a filament for it (first layer
-    // bookkeeping, wipe tower), and emitting a header without geometry would advance m_last_layer_z to a Z
-    // where nothing was printed, which in turn understates the following band top's ;HEIGHT. Nothing can be
-    // lost here: is_adaptive_merged_out() implies the layer has no extrusion of its own.
     const bool has_non_empty_wipe_tower_layer =
         layer_tools.has_wipe_tower && m_wipe_tower && !m_wipe_tower->current_layer_empty();
-    if (!has_non_empty_wipe_tower_layer && object_layer != nullptr && object_layer->is_adaptive_merged_out() &&
-        (support_layer == nullptr || ! support_layer->has_extrusions()))
+    if (should_skip_layer_for_gcode(layers, layer_tools, has_non_empty_wipe_tower_layer))
+        // Nothing to extrude, or all object layers were swallowed by adaptive layer merging.
         return result;
 
     // Extract 1st object_layer and support_layer of this set of layers with an equal print_z.
@@ -8693,6 +8713,8 @@ std::string GCode::extrusion_role_to_string_for_parser(const ExtrusionRole & rol
 float GCode::interpolate_value_across_layers(float start_value, float end_value) const {
     if (m_layer_index == 1) {
         return start_value;
+    } else if (m_layer_count <= 3) {
+        return end_value;
     } else {
         float ratio = (m_layer_index - 2.0f) / (m_layer_count - 3.0f);
         ratio = std::max(0.0f, std::min(1.0f, ratio)); // clamp

@@ -518,3 +518,192 @@ SCENARIO("Toggling dithering_local_z_infill invalidates wipe tower and re-export
         }
     }
 }
+
+SCENARIO("Exported G-code total_layer_count matches actual emitted layers when mixed nozzles merge layers", "[GCode]")
+{
+    DynamicPrintConfig config;
+    config.apply_only(FullPrintConfig::defaults(), FullPrintConfig::defaults().keys());
+    for (const auto &kvp : print_config_def.options)
+        if (kvp.second.shortcut.empty())
+            config.option(kvp.first, true);
+    config.set_num_extruders(2);
+    config.set_num_filaments(2);
+    config.set_deserialize_strict({
+        { "printer_technology",             "FFF" },
+        { "gcode_flavor",                   "klipper" },
+        { "printer_variant",                "0.4" },
+        { "file_start_gcode",               "" },
+        { "machine_start_gcode",            "SET_PRINT_STATS_INFO TOTAL_LAYER=[total_layer_count]" },
+        { "machine_end_gcode",              "" },
+        { "before_layer_change_gcode",      "" },
+        { "layer_change_gcode",             "; LAYER_PROGRESS {layer_num+1}/[total_layer_count]" },
+        { "multi_nozzle_diameter_mode",     true },
+        { "initial_layer_print_height",     0.2 },
+        { "layer_height",                   0.2 },
+        { "enable_prime_tower",             false },
+        { "single_extruder_multi_material", false },
+        { "use_relative_e_distances",       true },
+        { "brim_width",                     0.0 },
+        { "skirt_loops",                    0 },
+        { "extruder_clearance_radius",      20.0 },
+        { "extruder_clearance_height_to_rod", 20.0 }
+    });
+    config.option<ConfigOptionPoints>("printable_area", true)->values                    = {{0., 0.}, {250., 0.}, {250., 250.}, {0., 250.}};
+    config.option<ConfigOptionFloats>("nozzle_diameter", true)->values                   = {0.4, 0.8};
+    config.option<ConfigOptionFloats>("min_layer_height", true)->values                  = {0.08, 0.16};
+    config.option<ConfigOptionFloats>("max_layer_height", true)->values                  = {0.28, 0.56};
+    config.option<ConfigOptionFloats>("retraction_length", true)->values                 = {0.8, 0.8};
+    config.option<ConfigOptionBools>("retract_when_changing_layer", true)->values        = {true, true};
+    config.option<ConfigOptionFloats>("z_hop", true)->values                             = {0.4, 0.4};
+    config.option<ConfigOptionFloats>("filament_diameter", true)->values                 = {1.75, 1.75};
+    config.option<ConfigOptionFloats>("filament_density", true)->values                  = {1.26, 1.26};
+    config.option<ConfigOptionStrings>("filament_colour", true)->values                  = {"#FFFFFF", "#FF0000"};
+    config.option<ConfigOptionStrings>("filament_type", true)->values                    = {"PLA", "PLA"};
+    config.option<ConfigOptionBools>("filament_soluble", true)->values                   = {false, false};
+    config.option<ConfigOptionFloats>("filament_max_volumetric_speed", true)->values     = {15.0, 15.0};
+    config.option<ConfigOptionFloats>("filament_minimal_purge_on_wipe_tower", true)->values = {15.0, 15.0};
+    config.option<ConfigOptionInts>("nozzle_temperature", true)->values                  = {210, 210};
+    config.option<ConfigOptionInts>("nozzle_temperature_initial_layer", true)->values    = {210, 210};
+    config.option<ConfigOptionInts>("nozzle_temperature_range_high", true)->values       = {240, 240};
+    config.option<ConfigOptionInts>("filament_adhesiveness_category", true)->values      = {0, 0};
+    config.option<ConfigOptionFloats>("pressure_advance", true)->values                  = {0.034, 0.034};
+    config.option<ConfigOptionBools>("enable_pressure_advance", true)->values            = {true, true};
+    config.option<ConfigOptionInts>("filament_self_index", true)->values                 = {1, 2};
+    config.option<ConfigOptionStrings>("filament_extruder_variant", true)->values        = {"Direct Drive Standard", "Direct Drive Standard"};
+    config.option<ConfigOptionFloats>("flush_volumes_matrix", true)->values              = {0., 140., 140., 0.};
+    config.option<ConfigOptionFloats>("flush_volumes_vector", true)->values              = {140., 140., 140., 140.};
+    config.option<ConfigOptionInts>("filament_map", true)->values                        = {1, 2};
+    config.set_deserialize_strict({
+        { "z_hop_types",        "Spiral Lift,Auto Lift" },
+        { "extruder_type",      "Direct Drive,Direct Drive" },
+        { "nozzle_volume_type", "Standard,Standard" }
+    });
+
+    auto verify_exported_layer_counts = [](const DynamicPrintConfig &cfg, const Model &model, bool expect_merged_layers) {
+        Slic3r::Print print;
+        print.is_BBL_printer() = false;
+        print.set_status_silent();
+        print.apply(model, cfg);
+
+        StringObjectException warning;
+        const StringObjectException status = print.validate(&warning);
+        INFO("validate_status=" << status.string << " warning=" << warning.string);
+        REQUIRE(status.string.empty());
+        REQUIRE_NOTHROW(print.process());
+
+        bool any_merged_out = false;
+        size_t raw_layer_count = 0;
+        if (cfg.opt_enum<PrintSequence>("print_sequence") == PrintSequence::ByObject) {
+            for (const PrintObject *po : print.objects()) {
+                for (const Layer *l : po->layers())
+                    any_merged_out |= l->is_adaptive_merged_out();
+                std::vector<coordf_t> zs;
+                for (const Layer *l : po->layers())
+                    zs.push_back(l->print_z);
+                for (const SupportLayer *l : po->support_layers())
+                    zs.push_back(l->print_z);
+                std::sort(zs.begin(), zs.end());
+                zs.erase(std::unique(zs.begin(), zs.end(), [](coordf_t a, coordf_t b) { return std::abs(a - b) < EPSILON; }), zs.end());
+                raw_layer_count += po->instances().size() * zs.size();
+            }
+        } else {
+            std::vector<coordf_t> zs;
+            for (const PrintObject *po : print.objects()) {
+                for (const Layer *l : po->layers()) {
+                    any_merged_out |= l->is_adaptive_merged_out();
+                    zs.push_back(l->print_z);
+                }
+                for (const SupportLayer *l : po->support_layers())
+                    zs.push_back(l->print_z);
+            }
+            std::sort(zs.begin(), zs.end());
+            zs.erase(std::unique(zs.begin(), zs.end(), [](coordf_t a, coordf_t b) { return std::abs(a - b) < EPSILON; }), zs.end());
+            raw_layer_count = zs.size();
+        }
+        if (expect_merged_layers)
+            REQUIRE(any_merged_out);
+
+        const boost::filesystem::path temp_path =
+            boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("test_mixed_layer_count_%%%%-%%%%.gcode");
+        GCodeProcessorResult gcode_result;
+        const std::string exported_path = print.export_gcode(temp_path.string(), &gcode_result, nullptr);
+        std::ifstream t(exported_path);
+        std::string gcode((std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
+        t.close();
+        boost::system::error_code ec;
+        boost::filesystem::remove(exported_path, ec);
+
+        size_t actual_layer_changes = 0;
+        int header_total_layers     = -1;
+        int start_total_layers      = -1;
+        int footer_total_layers     = -1;
+        std::vector<std::pair<int, int>> layer_progress;
+
+        std::istringstream iss(gcode);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line == ";LAYER_CHANGE") {
+                ++actual_layer_changes;
+            } else if (line.rfind("; total layer number: ", 0) == 0) {
+                header_total_layers = std::stoi(line.substr(std::string("; total layer number: ").size()));
+            } else if (line.rfind("SET_PRINT_STATS_INFO TOTAL_LAYER=", 0) == 0) {
+                start_total_layers = std::stoi(line.substr(std::string("SET_PRINT_STATS_INFO TOTAL_LAYER=").size()));
+            } else if (line.rfind("; total layers count = ", 0) == 0) {
+                footer_total_layers = std::stoi(line.substr(std::string("; total layers count = ").size()));
+            } else if (line.rfind("; LAYER_PROGRESS ", 0) == 0) {
+                const std::string rest = line.substr(std::string("; LAYER_PROGRESS ").size());
+                const size_t slash = rest.find('/');
+                REQUIRE(slash != std::string::npos);
+                layer_progress.emplace_back(std::stoi(rest.substr(0, slash)), std::stoi(rest.substr(slash + 1)));
+            }
+        }
+
+        INFO("actual_layer_changes=" << actual_layer_changes << " raw_layer_count=" << raw_layer_count);
+        REQUIRE(actual_layer_changes > 0);
+        if (expect_merged_layers)
+            REQUIRE(actual_layer_changes < raw_layer_count);
+        REQUIRE(header_total_layers == int(actual_layer_changes));
+        REQUIRE(start_total_layers == int(actual_layer_changes));
+        REQUIRE(footer_total_layers == int(actual_layer_changes));
+        REQUIRE(layer_progress.size() == actual_layer_changes);
+        for (size_t i = 0; i < layer_progress.size(); ++i) {
+            REQUIRE(layer_progress[i].first == int(i + 1));
+            REQUIRE(layer_progress[i].second == int(actual_layer_changes));
+        }
+    };
+
+    Slic3r::Model model;
+    {
+        // Short object printed with the 0.4mm nozzle (keeps 0.2mm grid layers up to Z=1.0mm).
+        ModelObject *fine_obj = model.add_object();
+        fine_obj->name = "fine_cube.stl";
+        fine_obj->add_volume(Slic3r::make_cube(20.0, 20.0, 1.0));
+        ModelInstance *fine_inst = fine_obj->add_instance();
+        fine_inst->set_offset(Vec3d(60.0, 100.0, 0.0));
+        fine_obj->config.set("extruder", 1);
+        fine_obj->ensure_on_bed();
+
+        // Taller object printed with the 0.8mm nozzle (merges pairs of 0.2mm grid layers to 0.4mm).
+        ModelObject *coarse_obj = model.add_object();
+        coarse_obj->name = "coarse_cube.stl";
+        coarse_obj->add_volume(Slic3r::make_cube(20.0, 20.0, 6.0));
+        ModelInstance *coarse_inst = coarse_obj->add_instance();
+        coarse_inst->set_offset(Vec3d(140.0, 100.0, 0.0));
+        coarse_obj->config.set("extruder", 2);
+        coarse_obj->ensure_on_bed();
+    }
+
+    SECTION("ByLayer print reports merged actual layer count everywhere")
+    {
+        verify_exported_layer_counts(config, model, true);
+    }
+
+    SECTION("ByObject sequential print reports merged actual layer count everywhere")
+    {
+        DynamicPrintConfig seq_cfg = config;
+        seq_cfg.set_deserialize_strict({ { "print_sequence", "by object" } });
+        verify_exported_layer_counts(seq_cfg, model, true);
+    }
+}
