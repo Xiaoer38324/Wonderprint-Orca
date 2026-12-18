@@ -21333,6 +21333,12 @@ msgstr "切换实验功能、配置模拟服务器参数以及查看喷嘴信息
 msgid "Send All to Render"
 msgstr "全部傳送到渲染"
 
+msgid "This model supports assembly."
+msgstr "此模型支援拼裝。"
+
+msgid "This model does not support assembly."
+msgstr "此模型暫不支援拼裝。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
 

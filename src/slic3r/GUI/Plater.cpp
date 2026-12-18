@@ -15988,7 +15988,16 @@ std::vector<size_t> Plater::load_files(const std::vector<fs::path>& input_files,
     // of the file is not settled yet, which leaves them offset from their position in the file.
     if (!res.empty() && !p->pending_quick_load_printer.empty()) {
         const bool keep_project_clean = m_loading_project;
-        CallAfter([this, keep_project_clean]() { this->apply_pending_quick_load(keep_project_clean); });
+        const bool show_assembly_hint = (strategy & LoadStrategy::LoadModel) && !(strategy & LoadStrategy::Silence);
+        CallAfter([this, keep_project_clean, show_assembly_hint]() {
+            this->apply_pending_quick_load(keep_project_clean);
+            if (show_assembly_hint)
+                this->show_assembly_eligibility_notification();
+        });
+    } else if (!res.empty() && (strategy & LoadStrategy::LoadModel) && !(strategy & LoadStrategy::Silence)) {
+        // Let the load finish updating the scene, plate membership and notification
+        // manager before showing the bottom-right hint.
+        CallAfter([this]() { this->show_assembly_eligibility_notification(); });
     }
     return res;
 }
@@ -19535,6 +19544,42 @@ AssemblySendAvailability Plater::evaluate_assembly_send_availability()
                             << ", eligible=" << availability.is_assembly_eligible;
 
     return availability;
+}
+
+void Plater::show_assembly_eligibility_notification()
+{
+    if (p->model.objects.empty())
+        return;
+
+    NotificationManager* notification_manager = get_notification_manager();
+    if (notification_manager == nullptr)
+        return;
+
+    // Evaluate the whole loaded model, not only the plates currently selected for
+    // slicing: this hint is about the file's assembly data and must be independent of
+    // the current viewport/plate selection.
+    std::vector<AssemblyCurrentInstance> current_instances;
+    for (const ModelObject* object : p->model.objects) {
+        if (object == nullptr || !object->printable)
+            continue;
+        for (const ModelInstance* instance : object->instances) {
+            if (instance == nullptr || !instance->printable)
+                continue;
+            current_instances.push_back(AssemblyCurrentInstance{ static_cast<int>(instance->loaded_id) });
+        }
+    }
+
+    const bool eligible = evaluate_assembly_eligibility(p->assembly_source_cache, current_instances);
+    const std::string text = eligible
+        ? _u8L("This model supports assembly.")
+        : _u8L("This model does not support assembly.");
+    BOOST_LOG_TRIVIAL(info) << "Assembly eligibility hint: eligible=" << eligible
+                            << (eligible ? "" : ", reason=" + p->assembly_source_cache.ineligible_reason);
+
+    // One dedicated notification type keeps repeated file loads from stacking toasts.
+    notification_manager->push_notification(NotificationType::ModelAssemblyEligibility,
+                                            NotificationManager::NotificationLevel::ImportantNotificationLevel,
+                                            text);
 }
 
 void Plater::set_project_filename(const wxString& filename)

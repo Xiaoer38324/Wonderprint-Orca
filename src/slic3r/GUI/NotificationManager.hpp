@@ -161,6 +161,9 @@ enum class NotificationType
 	BBLBedFilamentIncompatible,
     BBLMixUsePLAAndPETG,
 	BBLNozzleFilamentIncompatible,
+	// Info toast shown after a model is loaded, telling whether its 3D assembly
+	// coordinates can be used for multi-plate assembly rendering.
+	ModelAssemblyEligibility,
     NotificationTypeCount
 
 };

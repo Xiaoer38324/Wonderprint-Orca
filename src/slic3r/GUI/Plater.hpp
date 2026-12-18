@@ -722,6 +722,9 @@ public:
                                                          std::string& settings_xml_out,
                                                          std::string& error_out);
     AssemblySendAvailability   evaluate_assembly_send_availability();
+    // ORCA: bottom-right hint after loading a file, summarizing whether the model's
+    // original 3D assembly can be used for multi-plate assembly rendering.
+    void                       show_assembly_eligibility_notification();
     bool can_delete() const;
     bool can_delete_all() const;
     bool can_add_model() const;
