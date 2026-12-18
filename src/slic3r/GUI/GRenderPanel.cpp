@@ -487,7 +487,12 @@ bool GRenderPanel::ensure_initialized(bool load_pending_job)
 
     clear_placeholder_message();
 
-    wxWebView* webview = WebView::CreateWebView(this, from_u8(entry));
+    // Create the webview without a URL, bind the load/title handlers first and only then
+    // start the navigation. If we let CreateWebView navigate immediately, the page (served
+    // from loopback and usually instant) can finish loading before wxEVT_WEBVIEW_LOADED is
+    // bound. The pending assembly job would then never be dispatched: the tab switches to
+    // GRender, shows the page, but no data is sent until the tab is re-activated later.
+    wxWebView* webview = WebView::CreateWebView(this, wxString());
     if (!webview) {
         server->stop();
         const wxString msg = _L("Failed to initialize the embedded WebView runtime for GRender.");
@@ -502,6 +507,8 @@ bool GRenderPanel::ensure_initialized(bool load_pending_job)
 
     m_server  = std::move(server);
     m_webview = webview;
+    m_initialized = true;
+    m_page_loaded = false;
     m_webview->EnableAccessToDevTools(wxGetApp().app_config->get_bool("developer_mode"));
     m_webview->Bind(wxEVT_WEBVIEW_LOADED, &GRenderPanel::on_webview_loaded, this);
     m_webview->Bind(wxEVT_WEBVIEW_ERROR, &GRenderPanel::on_webview_error, this);
@@ -510,8 +517,7 @@ bool GRenderPanel::ensure_initialized(bool load_pending_job)
     m_sizer->Add(m_webview, wxSizerFlags(1).Expand());
     Layout();
 
-    m_initialized = true;
-    m_page_loaded = false;
+    WebView::LoadUrl(m_webview, from_u8(entry));
     return true;
 }
 
@@ -520,7 +526,16 @@ void GRenderPanel::on_tab_activated(bool active)
     m_is_active = active;
     if (active) {
         if (!m_initialized) {
-            ensure_initialized(m_has_pending_load);
+            if (ensure_initialized(m_has_pending_load) && m_page_loaded) {
+                // Defensive: if the load event was delivered synchronously during
+                // LoadUrl(), on_webview_loaded() already dispatched the pending job.
+                run_bridge_script("window.GRenderBridge?.setActive(true);");
+                if (m_has_pending_assembly) {
+                    dispatch_pending_assembly();
+                } else if (m_has_pending_load) {
+                    dispatch_pending_load();
+                }
+            }
         } else if (m_page_loaded) {
             run_bridge_script("window.GRenderBridge?.setActive(true);");
             if (m_has_pending_assembly) {

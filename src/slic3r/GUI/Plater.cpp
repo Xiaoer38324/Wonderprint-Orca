@@ -5,10 +5,14 @@
 #include <cstddef>
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <locale>
 #include <numeric>
 #include <functional>
 #include <cctype>
 #include <limits>
+#include <set>
+#include <sstream>
 #include <vector>
 #include <string>
 #include <regex>
@@ -23,6 +27,7 @@
 #include <boost/filesystem/operations.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/convert.hpp>
+#include <boost/nowide/fstream.hpp>
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
@@ -19165,6 +19170,43 @@ const AssemblySourceCache& Plater::assembly_source_cache() const
     return p->assembly_source_cache;
 }
 
+namespace {
+
+// Collect the object names that the sliced G-code really prints on a plate.
+// Format written by GCode::do_export(): "; printing object <name> id:<id> copy <n>".
+void collect_gcode_object_names(const std::string& gcode_path, std::vector<std::string>& names_out)
+{
+    names_out.clear();
+    if (gcode_path.empty())
+        return;
+    boost::nowide::ifstream ifs(gcode_path, std::ios::binary);
+    if (!ifs.is_open())
+        return;
+
+    static const std::string marker = "; printing object ";
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (line.size() <= marker.size() || line.compare(0, marker.size(), marker) != 0)
+            continue;
+        std::string rest = line.substr(marker.size());
+        if (!rest.empty() && rest.back() == '\r')
+            rest.pop_back();
+        const size_t copy_pos = rest.rfind(" copy ");
+        if (copy_pos != std::string::npos)
+            rest.erase(copy_pos);
+        const size_t id_pos = rest.rfind(" id:");
+        if (id_pos != std::string::npos)
+            rest.erase(id_pos);
+        const size_t first = rest.find_first_not_of(" \t");
+        if (first == std::string::npos)
+            continue;
+        const size_t last = rest.find_last_not_of(" \t");
+        names_out.push_back(rest.substr(first, last - first + 1));
+    }
+}
+
+} // namespace
+
 bool Plater::export_assembly_source_xml(std::string& model_xml_out,
                                         std::string& settings_xml_out,
                                         std::string& error_out)
@@ -19201,6 +19243,40 @@ bool Plater::export_assembly_source_xml(std::string& model_xml_out,
         ~plate_data_guard() { release_PlateData_list(list); }
     } guard{ plate_data_list };
 
+    // The GUI plate membership (obj_to_instance_set) is rebuilt geometrically when a
+    // project is loaded and can miss instances whose saved layout does not line up with
+    // the currently selected printer/bed layout (the user sees them only after moving
+    // them onto a plate). The G-code, however, contains the objects that were really
+    // sliced for the plate. GRender matches its G-code object buckets against these
+    // <plate><model_instance> entries, so union in everything the G-code actually
+    // prints; otherwise the renderer rejects the plate with "cannot match G-code
+    // object to 3D model" even though the G-code itself is valid.
+    for (size_t plate_idx = 0; plate_idx < plate_data_list.size(); ++plate_idx) {
+        PartPlate* plate = p->partplate_list.get_plate(static_cast<int>(plate_idx));
+        if (plate == nullptr)
+            continue;
+        std::vector<std::string> sliced_object_names;
+        collect_gcode_object_names(plate->get_gcode_filename(), sliced_object_names);
+        if (sliced_object_names.empty())
+            continue;
+
+        std::vector<std::pair<int, int>>& pairs = plate_data_list[plate_idx]->objects_and_instances;
+        std::set<std::pair<int, int>>      existing(pairs.begin(), pairs.end());
+        for (const std::string& name : sliced_object_names) {
+            for (int obj_idx = 0; obj_idx < static_cast<int>(p->model.objects.size()); ++obj_idx) {
+                ModelObject* object = p->model.objects[obj_idx];
+                if (object == nullptr || object->name != name)
+                    continue;
+                for (int inst_idx = 0; inst_idx < static_cast<int>(object->instances.size()); ++inst_idx) {
+                    if (object->instances[inst_idx] == nullptr)
+                        continue;
+                    if (existing.emplace(obj_idx, inst_idx).second)
+                        pairs.emplace_back(obj_idx, inst_idx);
+                }
+            }
+        }
+    }
+
     DynamicPrintConfig cfg = wxGetApp().preset_bundle->full_config_secure();
 
     StoreParams store_params;
@@ -19212,12 +19288,8 @@ bool Plater::export_assembly_source_xml(std::string& model_xml_out,
     // and auxiliary data; with UseLoadedId the identify_id values stay identical to the
     // ones stored on the live ModelInstances, so AssemblySourceCache and GRender can
     // keep matching objects by the same ids.
-    // SplitModel keeps the main 3D/3dmodel.model limited to the build items (the mesh
-    // data goes to 3D/Objects/*.model) so GRender does not have to download and parse
-    // a 100+ MB XML document, exactly like a normal project 3MF.
     store_params.strategy = SaveStrategy::Silence | SaveStrategy::SkipStatic |
-                            SaveStrategy::UseLoadedId | SaveStrategy::Zip64 |
-                            SaveStrategy::SplitModel;
+                            SaveStrategy::UseLoadedId | SaveStrategy::Zip64;
 
     const bool stored = store_bbs_3mf(store_params);
     if (!stored) {
@@ -19236,7 +19308,40 @@ bool Plater::export_assembly_source_xml(std::string& model_xml_out,
         return false;
     }
 
-    model_xml_out    = std::move(exported.raw_3dmodel_xml);
+    // GRender only consumes <build><item> from the model XML. Sending the full
+    // 3D/3dmodel.model would include every triangle of the model (~125 MB here). Do not
+    // switch the exporter to SplitModel for this: its sub-model bookkeeping is not
+    // order-safe for objects loaded from third-party 3MFs, and it corrupts the object
+    // ids that <plate>/<assemble_item> refer to. Instead keep the canonical non-split
+    // export above (same object ids as the settings XML) and emit a compact build-only
+    // model document from the parsed build items.
+    if (exported.build_items().empty()) {
+        error_out = "The freshly exported 3MF assembly source has no build items.";
+        boost::filesystem::remove(temp_path, remove_ec);
+        return false;
+    }
+    std::ostringstream model_xml;
+    model_xml.imbue(std::locale::classic());
+    model_xml << std::setprecision(std::numeric_limits<double>::max_digits10);
+    model_xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+              << "<model unit=\"millimeter\">\n"
+              << " <build>\n";
+    for (const AssemblyBuildItem& item : exported.build_items()) {
+        if (item.object_id < 0 || !item.transform_valid) {
+            error_out = "The freshly exported 3MF assembly source contains an invalid build item.";
+            return false;
+        }
+        model_xml << "  <item objectid=\"" << item.object_id << "\" transform=\"";
+        for (size_t i = 0; i < item.transform.size(); ++i) {
+            if (i != 0)
+                model_xml << ' ';
+            model_xml << item.transform[i];
+        }
+        model_xml << "\" printable=\"" << (item.printable ? "1" : "0") << "\"/>\n";
+    }
+    model_xml << " </build>\n</model>\n";
+
+    model_xml_out    = model_xml.str();
     settings_xml_out = std::move(exported.raw_model_settings_xml);
     if (model_xml_out.empty() || settings_xml_out.empty()) {
         error_out = "The freshly exported 3MF assembly source is incomplete.";
