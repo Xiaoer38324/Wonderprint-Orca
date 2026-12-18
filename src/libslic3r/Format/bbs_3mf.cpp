@@ -5,6 +5,7 @@
 #include "../Utils.hpp"
 #include "../LocalesUtils.hpp"
 #include "../GCode.hpp"
+#include "../MixedFilament.hpp"
 #include "../Geometry.hpp"
 #include "../GCode/ThumbnailData.hpp"
 #include "../Semver.hpp"
@@ -2150,6 +2151,17 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
         const ConfigOptionStrings* filament_ids_opt = config.option<ConfigOptionStrings>("filament_settings_id");
         int max_filament_id = filament_ids_opt ? filament_ids_opt->size() : std::numeric_limits<int>::max();
+        // Orca: virtual Color Mixing filaments are numbered after the physical filaments and are
+        // valid values for an object's / volume's "extruder". Clamping those ids to the physical
+        // filament count (the default filament) silently turns a mixed-filament assignment into
+        // a real filament every time the project is reopened.
+        if (filament_ids_opt != nullptr && max_filament_id != std::numeric_limits<int>::max()) {
+            const ConfigOptionStrings* colours_opt     = config.option<ConfigOptionStrings>("filament_colour");
+            const ConfigOptionString*  definitions_opt = config.option<ConfigOptionString>("mixed_filament_definitions");
+            if (colours_opt != nullptr && definitions_opt != nullptr && !definitions_opt->value.empty()) {
+                max_filament_id += int(mixed_filament_enabled_count(definitions_opt->value, colours_opt->values));
+            }
+        }
         for (ModelObject* mo : m_model->objects) {
             const ConfigOptionInt* extruder_opt = dynamic_cast<const ConfigOptionInt*>(mo->config.option("extruder"));
             int extruder_id = 0;

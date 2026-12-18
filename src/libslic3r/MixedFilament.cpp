@@ -2825,4 +2825,11 @@ void MixedFilamentManager::set_display_context(const MixedFilamentDisplayContext
         refresh_display_colors(m_display_context.physical_colors);
 }
 
+size_t mixed_filament_enabled_count(const std::string &serialized, const std::vector<std::string> &filament_colours)
+{
+    MixedFilamentManager manager;
+    manager.load_custom_entries(serialized, filament_colours);
+    return manager.enabled_count();
+}
+
 } // namespace Slic3r

@@ -503,6 +503,11 @@ RedundantFilamentSet compute_redundant_filaments(
     const std::vector<unsigned int>  &kept_mixed_ids,
     const std::vector<MixedFilament> &mixed_filaments);
 
+// Number of enabled virtual filaments encoded in a project's `mixed_filament_definitions`.
+// Virtual filament ids follow the physical ones, so callers that validate assigned filament ids
+// outside the GUI (e.g. the 3MF importer) need this to accept ids that address a mixed filament.
+size_t mixed_filament_enabled_count(const std::string &serialized, const std::vector<std::string> &filament_colours);
+
 // True when the row combines physical filaments printed through nozzles of different diameters. Such a mix is
 // illegal: one mixed extrusion cannot change nozzle size between its components. Empty or short
 // `physical_nozzle_diameters` means "unknown" and is never reported as a mismatch.

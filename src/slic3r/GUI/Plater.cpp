@@ -3970,18 +3970,30 @@ void Sidebar::load_filament_mix_configs()
         }
     }
 
+    // Orca: the number of physical filaments of the project being loaded is the one stored in
+    // its config (and painted virtual states are numbered relative to it). `combos_filament` is
+    // pure UI state: during a project load it still reflects the previously selected printer,
+    // and with Quick Load the switch to the preferred printer only happens *after* the load.
+    // Using the stale UI count here either skips loading the rows altogether (when the previous
+    // printer has fewer than two filaments) or temporarily numbers them against the wrong physical
+    // count. The model can then be rendered before the project's mixed filaments are published,
+    // and the scene's extruder-count normalization clamps the virtual painted states down to
+    // physical filament ids. Always derive the count from the project's own filament list.
+    const std::vector<std::string> colours        = current_filament_colours();
+    const size_t                   physical_count = colours.size();
+
     // Reload when the project definitions changed (e.g. opening another 3MF).
-    if (p->m_filament_mix_loaded && current_definitions == p->m_filament_mix_definitions_loaded)
+    if (p->m_filament_mix_loaded && current_definitions == p->m_filament_mix_definitions_loaded &&
+        p->vf_state.num_physical() == physical_count)
         return;
     // wait until the filament list is available (this is called from update_all_preset_comboboxes)
-    if (p->combos_filament.size() < 2)
+    if (physical_count == 0)
         return;
     p->m_filament_mix_loaded = true;
     p->m_filament_mix_definitions_loaded = current_definitions;
 
     // Orca: the rows belong to the project (3MF). A project without definitions opens with no rows.
-    p->vf_state.set_num_physical(p->combos_filament.size());
-    p->vf_state.load_definitions(current_definitions, current_filament_colours());
+    p->vf_state.load_project(current_definitions, colours);
 
     sync_color_mix_store();
 

@@ -236,6 +236,44 @@ TEST_CASE("Color Mixing definitions survive a normalize/load round trip", "[Virt
     REQUIRE(reloaded.row(1)->definition.component_b == 3);
 }
 
+TEST_CASE("Project definitions are numbered by the project filament list, not the active printer", "[VirtualFilament]")
+{
+    const std::vector<std::string> project_colours = colours(4);
+
+    VirtualFilamentState source;
+    source.set_num_physical(4);
+    source.on_row_added(make_mixed(3, 4));
+    source.on_row_added(make_mixed(1, 2));
+    const std::string definitions = source.normalize(project_colours);
+    REQUIRE(mixed_filament_enabled_count(definitions, project_colours) == 2);
+
+    // Quick Load is configured for a single-filament printer, so the sidebar combo boxes still
+    // describe one physical filament while the multi-filament project is being opened.
+    VirtualFilamentState reloaded;
+    reloaded.set_num_physical(1);
+    reloaded.load_project(definitions, project_colours);
+
+    REQUIRE(reloaded.num_physical() == 4);
+    REQUIRE(reloaded.row_count() == 2);
+    REQUIRE(reloaded.virtual_id(0) == 5);
+    REQUIRE(reloaded.virtual_id(1) == 6);
+    REQUIRE(reloaded.row(0)->definition.component_a == 3);
+    REQUIRE(reloaded.row(0)->definition.component_b == 4);
+    REQUIRE(reloaded.row(1)->definition.component_a == 1);
+    REQUIRE(reloaded.row(1)->definition.component_b == 2);
+
+    // Only after the project rows were loaded with their own numbering does the switch to the
+    // two-filament printer renumber the surviving row: F6 -> F3. The first row is dropped (it
+    // references F3/F4, which the target printer does not have), so its paint must be unpainted.
+    const VirtualFilamentTransition transition = reloaded.on_physical_count_changed(2);
+    REQUIRE(transition.base_extruder_map.at(5) == 0);
+    REQUIRE(transition.base_extruder_map.at(6) == 3);
+    REQUIRE(reloaded.row_count() == 1);
+    REQUIRE(reloaded.virtual_id(0) == 3);
+    REQUIRE(reloaded.row(0)->definition.component_a == 1);
+    REQUIRE(reloaded.row(0)->definition.component_b == 2);
+}
+
 TEST_CASE("Color Mixing rows report whether they still fit the printer", "[VirtualFilament]")
 {
     VirtualFilamentState state;

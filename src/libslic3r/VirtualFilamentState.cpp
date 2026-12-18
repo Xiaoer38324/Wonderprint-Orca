@@ -256,6 +256,12 @@ void VirtualFilamentState::load_definitions(const std::string &definitions, cons
     }
 }
 
+void VirtualFilamentState::load_project(const std::string &definitions, const std::vector<std::string> &colours)
+{
+    m_num_physical = colours.size();
+    load_definitions(definitions, colours);
+}
+
 std::string VirtualFilamentState::normalize(const std::vector<std::string> &colours)
 {
     // Same authoritative cadence as PrintApply::load_mixed_filaments(): the dialog only stores the

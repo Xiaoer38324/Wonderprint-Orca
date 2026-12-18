@@ -88,6 +88,11 @@ public:
 
     // Loads the project definitions (`mixed_filament_definitions`), dropping disabled/deleted rows.
     void load_definitions(const std::string &definitions, const std::vector<std::string> &colours);
+    // Loads the project definitions and takes the physical filament count from the project's own
+    // filament list. This is the authoritative numbering for the painted virtual ids: the UI
+    // combo boxes may still describe a different (previous / Quick Load target) printer while a
+    // project is being loaded.
+    void load_project(const std::string &definitions, const std::vector<std::string> &colours);
     // Recomputes the derived ratios / display colours in place and returns the project definitions.
     std::string normalize(const std::vector<std::string> &colours);
     // Publishes the rows to the preset bundle and to the project config (thin wrapper).
