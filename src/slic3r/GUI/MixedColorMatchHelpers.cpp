@@ -7,8 +7,10 @@
 #include "GUI_App.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <set>
 #include <queue>
@@ -16,6 +18,7 @@
 #include <mutex>
 #include <boost/log/trivial.hpp>
 #include "nlohmann/json.hpp"
+#include "libslic3r/filament_mixer.h"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/LocalZCycleSolver.hpp"
 #include "libslic3r/LocalesUtils.hpp"
@@ -326,26 +329,36 @@ CIELab blend_weighted_lab_accurate(const std::vector<wxColour>& palette,
     if (ids.size() != weights.size() || ids.empty())
         return { 50.0, 0.0, 0.0 };
 
-    // Sort by filament ID ascending — matches blend_display_color_from_sequence
-    // which iterates IDs from 1..n. Sequential lerp order matters.
-    std::vector<std::pair<unsigned int, int>> sorted;
-    sorted.reserve(ids.size());
-    for (size_t i = 0; i < ids.size(); ++i)
-        sorted.emplace_back(ids[i], weights[i]);
-    std::sort(sorted.begin(), sorted.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
-
-    std::vector<wxColour> colors;
-    std::vector<double>   dweights;
-    colors.reserve(sorted.size());
-    dweights.reserve(sorted.size());
-    for (const auto& [id, w] : sorted) {
-        if (id == 0 || id > palette.size()) continue;
-        colors.push_back(palette[id - 1]);
-        dweights.push_back(double(std::max(0, w)));
+    constexpr size_t k_stack_cap = 16;
+    std::array<::Slic3r::FilamentMixerComponent, k_stack_cap> stack_comps{};
+    std::vector<::Slic3r::FilamentMixerComponent> heap_comps;
+    ::Slic3r::FilamentMixerComponent* dst = stack_comps.data();
+    if (ids.size() > k_stack_cap) {
+        heap_comps.resize(ids.size());
+        dst = heap_comps.data();
     }
 
-    wxColour blended = blend_multi_filament_mixer(colors, dweights);
+    size_t valid_count = 0;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const unsigned int id = ids[i];
+        if (id == 0 || id > palette.size() || weights[i] <= 0)
+            continue;
+        const wxColour safe = palette[id - 1].IsOk() ? palette[id - 1] : wxColour("#26A69A");
+        dst[valid_count++] = ::Slic3r::FilamentMixerComponent{
+            static_cast<unsigned char>(safe.Red()),
+            static_cast<unsigned char>(safe.Green()),
+            static_cast<unsigned char>(safe.Blue()),
+            static_cast<double>(weights[i])
+        };
+    }
+
+    unsigned char out_r = 0;
+    unsigned char out_g = 0;
+    unsigned char out_b = 0;
+    wxColour blended("#26A69A");
+    if (valid_count > 0 && ::Slic3r::filament_mixer_mix_multi(dst, valid_count, &out_r, &out_g, &out_b)) {
+        blended = wxColour(out_r, out_g, out_b);
+    }
     return sRGB_to_CIELab(blended);
 }
 
@@ -428,7 +441,7 @@ MixedColorMatchRecipeResult build_best_color_match_recipe(const std::vector<std:
         return ss.str();
     };
 
-    // ---- Step 2: build pair Blend LUT (polynomial mixing → Lab) ----
+    // ---- Step 2: build pair Blend LUT (prusa-fdm-mixer → Lab) ----
     const BlendLUT lut = build_blend_lut(palette);
     if (lut.empty()) return best;
 

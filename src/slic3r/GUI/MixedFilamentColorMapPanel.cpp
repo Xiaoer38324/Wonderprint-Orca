@@ -1,5 +1,6 @@
 #include "MixedFilamentColorMapPanel.hpp"
 
+#include <cmath>
 #include <numeric>
 #include "MixedColorMatchHelpers.hpp"
 
@@ -8,43 +9,41 @@ namespace Slic3r { namespace GUI {
 
 wxColour blend_multi_filament_mixer(const std::vector<wxColour>& colors, const std::vector<double>& weights)
 {
-    if (colors.empty() || weights.empty())
+    const size_t count = std::min(colors.size(), weights.size());
+    if (count == 0)
         return wxColour("#26A69A");
 
-    unsigned char out_r              = 0;
-    unsigned char out_g              = 0;
-    unsigned char out_b              = 0;
-    double        accumulated_weight = 0.0;
-    bool          has_color          = false;
-
-    for (size_t i = 0; i < colors.size() && i < weights.size(); ++i) {
-        const double weight = std::max(0.0, weights[i]);
-        if (weight <= 0.0)
-            continue;
-
-        const wxColour      safe = colors[i].IsOk() ? colors[i] : wxColour("#26A69A");
-        const unsigned char r    = static_cast<unsigned char>(safe.Red());
-        const unsigned char g    = static_cast<unsigned char>(safe.Green());
-        const unsigned char b    = static_cast<unsigned char>(safe.Blue());
-
-        if (!has_color) {
-            out_r              = r;
-            out_g              = g;
-            out_b              = b;
-            accumulated_weight = weight;
-            has_color          = true;
-            continue;
-        }
-
-        const double new_total = accumulated_weight + weight;
-        if (new_total <= 0.0)
-            continue;
-        const float t = float(weight / new_total);
-        ::Slic3r::filament_mixer_lerp(out_r, out_g, out_b, r, g, b, t, &out_r, &out_g, &out_b);
-        accumulated_weight = new_total;
+    constexpr size_t k_stack_cap = 16;
+    std::array<::Slic3r::FilamentMixerComponent, k_stack_cap> stack_comps{};
+    std::vector<::Slic3r::FilamentMixerComponent> heap_comps;
+    ::Slic3r::FilamentMixerComponent* dst = stack_comps.data();
+    if (count > k_stack_cap) {
+        heap_comps.resize(count);
+        dst = heap_comps.data();
     }
 
-    if (!has_color)
+    size_t valid_count = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const double weight = weights[i];
+        if (!std::isfinite(weight) || weight <= 0.0)
+            continue;
+
+        const wxColour safe = colors[i].IsOk() ? colors[i] : wxColour("#26A69A");
+        dst[valid_count++] = ::Slic3r::FilamentMixerComponent{
+            static_cast<unsigned char>(safe.Red()),
+            static_cast<unsigned char>(safe.Green()),
+            static_cast<unsigned char>(safe.Blue()),
+            weight
+        };
+    }
+
+    if (valid_count == 0)
+        return wxColour("#26A69A");
+
+    unsigned char out_r = 0;
+    unsigned char out_g = 0;
+    unsigned char out_b = 0;
+    if (!::Slic3r::filament_mixer_mix_multi(dst, valid_count, &out_r, &out_g, &out_b))
         return wxColour("#26A69A");
 
     return wxColour(out_r, out_g, out_b);

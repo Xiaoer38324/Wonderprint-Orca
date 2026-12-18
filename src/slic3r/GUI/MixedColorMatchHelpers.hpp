@@ -36,7 +36,7 @@ public:
     size_t size() const { return m_n; }
     bool   empty() const { return m_n < 2; }
 
-    // Pre: a < b (callers always iterate a < b; polynomial mixing is not symmetric)
+    // Pre: a < b (callers always iterate a < b; symmetric pair lookup)
     const CIELab& get(size_t a, size_t b, int percent) const {
         assert(a < b);
         return m_pair[a][b - a][percent];
@@ -86,8 +86,7 @@ double  delta_e_lab(const CIELab& a, const CIELab& b);
 
 BlendLUT build_blend_lut(const std::vector<wxColour>& palette);
 
-/// Multi-color blend via sequential polynomial pigment mixing in
-/// filament-ID-ascending order, then sRGB→CIELab.
+/// Multi-color blend via native single-shot prusa-fdm-mixer mixing, then sRGB→CIELab.
 CIELab blend_weighted_lab_accurate(const std::vector<wxColour>& palette,
                                     const std::vector<unsigned int>& ids,
                                     const std::vector<int>& weights);

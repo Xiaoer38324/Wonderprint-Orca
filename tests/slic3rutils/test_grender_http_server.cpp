@@ -137,6 +137,12 @@ TEST_CASE("GRenderHttpServer binds loopback, enforces token & traversal safety, 
         REQUIRE(to_lower_copy(r_root.headers_raw).find("content-type: text/html; charset=utf-8") != std::string::npos);
         REQUIRE(r_root.body.find("GRender") != std::string::npos);
 
+        const std::string lang_entry = server.entry_url("embedded=1&empty=1&lang=zh_TW");
+        REQUIRE(lang_entry.find("?embedded=1&empty=1&lang=zh_TW") != std::string::npos);
+        auto r_lang_entry = http_get_loopback(port, prefix + "index.html?embedded=1&empty=1&lang=zh_TW");
+        REQUIRE(r_lang_entry.status_code == 200);
+        REQUIRE(r_lang_entry.body.find("GRender") != std::string::npos);
+
         auto r_js = http_get_loopback(port, prefix + "assets/app.js");
         REQUIRE(r_js.status_code == 200);
         REQUIRE(to_lower_copy(r_js.headers_raw).find("content-type: application/javascript") != std::string::npos);

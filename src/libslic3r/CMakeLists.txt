@@ -316,7 +316,8 @@ set(lisbslic3r_sources
     FilamentRemapPlan.hpp
     filament_mixer.cpp
     filament_mixer.h
-    filament_mixer_model.h
+    prusa_fdm_mixer.cpp
+    prusa_fdm_mixer.hpp
     MTUtils.hpp
     MultiMaterialSegmentation.cpp
     MultiMaterialSegmentation.hpp

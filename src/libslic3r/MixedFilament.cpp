@@ -2663,7 +2663,7 @@ std::vector<size_t> MixedFilamentManager::mixed_filaments_using_physical(unsigne
     return result;
 }
 
-// Blend N colours using weighted pairwise FilamentMixer blending.
+// Blend N colours using native multi-component prusa-fdm-mixer blending.
 std::string MixedFilamentManager::blend_color_multi(
     const std::vector<std::pair<std::string, int>> &color_percents)
 {
@@ -2672,42 +2672,24 @@ std::string MixedFilamentManager::blend_color_multi(
     if (color_percents.size() == 1)
         return color_percents.front().first;
 
-    struct WeightedColor {
-        RGB color;
-        int pct;
-    };
-    std::vector<WeightedColor> colors;
-    colors.reserve(color_percents.size());
+    std::vector<FilamentMixerComponent> components;
+    components.reserve(color_percents.size());
 
-    int total_pct = 0;
     for (const auto &[hex, pct] : color_percents) {
         if (pct <= 0)
             continue;
-        colors.push_back({parse_hex_color(hex), pct});
-        total_pct += pct;
+        const RGB rgb = parse_hex_color(hex);
+        components.push_back(FilamentMixerComponent{
+            static_cast<unsigned char>(rgb.r),
+            static_cast<unsigned char>(rgb.g),
+            static_cast<unsigned char>(rgb.b),
+            static_cast<double>(pct)
+        });
     }
-    if (colors.empty() || total_pct <= 0)
+
+    unsigned char r = 0, g = 0, b = 0;
+    if (!filament_mixer_mix_multi(components, &r, &g, &b))
         return "#000000";
-
-    unsigned char r = static_cast<unsigned char>(colors.front().color.r);
-    unsigned char g = static_cast<unsigned char>(colors.front().color.g);
-    unsigned char b = static_cast<unsigned char>(colors.front().color.b);
-    int accumulated_pct = colors.front().pct;
-
-    for (size_t i = 1; i < colors.size(); ++i) {
-        const auto &next = colors[i];
-        const int new_total = accumulated_pct + next.pct;
-        if (new_total <= 0)
-            continue;
-        const float t = static_cast<float>(next.pct) / static_cast<float>(new_total);
-        filament_mixer_lerp(
-            r, g, b,
-            static_cast<unsigned char>(next.color.r),
-            static_cast<unsigned char>(next.color.g),
-            static_cast<unsigned char>(next.color.b),
-            t, &r, &g, &b);
-        accumulated_pct = new_total;
-    }
 
     return rgb_to_hex({int(r), int(g), int(b)});
 }
