@@ -48,18 +48,21 @@ const char *const APP_CONFIG_EXPERIMENTAL_LABELS         = "experimental_feature
 const char *const APP_CONFIG_WONDERMAKER_PREF_LABELS     = "wondermaker_pref_labels";
 const char *const APP_CONFIG_SMART_ADAPTATION            = "smart_nozzle_adaptation";
 constexpr double  NOZZLE_DIAMETER_EPSILON                = 1e-4;
+const char *const DEFAULT_MOCK_SERVER_JSON               = "{\"nozzle_diameter\":[0.4,0.4,0.4,0.4]}";
+const char *const DEFAULT_EXPERIMENTAL_LABELS            = "enable_grender_preview,mixed_filament_local_z_flip_threshold,smart_nozzle_adaptation";
+const char *const DEFAULT_WONDERMAKER_PREF_LABELS        = "smart_nozzle_adaptation,gcode_cmd_rate_window,gcode_cmd_rate_max,preview_render_type,quick_load_printer,quick_change,auto_mixing_match,enable_grender_preview";
 // The firmware never reports more nozzles than a machine can carry; a longer array is a broken response.
 constexpr size_t  MAX_SERVER_NOZZLES       = 16;
 
 // Fallback when the application config is not available (for example very early in the startup).
-std::string                     g_mock_server_json;
+std::string                     g_mock_server_json = DEFAULT_MOCK_SERVER_JSON;
 bool                            g_disable_server_calibration   = true;
 bool                            g_experimental_features_enabled = false;
-std::string                     g_experimental_features_labels="mixed_filament_local_z_flip_threshold,smart_nozzle_adaptation";
+std::string                     g_experimental_features_labels = DEFAULT_EXPERIMENTAL_LABELS;
 bool                            g_experimental_cache_initialized = false;
 std::string                     g_cached_experimental_raw;
 std::unordered_set<std::string> g_cached_experimental_tokens;
-std::string                     g_wondermaker_pref_labels="smart_nozzle_adaptation,gcode_cmd_rate_window,gcode_cmd_rate_max,preview_render_type,quick_load_printer,quick_change,auto_mixing_match";
+std::string                     g_wondermaker_pref_labels = DEFAULT_WONDERMAKER_PREF_LABELS;
 bool                            g_wondermaker_cache_initialized = false;
 std::string                     g_cached_wondermaker_raw;
 std::unordered_set<std::string> g_cached_wondermaker_tokens;
@@ -1207,6 +1210,37 @@ void set_server_calibration_disabled(bool disabled)
         config->set(APP_CONFIG_SECTION, APP_CONFIG_DISABLE_SERVER_CALIBRATION, disabled);
     if (Plater *plater = wxGetApp().plater())
         plater->sidebar().update_server_calibration_ui();
+}
+
+void reset_debug_settings_to_defaults()
+{
+    if (AppConfig *config = wxGetApp().app_config) {
+        // Drop the stored values so AppConfig::set_defaults() restores the canonical defaults and keeps
+        // the default values defined in one place.
+        config->erase(APP_CONFIG_SECTION, APP_CONFIG_MOCK_JSON);
+        config->erase(APP_CONFIG_SECTION, APP_CONFIG_DISABLE_SERVER_CALIBRATION);
+        config->erase(APP_CONFIG_SECTION, APP_CONFIG_EXPERIMENTAL_ENABLED);
+        config->erase(APP_CONFIG_SECTION, APP_CONFIG_EXPERIMENTAL_LABELS);
+        config->erase(APP_CONFIG_SECTION, APP_CONFIG_WONDERMAKER_PREF_LABELS);
+        config->set_defaults();
+    } else {
+        g_mock_server_json              = DEFAULT_MOCK_SERVER_JSON;
+        g_disable_server_calibration    = true;
+        g_experimental_features_enabled = false;
+        g_experimental_features_labels  = DEFAULT_EXPERIMENTAL_LABELS;
+        g_wondermaker_pref_labels       = DEFAULT_WONDERMAKER_PREF_LABELS;
+    }
+
+    // Keep the process-wide fallback copies in sync with the restored values.
+    g_mock_server_json              = mock_server_json();
+    g_disable_server_calibration    = server_calibration_disabled();
+    g_experimental_features_enabled = experimental_features_enabled();
+    g_experimental_features_labels  = experimental_features_labels();
+    g_wondermaker_pref_labels       = wondermaker_pref_labels();
+
+    if (Plater *plater = wxGetApp().plater())
+        plater->sidebar().update_server_calibration_ui();
+    refresh_experimental_features_ui();
 }
 
 bool experimental_features_enabled()

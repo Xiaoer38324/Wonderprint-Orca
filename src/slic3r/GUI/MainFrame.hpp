@@ -365,6 +365,7 @@ public:
     void fit_tab_labels(); // ORCA
     void set_grender_preview_enabled(bool enabled);
     void send_current_gcode_to_grender();
+    void on_grender_language_changed(const std::string& lang_code);
 
     PA_Calibration_Dlg* m_pa_calib_dlg{ nullptr };
     Temp_Calibration_Dlg* m_temp_calib_dlg{ nullptr };

@@ -23461,6 +23461,81 @@ msgstr "Se detectaron múltiples diámetros de boquilla. Se habilitará el modo 
 "perfiles dedicados aún no están disponibles, por lo que deberás ajustar "
 "manualmente la configuración del extrusor y del filamento."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Todos los diámetros de boquilla son ahora idénticos. Se desactivará el "
+"modo de diámetro de boquillas múltiples y la placa se cortará utilizando un "
+"diámetro de boquilla único."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Ventana de tiempo, en segundos, utilizada para calcular la tasa de "
+"ejecución de comandos que se muestra en el esquema de colores Tasa de "
+"comandos.\nLos valores más pequeños resaltan breves ráfagas de comandos. "
+"Valor mínimo: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Los comandos por encima de este valor utilizan la banda de color más "
+"alta del esquema de color Command Rate.\nCuando las tarifas reales están por "
+"debajo de él, las bandas de colores se distribuyen entre las tarifas mínimas "
+"y máximas reales.\nValor mínimo: 1,0 cmds/s."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Este panel de depuración es sólo para desarrolladores. No modifique su "
+"configuración casualmente, de lo contrario puede afectar el funcionamiento "
+"normal de la cortadora y el guardado de parámetros."
+
+msgid "I understand, continue"
+msgstr "Entiendo, continúa."
+
+msgid "Exit"
+msgstr "Salida"
+
+msgid "One-click restore"
+msgstr "Restauración con un clic"
+
+msgid "Render"
+msgstr "Renderizar"
+
+msgid "Send to Render"
+msgstr "Enviar a renderizar"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Habilitar vista previa de renderizado con iluminación realista (Experimental)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Experimental, no requiere reinicio)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Añade una pestaña experimental independiente 'Renderizar' y 'Enviar a renderizar' en el menú Imprimir/Exportar. Se aplica al instante sin reiniciar; al desactivarlo destruye la vista y libera al momento los recursos GPU/HTTP/temporales."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "No se encontraron los recursos de GRender (resources/grender/index.html). Verifique el paquete de instalación."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "No hay un G-code laminado válido para la placa actual. Lamine primero y luego haga clic en 'Enviar a renderizar'."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "No se pudo iniciar el servidor HTTP local de bucle invertido para GRender."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "No se pudo inicializar el entorno WebView integrado para GRender."
+
+msgid "Developer Panel"
+msgstr "Panel de desarrollador"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Alterne funciones experimentales, configure parámetros de servidor "
+"simulados y vea la información y el estado de los inyectores. Modifique con "
+"precaución."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si desea probar Wonderprint-Orca Beta, puede hacer clic para"
 

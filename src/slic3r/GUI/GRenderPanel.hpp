@@ -25,6 +25,7 @@ public:
 
     static boost::filesystem::path static_root_dir();
     static bool has_static_resources();
+    static std::string current_app_language_code();
 
     // Stage job.gcode + meta.json into an isolated session temp directory.
     // Does not start HTTP server or create wxWebView until the tab is actually activated.
@@ -35,6 +36,9 @@ public:
     // Notify panel when user switches to/from the Render tab.
     // Performs lazy initialization on first activation (empty=1 or staged job).
     void on_tab_activated(bool active);
+
+    // Update GRender UI language dynamically via window.GRenderBridge.setLanguage(...)
+    void set_language(const std::string& lang_code);
 
     // Update DevTools permission when developer_mode changes.
     void update_developer_mode();

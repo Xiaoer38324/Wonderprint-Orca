@@ -23355,6 +23355,81 @@ msgstr "S'han detectat diversos diàmetres de broquet. S'habilitarà el mode de 
 "encara no estan disponibles, de manera que haureu d'ajustar manualment la "
 "configuració de l'extrusora i del filament."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Tots els diàmetres de broquet són ara idèntics. El mode de diàmetre de "
+"múltiples broquets es desactivarà i la placa es tallarà amb un sol diàmetre "
+"de broquet."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Finestra de temps, en segons, que s'utilitza per calcular la velocitat "
+"d'execució de l'ordre que es mostra a l'esquema de colors de la taxa "
+"d'ordres.\nEls valors més petits destaquen ràfegues curtes d'ordres. Valor "
+"mínim: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Les ordres per sobre d'aquest valor utilitzen la banda de color més "
+"alta de l'esquema de colors de la taxa d'ordres.\nQuan les tarifes reals "
+"estan per sota, les bandes de color es distribueixen entre les tarifes "
+"mínimes i màximes reals.\nValor mínim: 1,0 cmds/s."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Aquest tauler de depuració és només per a desenvolupadors. Si us plau, "
+"no modifiqueu la seva configuració casualment, en cas contrari, pot afectar "
+"el funcionament normal del tallador i l'estalvi de paràmetres."
+
+msgid "I understand, continue"
+msgstr "Entenc, continua"
+
+msgid "Exit"
+msgstr "Sortida"
+
+msgid "One-click restore"
+msgstr "Restauració amb un sol clic"
+
+msgid "Render"
+msgstr "Renderitza"
+
+msgid "Send to Render"
+msgstr "Envia a renderització"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Activa la previsualització de renderització realista (Experimental)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Experimental, sense reinici)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Afegeix una pestanya experimental independent 'Renderitza' i l’acció 'Envia a renderització' al menú Imprimeix/Exporta. S’aplica a l’instant sense reiniciar; en desactivar-ho allibera immediatament la vista i els recursos GPU/HTTP/temporals."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "No s’han trobat els recursos de GRender (resources/grender/index.html). Comproveu el paquet d’instal·lació."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "No hi ha cap G-code tallat vàlid per a la placa actual. Talleu-lo primer i després feu clic a 'Envia a renderització'."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "No s’ha pogut iniciar el servidor HTTP local per a GRender."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "No s’ha pogut inicialitzar l’entorn WebView integrat per a GRender."
+
+msgid "Developer Panel"
+msgstr "Panell de desenvolupadors"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Commuteu les funcions experimentals, configureu els paràmetres del "
+"servidor simulats i visualitzeu la informació i l'estat dels broquets. "
+"Modificar amb precaució."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si voleu provar Wonderprint-Orca Beta, podeu fer clic a"
 

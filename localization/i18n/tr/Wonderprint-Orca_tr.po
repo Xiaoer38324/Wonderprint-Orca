@@ -23008,6 +23008,95 @@ msgstr "Birden fazla nozül çapı algılandı. Çoklu nozul çapı modu "
 "olmadığından ekstruder ve filaman ayarlarınızı manuel olarak ayarlamanız "
 "gerekecektir."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Artık tüm nozül çapları aynıdır. Çoklu nozul çapı modu devre dışı "
+"bırakılacak ve plaka, tek bir nozul çapı kullanılarak dilimlenecektir."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Komut Hızı renk şemasında gösterilen komut yürütme oranını hesaplamak "
+"için kullanılan saniye cinsinden zaman penceresi.\nDaha küçük değerler, kısa "
+"komut dizilerini vurgular. Minimum değer: 0,05 sn."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Bu değerin üzerindeki komutlar, Komut Oranı renk şemasının en yüksek "
+"renk bandını kullanır.\nGerçek oranlar bunun altında olduğunda renk bantları "
+"gerçek minimum ve maksimum oranlar arasında dağıtılır.\nMinimum değer: 1,0 "
+"cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Local-Z karışık alt katmanlar için dinamik alt/üst çevirme eşiği X (%0 "
+"ila %50). Katman karışım oranı [X, 100% - X] içinde kaldığında, orijinal "
+"geçiş sırası korunur. Oran X'in altına veya 100% - X'in üzerine düştüğünde "
+"(yani daha ince bileşenin payı X'in altındaysa), geçişler dinamik olarak ters "
+"çevrilir; böylece daha kalın bileşen altta, ince bileşen ise üstte baskı "
+"yapar ve görsel belirginlik daha iyi olur. Dinamik çevirmeyi devre dışı "
+"bırakmak için %0 (varsayılan) olarak ayarlayın; Tüm 50/50 olmayan oranlarda "
+"dinamik çevirmeyi etkinleştirmek için %50 olarak ayarlanır."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Bu hata ayıklama paneli yalnızca geliştiriciler içindir. Lütfen "
+"ayarlarını gelişigüzel değiştirmeyin, aksi takdirde dilimleyicinin normal "
+"çalışması ve parametre tasarrufu etkilenebilir."
+
+msgid "I understand, continue"
+msgstr "anladım devam et"
+
+msgid "Exit"
+msgstr "Çıkış"
+
+msgid "One-click restore"
+msgstr "Tek tıklamayla geri yükleme"
+
+msgid "Render"
+msgstr "Render"
+
+msgid "Send to Render"
+msgstr "Render'a Gönder"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Gerçekçi aydınlatma render önizlemesini etkinleştir (Deneysel)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Deneysel, yeniden başlatma gerekmez)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Bağımsız bir deneysel Render sekmesi ve Yazdır/Dışa Aktar menüsüne 'Render'a Gönder' eylemi ekler. Yeniden başlatmadan anında etkinleşir; kapatıldığında görünümü yok eder ve GPU/HTTP/geçici kaynakları hemen serbest bırakır."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "GRender kaynakları bulunamadı (resources/grender/index.html). Lütfen kurulum paketini kontrol edin."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Geçerli tabla için geçerli bir dilimlenmiş G-code yok. Lütfen önce dilimleyin, ardından 'Render'a Gönder'e tıklayın."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "GRender için yerel loopback HTTP sunucusu başlatılamadı."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "GRender için gömülü WebView çalışma zamanı başlatılamadı."
+
+msgid "Developer Panel"
+msgstr "Geliştirici Paneli"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Deneysel özellikleri değiştirin, sahte sunucu parametrelerini "
+"yapılandırın ve püskürtme ucu bilgilerini ve durumunu görüntüleyin. Dikkatli "
+"bir şekilde değiştirin."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta’yı denemek isterseniz tıklayabilirsiniz"
 

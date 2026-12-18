@@ -22676,6 +22676,94 @@ msgstr "Bylo zjištěno několik průměrů trysek. Bude povolen režim průměr
 "může mít určitá omezení nebo chyby. Vyhrazené profily zatím nejsou k "
 "dispozici, takže budete muset ručně vyladit nastavení extruderu a vlákna."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Všechny průměry trysek jsou nyní identické. Režim průměru více trysek "
+"bude deaktivován a deska bude krájena pomocí jednoho průměru trysky."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Časové okno v sekundách používané k výpočtu rychlosti provádění "
+"příkazů zobrazené v barevném schématu Rychlost příkazů.\nMenší hodnoty "
+"zvýrazňují krátké dávky příkazů. Minimální hodnota: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Příkazy nad touto hodnotou používají nejvyšší barevné pásmo barevného "
+"schématu Command Rate.\nKdyž jsou skutečné hodnoty nižší, jsou barevná pásma "
+"rozdělena mezi aktuální minimální a maximální rychlosti.\nMinimální hodnota: "
+"1,0 cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Dynamický spodní/horní práh překlopení X (0 % až 50 %) pro smíšené "
+"podvrstvy Local-Z. Když poměr míchání vrstev zůstane v rozmezí [X, 100% - X], "
+"zachová se původní pořadí průchodu. Když poměr klesne pod X nebo nad 100 % - "
+"X (tj. podíl tenčí komponenty je pod X), průchody se dynamicky převrátí, "
+"takže tlustší komponenta se tiskne zespodu a tenčí se tiskne nahoře, aby bylo "
+"vidět lépe. Nastavením na 0 % (výchozí) zakážete dynamické překlápění; "
+"nastavte na 50 %, abyste umožnili dynamické překlápění ve všech poměrech "
+"jiných než 50/50."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Tento panel ladění je pouze pro vývojáře. Neupravujte prosím jeho "
+"nastavení náhodně, jinak to může ovlivnit normální provoz sliceru a ukládání "
+"parametrů."
+
+msgid "I understand, continue"
+msgstr "Rozumím, pokračuj"
+
+msgid "Exit"
+msgstr "Výstup"
+
+msgid "One-click restore"
+msgstr "Obnovení jedním kliknutím"
+
+msgid "Render"
+msgstr "Render"
+
+msgid "Send to Render"
+msgstr "Odeslat do renderu"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Povolit realistický náhled osvětlení (Experimentální)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Experimentální, bez restartu)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Přidá samostatnou experimentální kartu 'Render' a položku 'Odeslat do renderu' v nabídce Tisk/Export. Změna platí okamžitě bez restartu; vypnutím se zobrazení ihned zruší a uvolní se zdroje GPU/HTTP/dočasné soubory."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "Zdroje GRender nebyly nalezeny (resources/grender/index.html). Zkontrolujte instalační balíček."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Pro aktuální podložku není k dispozici žádný platný G-code. Nejprve proveďte slicing a poté klikněte na 'Odeslat do renderu'."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Nepodařilo se spustit místní loopback HTTP server pro GRender."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Nepodařilo se inicializovat vestavěný WebView runtime pro GRender."
+
+msgid "Developer Panel"
+msgstr "Panel vývojáře"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Přepínejte experimentální funkce, konfigurujte parametry simulovaného "
+"serveru a zobrazujte informace a stav trysek. Upravujte opatrně."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Pokud chcete vyzkoušet Wonderprint-Orca Beta, klikněte zde"
 

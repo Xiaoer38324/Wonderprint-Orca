@@ -6510,6 +6510,9 @@ bool GUI_App::load_language(wxString language, bool initial)
     m_wxLocale->AddCatalog(SLIC3R_APP_KEY);
     m_active_language_code = requested_language_code;
     m_imgui->set_language(into_u8(requested_language_code));
+    if (mainframe) {
+        mainframe->on_grender_language_changed(into_u8(requested_language_code));
+    }
 
     //FIXME This is a temporary workaround, the correct solution is to switch to "C" locale during file import / export only.
     //wxSetlocale(LC_NUMERIC, "C");

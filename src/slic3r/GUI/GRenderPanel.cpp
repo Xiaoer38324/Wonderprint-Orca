@@ -88,6 +88,27 @@ bool GRenderPanel::has_static_resources()
     return boost::filesystem::is_regular_file(static_root_dir() / "index.html", ec);
 }
 
+static std::string sanitize_lang_code(const std::string& raw)
+{
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    return out;
+}
+
+std::string GRenderPanel::current_app_language_code()
+{
+    std::string lang = sanitize_lang_code(into_u8(wxGetApp().current_language_code()));
+    if (lang.empty() && wxGetApp().app_config) {
+        lang = sanitize_lang_code(wxGetApp().app_config->get("language"));
+    }
+    return lang.empty() ? std::string("en") : lang;
+}
+
 bool GRenderPanel::ensure_session_dir(std::string& err_out)
 {
     boost::system::error_code ec;
@@ -238,6 +259,7 @@ bool GRenderPanel::ensure_initialized(bool load_pending_job)
     } else {
         query += "&empty=1";
     }
+    query += "&lang=" + current_app_language_code();
 
     const std::string entry = server->entry_url(query);
     BOOST_LOG_TRIVIAL(info) << "GRenderPanel: initializing WebView with " << entry;
@@ -290,6 +312,16 @@ void GRenderPanel::on_tab_activated(bool active)
     }
 }
 
+void GRenderPanel::set_language(const std::string& lang_code)
+{
+    if (!m_initialized || !m_page_loaded)
+        return;
+    const std::string clean = sanitize_lang_code(lang_code);
+    if (clean.empty())
+        return;
+    run_bridge_script(wxString::Format("window.GRenderBridge?.setLanguage('%s');", from_u8(clean)));
+}
+
 void GRenderPanel::update_developer_mode()
 {
     if (m_webview) {
@@ -327,6 +359,7 @@ void GRenderPanel::on_webview_loaded(wxWebViewEvent& evt)
         return;
 
     m_page_loaded = true;
+    set_language(current_app_language_code());
     if (!m_is_active) {
         run_bridge_script("window.GRenderBridge?.setActive(false);");
     } else {

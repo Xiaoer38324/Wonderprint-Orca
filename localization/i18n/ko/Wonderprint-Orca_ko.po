@@ -21614,6 +21614,85 @@ msgstr "여러 개의 노즐 직경이 감지되었습니다. 다중 노즐 직�
 "슬라이스되고 각 노즐은 덮는 레이어를 더 두꺼운 단일 돌출로 병합합니다.\n\n참고: 다중 노즐 직경 모드는 실험적이며 일부 제한 사항이나 "
 "버그가 있을 수 있습니다. 전용 프로필은 아직 제공되지 않으므로 압출기와 필라멘트 설정을 수동으로 조정해야 합니다."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "이제 모든 노즐 직경이 동일합니다. 다중 노즐 직경 모드가 비활성화되고 플레이트는 단일 노즐 직경을 사용하여 슬라이스됩니다."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "명령 속도 색상 구성표에 표시된 명령 실행 속도를 계산하는 데 사용되는 시간 창(초)입니다.\n값이 작을수록 짧은 명령 "
+"버스트가 강조됩니다. 최소값: 0.05초"
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "이 값보다 큰 명령은 명령 속도 색상 구성표의 가장 높은 색상 대역을 사용합니다.\n실제 비율이 그보다 낮으면 색상 밴드는 "
+"실제 최소 비율과 최대 비율 사이에 분포됩니다.\n최소값: 1.0 cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "로컬-Z 혼합 하위 레이어에 대한 동적 하단/상단 뒤집기 임계값 X(0% ~ 50%). 레이어 혼합 비율이 [X, 100% - "
+"X] 이내로 유지되면 원래 패스 순서가 유지됩니다. 비율이 X 미만이거나 100% - X 이상으로 떨어지면(즉, 얇은 구성 요소의 점유율이 "
+"X 미만인 경우) 패스가 동적으로 반전되어 더 두꺼운 구성 요소가 아래쪽에 인쇄되고 더 얇은 구성 요소가 위쪽에 인쇄되어 시각적으로 더 "
+"눈에 띄게 됩니다. 동적 뒤집기를 비활성화하려면 0%(기본값)로 설정합니다. 50/50이 아닌 모든 비율에 걸쳐 동적 뒤집기를 활성화하려면 "
+"50%로 설정합니다."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "이 디버그 패널은 개발자 전용입니다. 설정을 임의로 수정하지 마십시오. 그렇지 않으면 슬라이서의 정상적인 작동 및 매개변수 "
+"저장에 영향을 미칠 수 있습니다."
+
+msgid "I understand, continue"
+msgstr "이해합니다. 계속하세요."
+
+msgid "Exit"
+msgstr "출구"
+
+msgid "One-click restore"
+msgstr "원클릭 복원"
+
+msgid "Render"
+msgstr "렌더링"
+
+msgid "Send to Render"
+msgstr "렌더링으로 보내기"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "사실적 조명 렌더링 미리보기 활성화(실험적)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(실험적, 재시작 불필요)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "상단에 독립적인 실험용 '렌더링' 탭과 인쇄/내보내기 메뉴의 '렌더링으로 보내기' 항목을 추가합니다. 재시작 없이 즉시 적용되며, 비활성화하면 렌더링 뷰를 즉시 제거하고 GPU/HTTP/임시 리소스를 해제합니다."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "GRender 리소스(resources/grender/index.html)를 찾을 수 없습니다. 설치 패키지를 확인하세요."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "현재 빌드판에 유효한 슬라이스 G-code가 없습니다. 먼저 슬라이스한 후 '렌더링으로 보내기'를 클릭하세요."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "GRender 로컬 루프백 HTTP 서버를 시작하지 못했습니다."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "GRender 내장 WebView 런타임을 초기화하지 못했습니다."
+
+msgid "Developer Panel"
+msgstr "개발자 패널"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "실험적 기능을 전환하고, 모의 서버 매개변수를 구성하고, 노즐 정보 및 상태를 확인하세요. 주의해서 수정하세요."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta를 사용해 보려면 다음을 클릭하세요"
 

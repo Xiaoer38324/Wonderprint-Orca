@@ -21254,6 +21254,82 @@ msgid "Multiple nozzle diameters detected. Multi-nozzle diameter mode will be "
 "will need to manually tune your extruder and filament settings."
 msgstr "偵測到多個噴嘴直徑。將啟用多噴嘴直徑模式：板材在最小噴嘴的層網格上進行切片，每個噴嘴將其覆蓋的層合併為單個更厚的擠出。\n\n注意：多噴嘴直徑模式是實驗性的，可能有一些限製或錯誤。專用設定檔尚不可用，因此您需要手動調整擠出機和燈絲設定。"
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "現在所有噴嘴直徑都相同。多噴嘴直徑模式將被停用，板材將使用單一噴嘴直徑進行切片。"
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "時間視窗（以秒為單位），用於計算命令速率配色方案中顯示的命令執行速率。\n較小的值突出顯示短突發命令。最小值：0.05 秒。"
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "高於此值的指令使用指令速率顏色方案的最高顏色帶。\n當實際速率低於它時，色帶分佈在實際最小速率和最大速率之間。\n最小值：1.0 "
+"cmds/s。"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Local-Z 混合子層的動態底部/頂部翻轉閾值 X（0% 到 50%）。當層混合比保持在 [X, 100% - X] "
+"範圍內時，將保留原始通道順序。當比率低於 X 或高於 100% - X（即較薄組件的份額低於 "
+"X）時，通道會動態翻轉，以便較厚的組件打印在底部，較薄的組件打印在頂部，以獲得更好的視覺突出效果。設定為 0%（預設）以停用動態翻轉；設定為 50% "
+"以啟用所有非 50/50 比率的動態翻轉。"
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "此調試面板僅供開發人員使用。請不要隨意修改其設置，否則可能會影響切片機的正常運作和參數保存。"
+
+msgid "I understand, continue"
+msgstr "我明白了，繼續"
+
+msgid "Exit"
+msgstr "出口"
+
+msgid "One-click restore"
+msgstr "一鍵恢復"
+
+msgid "Render"
+msgstr "真實渲染"
+
+msgid "Send to Render"
+msgstr "傳送到渲染"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "啟用物理光照渲染預覽（實驗性）"
+
+msgid "(Experimental, no restart required)"
+msgstr "（實驗性，無需重啟）"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "在頂部新增獨立的實驗性「真實渲染」分頁，並在列印/匯出選單中新增「傳送到渲染」選項。修改即時生效無需重啟；關閉後將立即銷毀渲染檢視並釋放顯存、本機 HTTP 服務與暫存檔案資源。"
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "找不到 GRender 靜態資源檔案（resources/grender/index.html），請檢查安裝套件是否完整。"
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "目前列印盤暫無有效的切片 G-code 結果，請先執行切片後再點擊「傳送到渲染」。"
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "啟動 GRender 本機迴路 HTTP 服務失敗。"
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "初始化 GRender 內嵌 WebView 執行階段失敗。"
+
+msgid "Developer Panel"
+msgstr "開發者小組"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "切换实验功能、配置模拟服务器参数以及查看喷嘴信息和状态。修改需謹慎。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
 

@@ -23470,6 +23470,80 @@ msgstr "Mehrere Düsendurchmesser erkannt. Der Modus mit mehreren "
 "verfügbar, daher müssen Sie Ihre Extruder- und Filamenteinstellungen manuell "
 "anpassen."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Alle Düsendurchmesser sind jetzt identisch. Der Modus mit mehreren "
+"Düsendurchmessern wird deaktiviert und die Platte wird mit einem einzelnen "
+"Düsendurchmesser geschnitten."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Zeitfenster in Sekunden, das zur Berechnung der Befehlsausführungsrate "
+"verwendet wird, die im Farbschema „Befehlsrate“ angezeigt wird.\nKleinere "
+"Werte heben kurze Befehlsstöße hervor. Mindestwert: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Befehle über diesem Wert verwenden das höchste Farbband des "
+"Befehlsraten-Farbschemas.\nWenn die tatsächlichen Sätze darunter liegen, "
+"werden die Farbbänder zwischen den tatsächlichen Mindest- und Höchstsätzen "
+"verteilt.\nMindestwert: 1,0 cmds/s."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Dieses Debug-Panel ist nur für Entwickler. Bitte ändern Sie die "
+"Einstellungen nicht nachlässig, da dies sonst den normalen Betrieb des "
+"Slicers und das Speichern von Parametern beeinträchtigen kann."
+
+msgid "I understand, continue"
+msgstr "Ich verstehe, fahren Sie fort"
+
+msgid "Exit"
+msgstr "Ausfahrt"
+
+msgid "One-click restore"
+msgstr "Wiederherstellung mit einem Klick"
+
+msgid "Render"
+msgstr "Rendern"
+
+msgid "Send to Render"
+msgstr "An Render senden"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Realistische Licht-Rendervorschau aktivieren (Experimentell)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Experimentell, kein Neustart erforderlich)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Fügt einen unabhängigen experimentellen Render-Tab und 'An Render senden' im Drucken/Export-Menü hinzu. Wirkt sofort ohne Neustart; beim Deaktivieren werden Ansicht sowie GPU-, HTTP- und temporäre Ressourcen sofort freigegeben."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "GRender-Ressourcen nicht gefunden (resources/grender/index.html). Bitte Installationspaket prüfen."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Kein gültiger geslicter G-code für die aktuelle Druckplatte verfügbar. Bitte zuerst slicen und dann auf 'An Render senden' klicken."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Lokaler Loopback-HTTP-Server für GRender konnte nicht gestartet werden."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Eingebettete WebView-Laufzeitumgebung für GRender konnte nicht initialisiert werden."
+
+msgid "Developer Panel"
+msgstr "Entwicklerpanel"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Schalten Sie experimentelle Funktionen um, konfigurieren Sie "
+"simulierte Serverparameter und zeigen Sie Düseninformationen und -status an. "
+"Mit Vorsicht modifizieren."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Wenn Sie Wonderprint-Orca Beta ausprobieren möchten, können Sie hier "

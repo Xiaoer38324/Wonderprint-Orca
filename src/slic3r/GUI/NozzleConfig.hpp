@@ -130,6 +130,10 @@ bool validate_nozzle_configuration_against_server(wxWindow *parent);
 bool server_calibration_disabled();
 void set_server_calibration_disabled(bool disabled);
 
+// Restore the debug-panel settings (Mock Server, server calibration switch, experimental features and
+// the labels of the experimental / Wondermaker preference filters) to their application defaults.
+void reset_debug_settings_to_defaults();
+
 // ---------------------------------------------------------------------------------------------------
 // Experimental features visibility (debug)
 // ---------------------------------------------------------------------------------------------------

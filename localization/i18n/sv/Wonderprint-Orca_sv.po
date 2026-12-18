@@ -22806,6 +22806,95 @@ msgstr "Flera munstycksdiametrar har upptäckts. Läget för flera "
 "profiler är inte tillgängliga ännu, så du måste justera dina extruder- och "
 "filamentinställningar manuellt."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Alla munstycksdiametrar är nu identiska. Läget för "
+"multimunstycksdiameter kommer att inaktiveras, och plattan kommer att skivas "
+"med en enda munstycksdiameter."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Tidsfönster, i sekunder, används för att beräkna "
+"kommandoexekveringshastigheten som visas i färgschemat Command Rate.\nMindre "
+"värden markerar korta skurar av kommandon. Minsta värde: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Kommandon över detta värde använder det högsta färgbandet i "
+"färgschemat Command Rate.\nNär de faktiska värdena ligger under det, fördelas "
+"färgbanden mellan de faktiska lägsta och högsta värdena.\nMinsta värde: 1,0 "
+"cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Dynamisk bottom/top-flip-tröskel X (0 % till 50 %) för Local-Z "
+"blandade underlager. När lagerblandningskvoten håller sig inom [X, 100% - X] "
+"bevaras den ursprungliga passordningen. När kvoten sjunker under X eller över "
+"100% - X (dvs. den tunnare komponentens andel är under X), vänder passen "
+"dynamiskt så att den tjockare komponenten skriver ut längst ner och den "
+"tunnare komponenten skrivs ut ovanpå för bättre visuell framträdande. Ställ "
+"in till 0% (standard) för att inaktivera dynamisk vändning; Ställ in till 50 "
+"% för att aktivera dynamisk vändning över alla icke-50/50-förhållanden."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Denna felsökningspanel är endast för utvecklare. Ändra inte dess "
+"inställningar slentrianmässigt, annars kan det påverka skivarens normala "
+"funktion och parametersparande."
+
+msgid "I understand, continue"
+msgstr "Jag förstår, fortsätt"
+
+msgid "Exit"
+msgstr "Utgång"
+
+msgid "One-click restore"
+msgstr "Återställ med ett klick"
+
+msgid "Render"
+msgstr "Rendera"
+
+msgid "Send to Render"
+msgstr "Skicka till rendering"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Aktivera realistisk ljusförhandsvisning (Experimentell)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Experimentell, ingen omstart krävs)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Lägger till en fristående experimentell Render-flik och 'Skicka till rendering' i Skriv ut/Exportera-menyn. Gäller omedelbart utan omstart; vid inaktivering frigörs GPU-, HTTP- och temporära resurser direkt."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "GRender-resurser hittades inte (resources/grender/index.html). Kontrollera installationspaketet."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Ingen giltig skivad G-code finns för aktuell platta. Skiva först och klicka sedan på 'Skicka till rendering'."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Det gick inte att starta den lokala loopback HTTP-servern för GRender."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Det gick inte att initiera den inbäddade WebView-körningen för GRender."
+
+msgid "Developer Panel"
+msgstr "Utvecklarpanel"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Växla experimentella funktioner, konfigurera skenserverparametrar och "
+"visa munstycksinformation och status. Ändra med försiktighet."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

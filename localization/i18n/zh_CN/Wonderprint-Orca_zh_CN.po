@@ -21121,6 +21121,80 @@ msgid "Multiple nozzle diameters detected. Multi-nozzle diameter mode will be "
 "will need to manually tune your extruder and filament settings."
 msgstr "检测到多个喷嘴直径。将启用多喷嘴直径模式：板材在最小喷嘴的层网格上进行切片，每个喷嘴将其覆盖的层合并为单个更厚的挤出。\n\n注意：多喷嘴直径模式是实验性的，可能有一些限制或错误。专用配置文件尚不可用，因此您需要手动调整挤出机和灯丝设置。"
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "现在所有喷嘴直径都相同。多喷嘴直径模式将被禁用，板材将使用单一喷嘴直径进行切片。"
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "时间窗口（以秒为单位），用于计算命令速率配色方案中显示的命令执行速率。\n较小的值突出显示短突发命令。最小值：0.05 秒。"
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "高于此值的命令使用命令速率颜色方案的最高颜色带。\n当实际速率低于它时，色带分布在实际最小速率和最大速率之间。\n最小值：1.0 "
+"cmds/s。"
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Local-Z 混合子层的动态底部/顶部翻转阈值 X（0% 到 50%）。当层混合比保持在 [X, 100% - X] "
+"范围内时，将保留原始通道顺序。当比率低于 X 或高于 100% - X（即较薄组件的份额低于 "
+"X）时，通道会动态翻转，以便较厚的组件打印在底部，较薄的组件打印在顶部，以获得更好的视觉突出效果。设置为 0%（默认）以禁用动态翻转；设置为 50% "
+"以启用所有非 50/50 比率的动态翻转。"
+
+msgid "This debug panel is for developers only. Please do not modify its settings casually, otherwise it may affect the normal operation of the slicer and parameter saving."
+msgstr "此调试面板仅供开发者使用，请勿随意修改其中的参数，否则可能影响切片软件的正常运行以及参数保存。"
+
+msgid "I understand, continue"
+msgstr "我已知晓，坚持进入"
+
+msgid "Exit"
+msgstr "退出"
+
+msgid "One-click restore"
+msgstr "一键恢复"
+
+msgid "Render"
+msgstr "真实渲染"
+
+msgid "Send to Render"
+msgstr "发送到渲染"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "启用物理光照渲染预览（实验性）"
+
+msgid "(Experimental, no restart required)"
+msgstr "（实验性，无需重启）"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "在顶部新增独立的实验性「真实渲染」标签页，并在打印/导出菜单中增加「发送到渲染」选项。修改即时生效无需重启；关闭后将立即销毁渲染视图并释放显存、本地 HTTP 服务与临时文件资源。"
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "未找到 GRender 静态资源文件（resources/grender/index.html），请检查安装包是否完整。"
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "当前打印板暂无有效的切片 G-code 结果，请先执行切片后再点击「发送到渲染」。"
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "启动 GRender 本地回环 HTTP 服务失败。"
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "初始化 GRender 内嵌 WebView 运行时失败。"
+
+msgid "Developer Panel"
+msgstr "开发调试面板"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "切换实验功能、配置模拟服务器参数以及查看喷嘴信息和状态。修改需谨慎。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想尝试Wonderprint-Orca Beta，您可以点击"
 
@@ -21562,30 +21636,3 @@ msgstr "检测到多个喷嘴直径。将启用多喷嘴直径模式：板材在
 #, c-format, boost-format
 #~ msgid "The selected preset: %s is not found."
 #~ msgstr "未找到所选预设：%s。"
-
-msgid "Render"
-msgstr "真实渲染"
-
-msgid "Send to Render"
-msgstr "发送到渲染"
-
-msgid "Enable realistic lighting render preview (Experimental)"
-msgstr "启用物理光照渲染预览（实验性）"
-
-msgid "(Experimental, no restart required)"
-msgstr "（实验性，无需重启）"
-
-msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
-msgstr "在顶部新增独立的实验性「真实渲染」标签页，并在打印/导出菜单中增加「发送到渲染」选项。修改即时生效无需重启；关闭后将立即销毁渲染视图并释放显存、本地 HTTP 服务与临时文件资源。"
-
-msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
-msgstr "未找到 GRender 静态资源文件（resources/grender/index.html），请检查安装包是否完整。"
-
-msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
-msgstr "当前打印板暂无有效的切片 G-code 结果，请先执行切片后再点击「发送到渲染」。"
-
-msgid "Failed to start the local loopback HTTP server for GRender."
-msgstr "启动 GRender 本地回环 HTTP 服务失败。"
-
-msgid "Failed to initialize the embedded WebView runtime for GRender."
-msgstr "初始化 GRender 内嵌 WebView 运行时失败。"

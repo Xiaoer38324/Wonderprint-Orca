@@ -9,6 +9,7 @@
 #include "GUI.hpp"
 #include "I18N.hpp"
 #include "MainFrame.hpp"
+#include "MsgDialog.hpp"
 #include "NozzleConfig.hpp"
 #include "Widgets/StaticLine.hpp"
 #include "libslic3r/LocalesUtils.hpp"
@@ -44,6 +45,19 @@ MultiNozzleSettingsDialog::MultiNozzleSettingsDialog(wxWindow *parent)
     SetSize(wxSize(FromDIP(680), FromDIP(860)));
     Layout();
     CentreOnScreen();
+}
+
+bool MultiNozzleSettingsDialog::confirm_debug_panel_entry(wxWindow *parent)
+{
+    wxWindow *dialog_parent = parent != nullptr ? parent : static_cast<wxWindow *>(wxGetApp().mainframe);
+    MessageDialog dialog(dialog_parent,
+                         _L("This debug panel is for developers only. Please do not modify its settings casually, "
+                            "otherwise it may affect the normal operation of the slicer and parameter saving."),
+                         _L("Warning"),
+                         wxYES_NO | wxICON_WARNING);
+    dialog.SetButtonLabel(wxID_YES, _L("I understand, continue"));
+    dialog.SetButtonLabel(wxID_NO, _L("Exit"), true);
+    return dialog.ShowModal() == wxID_YES;
 }
 
 void MultiNozzleSettingsDialog::build_ui()
@@ -209,8 +223,9 @@ void MultiNozzleSettingsDialog::build_ui()
     });
     main_sizer->Add(m_wondermaker_pref_labels_text, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
-    auto *buttons = new DialogButtons(this, { "OK", "Cancel" });
+    auto *buttons = new DialogButtons(this, { "One-click restore", "OK", "Cancel" }, "", 1 /*left_aligned*/);
     main_sizer->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(10));
+    buttons->GetFIRST()->Bind(wxEVT_BUTTON, &MultiNozzleSettingsDialog::on_restore_defaults, this);
     buttons->GetOK()->Bind(wxEVT_BUTTON, &MultiNozzleSettingsDialog::on_ok, this);
     buttons->GetCANCEL()->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { EndModal(wxID_CANCEL); });
 
@@ -367,6 +382,37 @@ void MultiNozzleSettingsDialog::on_ok(wxCommandEvent &)
 {
     apply_to_config();
     EndModal(wxID_OK);
+}
+
+void MultiNozzleSettingsDialog::on_restore_defaults(wxCommandEvent &)
+{
+    reset_debug_settings_to_defaults();
+
+    if (m_mock_server_text != nullptr)
+        m_mock_server_text->SetValue(wxString::FromUTF8(mock_server_json().c_str()));
+    if (m_disable_server_calib_checkbox != nullptr)
+        m_disable_server_calib_checkbox->SetValue(server_calibration_disabled());
+    if (m_experimental_checkbox != nullptr)
+        m_experimental_checkbox->SetValue(experimental_features_enabled());
+    if (m_experimental_labels_text != nullptr)
+        m_experimental_labels_text->SetValue(wxString::FromUTF8(experimental_features_labels().c_str()));
+    if (m_wondermaker_pref_labels_text != nullptr)
+        m_wondermaker_pref_labels_text->SetValue(wxString::FromUTF8(wondermaker_pref_labels().c_str()));
+
+    // Nozzle settings: all nozzles default to 0.4 mm with the standard flow type, and AMS selection is off.
+    if (m_ams_checkbox != nullptr)
+        m_ams_checkbox->SetValue(false);
+    const int default_size_index = nearest_nozzle_size_index(0.4);
+    for (ExtruderRow &row : m_extruder_rows) {
+        if (row.diameter != nullptr)
+            row.diameter->SetSelection(default_size_index);
+        if (row.flow != nullptr)
+            row.flow->SetSelection(0);
+    }
+
+    update_ams_hint();
+    update_mode_status();
+    apply_to_config();
 }
 
 void MultiNozzleSettingsDialog::apply_to_config()

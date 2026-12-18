@@ -23265,6 +23265,96 @@ msgstr "Vários diâmetros de bico detectados. O modo de diâmetro de vários "
 "então você precisará ajustar manualmente as configurações da extrusora e do "
 "filamento."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Todos os diâmetros dos bicos agora são idênticos. O modo de diâmetro "
+"de bico múltiplo será desativado e a placa será fatiada usando um único "
+"diâmetro de bico."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Janela de tempo, em segundos, usada para calcular a taxa de execução "
+"do comando mostrada no esquema de cores Command Rate.\nValores menores "
+"destacam sequências curtas de comandos. Valor mínimo: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Os comandos acima deste valor usam a faixa de cores mais alta do "
+"esquema de cores Command Rate.\nQuando as taxas reais estão abaixo dela, as "
+"faixas coloridas são distribuídas entre as taxas mínimas e máximas "
+"reais.\nValor mínimo: 1,0 cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Limite dinâmico de flip inferior/superior X (0% a 50%) para subcamadas "
+"mistas Local-Z. Quando a razão de mistura de camadas permanece dentro de [X, "
+"100% - X], a ordem de passagem original é preservada. Quando a razão cai "
+"abaixo de X ou acima de 100% - X (ou seja, a participação do componente mais "
+"fino é inferior a X), as passadas invertem dinamicamente para que o "
+"componente mais grosso imprima na parte inferior e o componente mais fino "
+"imprima em cima para melhor destaque visual. Defina para 0% (padrão) para "
+"desativar a inversão dinâmica; Defina para 50% para habilitar a inversão "
+"dinâmica em todas as proporções que não sejam 50/50."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Este painel de depuração é apenas para desenvolvedores. Por favor, não "
+"modifique suas configurações casualmente, caso contrário, isso pode afetar a "
+"operação normal do slicer e o salvamento de parâmetros."
+
+msgid "I understand, continue"
+msgstr "entendi, continue"
+
+msgid "Exit"
+msgstr "Saída"
+
+msgid "One-click restore"
+msgstr "Restauração com um clique"
+
+msgid "Render"
+msgstr "Renderizar"
+
+msgid "Send to Render"
+msgstr "Enviar para Render"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Ativar prévia de renderização com iluminação realista (Experimental)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Experimental, sem reiniciar)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Adiciona uma aba experimental independente 'Renderizar' e a ação 'Enviar para Render' no menu Imprimir/Exportar. Entra em vigor imediatamente; ao desativar, destrói a visualização e libera na hora os recursos de GPU/HTTP/temporários."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "Recursos do GRender não encontrados (resources/grender/index.html). Verifique o pacote de instalação."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Nenhum G-code fatiado válido disponível para a mesa atual. Fatie primeiro e depois clique em 'Enviar para Render'."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Falha ao iniciar o servidor HTTP local de loopback para o GRender."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Falha ao inicializar o runtime WebView integrado para o GRender."
+
+msgid "Developer Panel"
+msgstr "Painel do desenvolvedor"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Alterne recursos experimentais, configure parâmetros de servidor "
+"simulados e visualize informações e status dos bicos. Modifique com cuidado."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Se você gostaria de testar o Wonderprint-Orca Beta, clique para"
 

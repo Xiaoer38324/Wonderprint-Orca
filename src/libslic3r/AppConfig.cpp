@@ -380,12 +380,15 @@ void AppConfig::set_defaults()
     if (get("quick_change").empty()) {
         set_bool("quick_change", false);
     }
+    if (get("multi_nozzle", "experimental_features_enabled").empty()){
+        set("multi_nozzle", "experimental_features_enabled", false);
+    }
     if (get("multi_nozzle", "experimental_features_labels").empty()){
         set_str("multi_nozzle", "experimental_features_labels", "enable_grender_preview,mixed_filament_local_z_flip_threshold,smart_nozzle_adaptation");
     }   
 
     if (get("multi_nozzle", "mock_server_json").empty()){
-        set_str("multi_nozzle", "mock_server_json","{\"nozzle_diameter\":[0.4,0.4,0.4,0.4]}}");
+        set_str("multi_nozzle", "mock_server_json","{\"nozzle_diameter\":[0.4,0.4,0.4,0.4]}");
     }   
     if (get("multi_nozzle", "disable_server_calibration").empty()){
         set("multi_nozzle", "disable_server_calibration", true);

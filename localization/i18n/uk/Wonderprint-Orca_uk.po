@@ -22224,6 +22224,96 @@ msgstr "Виявлено кілька діаметрів сопел. Буде в
 "поки що недоступні, тому вам потрібно буде вручну налаштувати параметри "
 "екструдера та нитки."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Усі діаметри сопел тепер ідентичні. Режим із кількома діаметрами сопел "
+"буде вимкнено, і пластина буде нарізана за допомогою одного діаметра сопел."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Часове вікно в секундах, яке використовується для обчислення швидкості "
+"виконання команд, що відображається в схемі кольорів Command Rate.\nМенші "
+"значення виділяють короткі серії команд. Мінімальне значення: 0,05 с."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Команди, що перевищують це значення, використовують найвищий діапазон "
+"кольорів у схемі кольорів Command Rate.\nКоли фактичні ставки нижчі, "
+"кольорові смуги розподіляються між фактичними мінімальними та максимальними "
+"ставками.\nМінімальне значення: 1,0 cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Динамічний нижній/верхній поріг повороту X (від 0% до 50%) для "
+"змішаних підшарів Local-Z. Коли співвідношення змішування шарів залишається в "
+"межах [X, 100% - X], початковий порядок проходження зберігається. Коли "
+"співвідношення падає нижче X або перевищує 100% - X (тобто частка тоншого "
+"компонента нижча за X), проходи динамічно перевертаються, тому товщий "
+"компонент друкується знизу, а тонший компонент друкується зверху для кращої "
+"візуальної помітності. Встановіть значення 0% (за замовчуванням), щоб "
+"вимкнути динамічне гортання; встановіть значення 50%, щоб увімкнути динамічне "
+"перемикання в усіх співвідношеннях, відмінних від 50/50."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Ця панель налагодження лише для розробників. Будь ласка, не змінюйте "
+"його налаштування випадково, інакше це може вплинути на нормальну роботу "
+"зрізу та збереження параметрів."
+
+msgid "I understand, continue"
+msgstr "Розумію, продовжуй"
+
+msgid "Exit"
+msgstr "Вихід"
+
+msgid "One-click restore"
+msgstr "Відновлення в один клік"
+
+msgid "Render"
+msgstr "Рендер"
+
+msgid "Send to Render"
+msgstr "Надіслати до рендеру"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Увімкнути попередній перегляд з реалістичним освітленням (експериментально)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Експериментально, без перезапуску)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Додає окрему експериментальну вкладку «Рендер» і дію «Надіслати до рендеру» у меню Друку/Експорту. Працює одразу без перезапуску; вимкнення негайно знищує перегляд і звільняє ресурси GPU/HTTP/тимчасові файли."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "Ресурси GRender не знайдено (resources/grender/index.html). Перевірте пакет встановлення."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Для поточної пластини немає дійсного нарізаного G-code. Спочатку наріжте модель, а потім натисніть «Надіслати до рендеру»."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Не вдалося запустити локальний loopback HTTP-сервер для GRender."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Не вдалося ініціалізувати вбудоване середовище WebView для GRender."
+
+msgid "Developer Panel"
+msgstr "Панель розробника"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Перемикайте експериментальні функції, налаштовуйте параметри "
+"імітаційного сервера та переглядайте інформацію та стан сопел. Змінюйте з "
+"обережністю."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Якщо ви хочете спробувати бета-версію Wonderprint-Orca, ви можете "

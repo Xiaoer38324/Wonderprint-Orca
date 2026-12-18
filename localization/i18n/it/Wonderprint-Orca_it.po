@@ -23518,6 +23518,98 @@ msgstr "Rilevati diametri multipli di ugelli. Verrà abilitata la modalità "
 "dedicati non sono ancora disponibili, quindi dovrai regolare manualmente le "
 "impostazioni dell'estrusore e del filamento."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Tutti i diametri degli ugelli sono ora identici. La modalità diametro "
+"ugelli multipli verrà disabilitata e la piastra verrà affettata utilizzando "
+"un diametro ugello singolo."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Finestra temporale, in secondi, utilizzata per calcolare la velocità "
+"di esecuzione del comando mostrata nello schema colori Command Rate.\nValori "
+"più piccoli evidenziano brevi sequenze di comandi. Valore minimo: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "I comandi al di sopra di questo valore utilizzano la banda di colore "
+"più alta dello schema di colori Command Rate.\nQuando le tariffe effettive "
+"sono inferiori, le fasce di colore vengono distribuite tra le tariffe minime "
+"e massime effettive.\nValore minimo: 1,0 cmd/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Soglia dinamica di flip inferiore/superiore X (0% a 50%) per "
+"sottostrati misti Local-Z. Quando il rapporto di miscelazione dei strati "
+"rimane entro [X, 100% - X], l'ordine di passaggio originale viene mantenuto. "
+"Quando il rapporto scende sotto X o sopra 100% - X (cioè la quota del "
+"componente più sottile è inferiore a X), le passaggi si invertono "
+"dinamicamente in modo che il componente più spesso stampi sul basso e il "
+"componente più sottile stampi sopra per una migliore prominenza visiva. "
+"Imposta su 0% (predefinito) per disabilitare il flipping dinamico; impostato "
+"al 50% per abilitare il flipping dinamico su tutti i rapporti non 50/50."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Questo pannello di debug è riservato agli sviluppatori. Si prega di "
+"non modificare le sue impostazioni casualmente, altrimenti potrebbe "
+"influenzare il normale funzionamento dell'affettatrice e il salvataggio dei "
+"parametri."
+
+msgid "I understand, continue"
+msgstr "Ho capito, continua"
+
+msgid "Exit"
+msgstr "Uscita"
+
+msgid "One-click restore"
+msgstr "Ripristino con un clic"
+
+msgid "Render"
+msgstr "Rendering"
+
+msgid "Send to Render"
+msgstr "Invia al render"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Abilita anteprima di rendering con illuminazione realistica (Sperimentale)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Sperimentale, nessun riavvio richiesto)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Aggiunge una scheda sperimentale 'Rendering' e l’azione 'Invia al render' nel menu Stampa/Esporta. Ha effetto immediato senza riavvio; disabilitandola distrugge subito la vista e rilascia le risorse GPU/HTTP/temporanee."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "Risorse GRender non trovate (resources/grender/index.html). Verificare il pacchetto di installazione."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Nessun G-code generato valido per il piatto attuale. Esegui prima lo slicing, poi clicca su 'Invia al render'."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Impossibile avviare il server HTTP locale di loopback per GRender."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Impossibile inizializzare il runtime WebView integrato per GRender."
+
+msgid "Developer Panel"
+msgstr "Pannello degli sviluppatori"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Attiva/disattiva le funzionalità sperimentali, configura i parametri "
+"del server fittizio e visualizza le informazioni e lo stato degli ugelli. "
+"Modificare con cautela."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Se vuoi provare Wonderprint-Orca Beta, puoi cliccare su"
 

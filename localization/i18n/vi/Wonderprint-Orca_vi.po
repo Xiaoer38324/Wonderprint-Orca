@@ -22562,6 +22562,94 @@ msgstr "Đã phát hiện nhiều đường kính vòi phun. Chế độ đườ
 "hoặc lỗi. Hiện chưa có sẵn các cấu hình chuyên dụng, vì vậy bạn sẽ cần phải "
 "điều chỉnh thủ công các cài đặt máy đùn và dây tóc của mình."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Tất cả các đường kính vòi phun bây giờ giống hệt nhau. Chế độ đường "
+"kính nhiều vòi phun sẽ bị tắt và tấm sẽ được cắt bằng một đường kính vòi phun "
+"duy nhất."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Cửa sổ thời gian, tính bằng giây, được sử dụng để tính toán tốc độ "
+"thực hiện lệnh được hiển thị trong sơ đồ màu Tốc độ lệnh.\nCác giá trị nhỏ "
+"hơn làm nổi bật các chuỗi lệnh ngắn. Giá trị tối thiểu: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Các lệnh trên giá trị này sử dụng dải màu cao nhất của bảng màu Tốc độ "
+"lệnh.\nKhi tỷ lệ thực tế thấp hơn nó, các dải màu được phân bổ giữa tỷ lệ tối "
+"thiểu và tối đa thực tế.\nGiá trị tối thiểu: 1,0 cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Ngưỡng lật đáy/trên động X (0% đến 50%) đối với các lớp con hỗn hợp "
+"Local-Z. Khi tỷ lệ trộn lớp vẫn nằm trong [X, 100% - X], thứ tự vượt qua ban "
+"đầu được giữ nguyên. Khi tỷ lệ giảm xuống dưới X hoặc trên 100% - X (tức là "
+"thị phần của thành phần mỏng hơn dưới X), các đường chuyền sẽ tự động lật để "
+"thành phần dày hơn in ở phía dưới và thành phần mỏng hơn in lên trên để có "
+"hình ảnh nổi bật hơn. Đặt thành 0% (mặc định) để tắt tính năng lật động; được "
+"đặt thành 50% để cho phép lật động trên tất cả các tỷ lệ không phải 50/50."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Bảng gỡ lỗi này chỉ dành cho nhà phát triển. Vui lòng không tự ý sửa "
+"đổi cài đặt của nó, nếu không nó có thể ảnh hưởng đến hoạt động bình thường "
+"của bộ cắt và lưu tham số."
+
+msgid "I understand, continue"
+msgstr "Tôi hiểu, tiếp tục"
+
+msgid "Exit"
+msgstr "Ra"
+
+msgid "One-click restore"
+msgstr "Khôi phục bằng một cú nhấp chuột"
+
+msgid "Render"
+msgstr "Kết xuất"
+
+msgid "Send to Render"
+msgstr "Gửi tới kết xuất"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Bật xem trước kết xuất ánh sáng thực tế (Thử nghiệm)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Thử nghiệm, không cần khởi động lại)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Thêm thẻ 'Kết xuất' thử nghiệm độc lập và mục 'Gửi tới kết xuất' trong menu In/Xuất. Có hiệu lực ngay không cần khởi động lại; khi tắt sẽ hủy chế độ xem và giải phóng ngay tài nguyên GPU/HTTP/tạm."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "Không tìm thấy tài nguyên GRender (resources/grender/index.html). Vui lòng kiểm tra gói cài đặt."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Chưa có G-code đã cắt lớp hợp lệ cho bàn in hiện tại. Vui lòng cắt lớp trước rồi nhấn 'Gửi tới kết xuất'."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Không thể khởi chạy máy chủ HTTP loopback cục bộ cho GRender."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Không thể khởi tạo runtime WebView nhúng cho GRender."
+
+msgid "Developer Panel"
+msgstr "Bảng điều khiển dành cho nhà phát triển"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Chuyển đổi các tính năng thử nghiệm, định cấu hình các tham số máy chủ "
+"mô phỏng cũng như xem thông tin và trạng thái của vòi phun. Sửa đổi một cách "
+"thận trọng."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Nếu bạn muốn dùng thử Wonderprint-Orca Beta, bạn có thể nhấp để"
 

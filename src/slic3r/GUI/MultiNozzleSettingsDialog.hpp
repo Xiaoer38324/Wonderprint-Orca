@@ -28,6 +28,10 @@ public:
     explicit MultiNozzleSettingsDialog(wxWindow *parent = nullptr);
     ~MultiNozzleSettingsDialog() override = default;
 
+    // Shows the developer warning before the debug panel is opened. Returns true when the user decides
+    // to continue; the warning is shown on every call and cannot be suppressed.
+    static bool confirm_debug_panel_entry(wxWindow *parent);
+
 private:
     struct ExtruderRow
     {
@@ -38,6 +42,7 @@ private:
     void on_dpi_changed(const wxRect &suggested_rect) override {}
 
     void on_ok(wxCommandEvent &evt);
+    void on_restore_defaults(wxCommandEvent &evt);
 
     void build_ui();
     void build_extruder_rows(wxWindow *parent, const std::vector<double> &diameters, const std::vector<int> &flow_types);

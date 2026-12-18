@@ -3324,8 +3324,10 @@ void MainFrame::init_menubar_as_editor()
     // editor below the printer card.
     if (wxGetApp().get_mode() == comDevelop)
         append_menu_item(
-            parent_menu, wxID_ANY, _L("Multi nozzle diameter settings..."), "",
+            parent_menu, wxID_ANY, _L("Developer Panel"), "",
             [this](wxCommandEvent &) {
+                if (!MultiNozzleSettingsDialog::confirm_debug_panel_entry(this))
+                    return;
                 MultiNozzleSettingsDialog dlg(this);
                 dlg.ShowModal();
             },
@@ -3354,9 +3356,11 @@ void MainFrame::init_menubar_as_editor()
     // editor below the printer card.
     if (wxGetApp().get_mode() == comDevelop)
         append_menu_item(
-            m_topbar->GetTopMenu(), wxID_ANY, _L("Multi nozzle diameter settings..."),
-            _L("Configure the size and flow type of the nozzle each extruder carries."),
+            m_topbar->GetTopMenu(), wxID_ANY, _L("Developer Panel"),
+            _L("Toggle experimental features, configure mock server parameters, and view nozzle info and status. Modify with caution."),
             [this](wxCommandEvent &) {
+                if (!MultiNozzleSettingsDialog::confirm_debug_panel_entry(this))
+                    return;
                 MultiNozzleSettingsDialog dlg(this);
                 dlg.ShowModal();
             },
@@ -4518,6 +4522,7 @@ void MainFrame::send_current_gcode_to_grender()
     meta["filamentColors"] = filament_colors;
     meta["plateIndex"]     = m_plater->get_partplate_list().get_curr_plate_index() + 1;
     meta["source"]         = "Wonderprint-Orca";
+    meta["language"]       = GRenderPanel::current_app_language_code();
 
     if (cfg_ptr) {
         if (cfg_ptr->has("layer_height")) {
@@ -4587,6 +4592,13 @@ void MainFrame::send_current_gcode_to_grender()
         } else {
             m_grender_panel->on_tab_activated(true);
         }
+    }
+}
+
+void MainFrame::on_grender_language_changed(const std::string& lang_code)
+{
+    if (m_grender_panel && m_grender_panel->is_initialized()) {
+        m_grender_panel->set_language(lang_code);
     }
 }
 

@@ -23030,6 +23030,97 @@ msgstr "Er zijn meerdere spuitmonddiameters gedetecteerd. De modus voor "
 "zich meebrengen. Er zijn nog geen speciale profielen beschikbaar, dus u zult "
 "uw extruder- en filamentinstellingen handmatig moeten afstemmen."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Alle mondstukdiameters zijn nu identiek. De modus met meerdere "
+"spuitmonddiameters wordt uitgeschakeld en de plaat wordt gesneden met een "
+"enkele spuitmonddiameter."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Tijdvenster, in seconden, gebruikt om de uitvoeringssnelheid van "
+"opdrachten te berekenen, weergegeven in het kleurenschema Command "
+"Rate.\nKleinere waarden markeren korte reeksen opdrachten. Minimale waarde: "
+"0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Commando's boven deze waarde gebruiken de hoogste kleurenband van het "
+"Command Rate-kleurenschema.\nWanneer de werkelijke tarieven daaronder liggen, "
+"worden de kleurbanden verdeeld tussen de werkelijke minimum- en "
+"maximumtarieven.\nMinimale waarde: 1,0 cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Dynamische bottom/top flip drempel X (0% tot 50%) voor Local-Z "
+"gemengde sublagen. Wanneer de laagmengverhouding binnen [X, 100% - X blijft, "
+"blijft de oorspronkelijke doorloopvolgorde behouden. Wanneer de verhouding "
+"onder X of boven 100% - X zakt (d.w.z. het aandeel van de dunnere component "
+"onder X ligt), draaien de passen dynamisch om, zodat het dikkere component "
+"onderaan print en het dunnere component bovenop voor een betere visuele "
+"prominentie. Stel in op 0% (standaard) om dynamisch flippen uit te schakelen; "
+"Stel op 50% om dynamisch flippen in te schakelen voor alle niet-50/50 "
+"verhoudingen."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Dit foutopsporingspaneel is alleen voor ontwikkelaars. Wijzig de "
+"instellingen niet terloops, anders kan dit de normale werking van de slicer "
+"en het opslaan van parameters beïnvloeden."
+
+msgid "I understand, continue"
+msgstr "Ik begrijp het, ga verder"
+
+msgid "Exit"
+msgstr "Uitgang"
+
+msgid "One-click restore"
+msgstr "Herstellen met één klik"
+
+msgid "Render"
+msgstr "Renderen"
+
+msgid "Send to Render"
+msgstr "Verzenden naar Render"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Realistische lichtweergave-voorvertoning inschakelen (Experimenteel)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Experimenteel, geen herstart vereist)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Voegt een apart experimenteel tabblad 'Renderen' en 'Verzenden naar Render' toe aan het Print/Export-menu. Werkt direct zonder herstart; uitschakelen verwijdert de weergave en geeft GPU/HTTP/tijdelijke bestanden direct vrij."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "GRender-bronnen niet gevonden (resources/grender/index.html). Controleer het installatiepakket."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Geen geldige geslicede G-code beschikbaar voor de huidige plaat. Slice eerst en klik daarna op 'Verzenden naar Render'."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Kan de lokale loopback HTTP-server voor GRender niet starten."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Kan de ingebedde WebView-runtime voor GRender niet initialiseren."
+
+msgid "Developer Panel"
+msgstr "Ontwikkelaarspaneel"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Schakel experimentele functies in, configureer nepserverparameters en "
+"bekijk spuitmondinformatie en -status. Wees voorzichtig."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

@@ -23170,6 +23170,95 @@ msgstr "Több fúvókaátmérőt észlelt. Engedélyezve lesz a több fúvóka �
 "állnak rendelkezésre, ezért manuálisan kell hangolnia az extruder és az "
 "izzószál beállításait."
 
+msgid "All nozzle diameters are now identical. Multi-nozzle diameter mode will "
+"be disabled, and the plate will be sliced using a single nozzle diameter."
+msgstr "Az összes fúvóka átmérője azonos. A több fúvóka átmérője mód le lesz "
+"tiltva, és a lemez egyetlen fúvókaátmérővel lesz szeletelve."
+
+msgid "Time window, in seconds, used to compute the command execution rate "
+"shown in the Command Rate color scheme.\nSmaller values highlight short "
+"bursts of commands. Minimum value: 0.05 s."
+msgstr "Időablak, másodpercben, a parancssebesség színsémában látható "
+"parancsvégrehajtási sebesség kiszámításához.\nA kisebb értékek a parancsok "
+"rövid sorozatait emelik ki. Minimális érték: 0,05 s."
+
+msgid "Commands above this value use the highest color band of the Command "
+"Rate color scheme.\nWhen the actual rates are below it, the color bands are "
+"distributed between the actual minimum and maximum rates.\nMinimum value: 1.0 "
+"cmds/s."
+msgstr "Az ezen érték feletti parancsok a Command Rate színséma legmagasabb "
+"színsávját használják.\nHa a tényleges árak ez alatt vannak, a színsávok a "
+"tényleges minimális és maximális díjak között vannak elosztva.\nMinimális "
+"érték: 1,0 cmds/s."
+
+msgid "Dynamic bottom/top flip threshold X (0% to 50%) for Local-Z mixed "
+"sublayers. When the layer mix ratio stays within [X, 100% - X], the original "
+"pass order is preserved. When the ratio falls below X or above 100% - X (i.e. "
+"the thinner component's share is below X), the passes dynamically flip so the "
+"thicker component prints on the bottom and the thinner component prints on "
+"top for better visual prominence. Set to 0% (default) to disable dynamic "
+"flipping; set to 50% to enable dynamic flipping across all non-50/50 ratios."
+msgstr "Dinamikus alsó/felső flip küszöb X (0%-tól 50%-ig a Local-Z kevert "
+"alrétegeknél. Ha a rétegkeverék arány [X, 100% - X] között marad, az eredeti "
+"áthaladási sorrend megmarad. Amikor az arány X alá vagy 100% - X fölé esik "
+"(azaz a vékonyabb alkatrész részesedése X alatt van), a menetek dinamikusan "
+"megfordulnak, így a vastagabb alkatrész az aljára, a vékonyabb pedig felülre "
+"nyomtat a jobb vizuális kiemelés érdekében. Állítsa 0%-ra (alapértelmezett) a "
+"dinamikus fordítás letiltásához; Állítsa 50%-ra, hogy minden nem-50/50 "
+"arányban engedélyezze a dinamikus fordítást."
+
+msgid "This debug panel is for developers only. Please do not modify its "
+"settings casually, otherwise it may affect the normal operation of the slicer "
+"and parameter saving."
+msgstr "Ez a hibakereső panel csak fejlesztők számára készült. Kérjük, ne "
+"módosítsa véletlenül a beállításait, ellenkező esetben befolyásolhatja a "
+"szeletelő normál működését és a paraméterek mentését."
+
+msgid "I understand, continue"
+msgstr "Értem, folytasd"
+
+msgid "Exit"
+msgstr "Kijárat"
+
+msgid "One-click restore"
+msgstr "Visszaállítás egy kattintással"
+
+msgid "Render"
+msgstr "Renderelés"
+
+msgid "Send to Render"
+msgstr "Küldés renderelésre"
+
+msgid "Enable realistic lighting render preview (Experimental)"
+msgstr "Valósághű megvilágítási renderelő előnézet engedélyezése (Kísérleti)"
+
+msgid "(Experimental, no restart required)"
+msgstr "(Kísérleti, újraindítás nélkül)"
+
+msgid "Adds an independent experimental Render tab and a 'Send to Render' action in the Print/Export menu. Takes effect immediately without restarting; disabling it immediately destroys the render view and releases all GPU/HTTP/temp resources."
+msgstr "Önálló kísérleti 'Renderelés' fület és 'Küldés renderelésre' menüpontot ad a Nyomtatás/Exportálás menühöz. Újraindítás nélkül azonnal érvényesül; kikapcsoláskor azonnal felszabadítja a GPU/HTTP/ideiglenes erőforrásokat."
+
+msgid "GRender resources were not found (resources/grender/index.html). Please verify the installation package."
+msgstr "A GRender erőforrásai nem találhatók (resources/grender/index.html). Ellenőrizze a telepítőcsomagot."
+
+msgid "No valid sliced G-code is available for the current plate. Please slice first, then click 'Send to Render'."
+msgstr "Nincs érvényes szeletelt G-code az aktuális tálcához. Előbb szeleteljen, majd kattintson a 'Küldés renderelésre' gombra."
+
+msgid "Failed to start the local loopback HTTP server for GRender."
+msgstr "Nem sikerült elindítani a GRender helyi loopback HTTP-kiszolgálóját."
+
+msgid "Failed to initialize the embedded WebView runtime for GRender."
+msgstr "Nem sikerült inicializálni a GRender beágyazott WebView futtatókörnyezetét."
+
+msgid "Developer Panel"
+msgstr "Fejlesztői panel"
+
+msgid "Toggle experimental features, configure mock server parameters, and "
+"view nozzle info and status. Modify with caution."
+msgstr "Váltsa át a kísérleti funkciókat, konfigurálja a hamis "
+"szerverparamétereket, és tekintse meg a fúvókák adatait és állapotát. "
+"Óvatosan módosítsa."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Ha kipróbálnád az Wonderprint-Orca Béta verzióját, kattints ide:"
 
