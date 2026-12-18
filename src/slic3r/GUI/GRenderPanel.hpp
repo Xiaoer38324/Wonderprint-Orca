@@ -2,7 +2,9 @@
 #define slic3r_GUI_GRenderPanel_hpp_
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <boost/filesystem/path.hpp>
 #include <wx/panel.h>
@@ -16,6 +18,27 @@ namespace Slic3r {
 namespace GUI {
 
 class GRenderHttpServer;
+
+struct GRenderAssemblyPlateJob
+{
+    int                         plate_id { 0 };
+    boost::filesystem::path     gcode_path;
+    std::string                 meta_json;
+    double                      plate_origin_x { 0.0 };
+    double                      plate_origin_y { 0.0 };
+    std::string                 file_name;
+};
+
+struct GRenderAssemblyJob
+{
+    std::string                                       project_name;
+    std::string                                       language;
+    std::vector<std::string>                          filament_colors;
+    std::vector<std::optional<double>>                filament_tds;
+    std::vector<GRenderAssemblyPlateJob>              plates;
+    std::string                                       raw_3dmodel_xml;
+    std::string                                       raw_model_settings_xml;
+};
 
 class GRenderPanel : public wxPanel
 {
@@ -32,6 +55,11 @@ public:
     bool prepare_gcode_job(const boost::filesystem::path& src_gcode,
                            const std::string& meta_json,
                            std::string& err_out);
+
+    // Stage all non-empty plates, their metadata and the original 3MF source files for
+    // an assembly render session. The WebView bridge is called only after the Render tab
+    // is activated and the page has reported that it is loaded.
+    bool prepare_assembly_job(const GRenderAssemblyJob& job, std::string& err_out);
 
     // Notify panel when user switches to/from the Render tab.
     // Performs lazy initialization on first activation (empty=1 or staged job).
@@ -57,12 +85,14 @@ private:
     bool ensure_session_dir(std::string& err_out);
     bool ensure_initialized(bool load_pending_job);
     void dispatch_pending_load();
+    void dispatch_pending_assembly();
     void run_bridge_script(const wxString& js);
     void show_placeholder_message(const wxString& msg);
     void clear_placeholder_message();
 
     void on_webview_loaded(wxWebViewEvent& evt);
     void on_webview_error(wxWebViewEvent& evt);
+    void on_webview_title_changed(wxWebViewEvent& evt);
 
     wxBoxSizer*                        m_sizer{ nullptr };
     wxStaticText*                      m_placeholder_label{ nullptr };
@@ -76,6 +106,10 @@ private:
     bool        m_has_pending_load{ false };
     std::string m_pending_gcode_rel;
     std::string m_pending_meta_rel;
+    std::string m_pending_assembly_json;
+    std::string m_assembly_dispatch_token;
+    std::string m_assembly_stage_dir;
+    bool        m_has_pending_assembly{ false };
 };
 
 } // namespace GUI

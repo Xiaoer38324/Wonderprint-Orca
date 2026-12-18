@@ -189,8 +189,18 @@ private:
             mime_type     = "application/json";
             cache_control = "no-store, no-cache, must-revalidate";
         } else if (subpath == "data" || subpath.rfind("data/", 0) == 0) {
-            send_error_response(http::status::not_found, "Not Found");
-            return;
+            // Assembly sessions stage their G-code + metadata files under
+            // <data root>/assembly_<sessionId>/. Serve any file below the
+            // data root through the same traversal-safe resolver.
+            const std::string rel_path = subpath.size() > 5 ? subpath.substr(5) : std::string();
+            file_path = GRenderHttpServer::resolve_safe_path(m_server.m_data_root, rel_path);
+            if (file_path.empty()) {
+                send_error_response(http::status::not_found, "Not Found");
+                return;
+            }
+            mime_type     = GRenderHttpServer::mime_type_for_extension(
+                boost::algorithm::to_lower_copy(file_path.extension().string()));
+            cache_control = "no-store, no-cache, must-revalidate";
         } else {
             file_path = GRenderHttpServer::resolve_safe_path(m_server.m_static_root, subpath);
             if (file_path.empty()) {

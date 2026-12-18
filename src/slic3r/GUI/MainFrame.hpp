@@ -252,7 +252,8 @@ public:
         eUploadGcode         = 7,
         eExportAllSlicedFile = 8,
         ePrintMultiMachine   = 9,
-        eSendToRender        = 10
+        eSendToRender        = 10,
+        eSendAllToRender     = 11
     };
 
     void update_layout();
@@ -365,6 +366,7 @@ public:
     void fit_tab_labels(); // ORCA
     void set_grender_preview_enabled(bool enabled);
     void send_current_gcode_to_grender();
+    void send_all_plates_to_grender();
     void on_grender_language_changed(const std::string& lang_code);
 
     PA_Calibration_Dlg* m_pa_calib_dlg{ nullptr };

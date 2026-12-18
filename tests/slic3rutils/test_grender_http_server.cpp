@@ -120,6 +120,8 @@ TEST_CASE("GRenderHttpServer binds loopback, enforces token & traversal safety, 
         large_gcode += line;
     write_text_file(data_guard.dir / "job.gcode", large_gcode);
     write_text_file(data_guard.dir / "meta.json", R"({"fileName":"benchy.gcode","layerHeight":0.2})");
+    write_text_file(data_guard.dir / "assembly_test" / "plate_1.gcode", "; printing object part id:1 copy 0\nG1 X1\n");
+    write_text_file(data_guard.dir / "assembly_test" / "3dmodel.model", "<model/>");
 
     GRenderHttpServer server;
     REQUIRE(server.start(static_guard.dir, data_guard.dir));
@@ -186,6 +188,21 @@ TEST_CASE("GRenderHttpServer binds loopback, enforces token & traversal safety, 
         REQUIRE(to_lower_copy(r_meta.headers_raw).find("content-type: application/json") != std::string::npos);
         REQUIRE(to_lower_copy(r_meta.headers_raw).find("cache-control: no-store") != std::string::npos);
         REQUIRE(r_meta.body.find("benchy.gcode") != std::string::npos);
+    }
+
+    SECTION("Serves nested assembly session files from the data root")
+    {
+        auto r_gcode = http_get_loopback(port, prefix + "data/assembly_test/plate_1.gcode");
+        REQUIRE(r_gcode.status_code == 200);
+        REQUIRE(to_lower_copy(r_gcode.headers_raw).find("content-type: text/plain; charset=utf-8") != std::string::npos);
+        REQUIRE(to_lower_copy(r_gcode.headers_raw).find("cache-control: no-store") != std::string::npos);
+        REQUIRE(r_gcode.body.find("printing object") != std::string::npos);
+
+        auto r_model = http_get_loopback(port, prefix + "data/assembly_test/3dmodel.model");
+        REQUIRE(r_model.status_code == 200);
+        REQUIRE(r_model.body == "<model/>");
+
+        REQUIRE(http_get_loopback(port, prefix + "data/assembly_test/%2e%2e/secret.txt").status_code == 404);
     }
 
     SECTION("Clean stop and restart cycle")

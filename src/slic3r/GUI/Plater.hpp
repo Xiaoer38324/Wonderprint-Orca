@@ -24,6 +24,7 @@
 #include "Jobs/PrintJob.hpp"
 #include "Jobs/SendJob.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Format/AssemblySourceCache.hpp"
 #include "libslic3r/PrintBase.hpp"
 
 #include "libslic3r/calib.hpp"
@@ -305,6 +306,19 @@ private:
 
     wxBoxSizer* m_scrolled_sizer = nullptr;
     bool            m_need_auto_sync_after_connect_printer{false};
+};
+
+// Snapshot used by the "Send All to Render" menu item and toolbar button.
+struct AssemblySendAvailability
+{
+    bool can_send_all { false };
+    bool is_multi_plate { false };
+    bool all_non_empty_plates_sliced { false };
+    bool is_assembly_eligible { false };
+    bool slicing_in_progress { false };
+    int  non_empty_plate_count { 0 };
+    int  sliced_non_empty_plate_count { 0 };
+    std::string disabled_reason;
 };
 
 class Plater: public wxPanel
@@ -698,6 +712,16 @@ public:
     void fill_color(int extruder_id);
 
     std::string get_3mf_filename() { return m_3mf_path; };
+    // ORCA: multi-plate 3MF assembly source and GRender "send all" eligibility.
+    const AssemblySourceCache& assembly_source_cache() const;
+    // ORCA: serialize the live model + plate layout to the two XML documents GRender
+    // consumes (3D/3dmodel.model and Metadata/model_settings.config). Unlike the cached
+    // raw XML from the originally loaded archive, this reflects the current instance
+    // transforms, plate membership and assembly transforms that were used for slicing.
+    bool                       export_assembly_source_xml(std::string& model_xml_out,
+                                                         std::string& settings_xml_out,
+                                                         std::string& error_out);
+    AssemblySendAvailability   evaluate_assembly_send_availability();
     bool can_delete() const;
     bool can_delete_all() const;
     bool can_add_model() const;

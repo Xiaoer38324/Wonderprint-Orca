@@ -10,9 +10,13 @@
 #include "libslic3r/Utils.hpp"
 
 #include <iomanip>
+#include <cstring>
 #include <random>
 #include <sstream>
 
+#include <nlohmann/json.hpp>
+
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/fstream.hpp>
@@ -24,6 +28,8 @@ namespace Slic3r {
 namespace GUI {
 
 namespace {
+
+constexpr const char* ASSEMBLY_TITLE_MARKER = "__wonderprint_assembly__|";
 
 std::string make_session_suffix()
 {
@@ -59,6 +65,89 @@ bool atomic_replace_file(const boost::filesystem::path& tmp_path,
         return false;
     }
     ec.clear();
+    return true;
+}
+
+bool write_text_file_atomic(const boost::filesystem::path& dst_path,
+                            const std::string&             text,
+                            std::string&                   err_out)
+{
+    const boost::filesystem::path tmp_path = dst_path.string() + ".tmp";
+    {
+        boost::nowide::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            err_out = "Failed to create " + dst_path.filename().string() + ".";
+            return false;
+        }
+        ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+        ofs.flush();
+        if (!ofs.good()) {
+            err_out = "Failed to write " + dst_path.filename().string() + ".";
+            return false;
+        }
+    }
+
+    boost::system::error_code ec;
+    if (!atomic_replace_file(tmp_path, dst_path, ec)) {
+        err_out = "Failed to stage " + dst_path.filename().string() + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+bool gcode_has_object_boundaries(const boost::filesystem::path& path, std::string& err_out)
+{
+    boost::nowide::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) {
+        err_out = "The sliced G-code file could not be opened.";
+        return false;
+    }
+
+    bool has_start = false;
+    bool has_end   = false;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (line.find("; printing object") != std::string::npos ||
+            line.find("; start printing object") != std::string::npos ||
+            line.find("EXCLUDE_OBJECT_START") != std::string::npos)
+            has_start = true;
+        if (line.find("; stop printing object") != std::string::npos ||
+            line.find("EXCLUDE_OBJECT_END") != std::string::npos)
+            has_end = true;
+        if (has_start && has_end)
+            return true;
+    }
+
+    if (!has_start || !has_end) {
+        err_out = "The sliced G-code does not contain the object ownership markers required for assembly. "
+                  "Enable object labels or object exclusion and slice the plate again.";
+        return false;
+    }
+    return true;
+}
+
+bool percent_decode_title(const std::string& in, std::string& out)
+{
+    out.clear();
+    out.reserve(in.size());
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return -1;
+    };
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '%' && i + 2 < in.size()) {
+            const int hi = hex(in[i + 1]);
+            const int lo = hex(in[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(in[i]);
+    }
     return true;
 }
 
@@ -137,6 +226,10 @@ bool GRenderPanel::prepare_gcode_job(const boost::filesystem::path& src_gcode,
                                        const std::string& meta_json,
                                        std::string& err_out)
 {
+    // A single-plate render supersedes any queued (not yet dispatched) assembly render.
+    m_has_pending_assembly = false;
+    m_pending_assembly_json.clear();
+
     if (!has_static_resources()) {
         err_out = "Missing GRender static resources (resources/grender/index.html).";
         return false;
@@ -187,6 +280,134 @@ bool GRenderPanel::prepare_gcode_job(const boost::filesystem::path& src_gcode,
     m_pending_gcode_rel = "data/job.gcode";
     m_pending_meta_rel  = "data/meta.json";
     m_has_pending_load  = true;
+    return true;
+}
+
+bool GRenderPanel::prepare_assembly_job(const GRenderAssemblyJob& job, std::string& err_out)
+{
+    m_has_pending_load = false;
+    m_pending_gcode_rel.clear();
+    m_pending_meta_rel.clear();
+    m_has_pending_assembly = false;
+    m_pending_assembly_json.clear();
+
+    if (!has_static_resources()) {
+        err_out = "Missing GRender static resources (resources/grender/index.html).";
+        return false;
+    }
+    if (job.plates.empty()) {
+        err_out = "No non-empty printable plates were provided for the assembly render.";
+        return false;
+    }
+    if (job.raw_3dmodel_xml.empty() || job.raw_model_settings_xml.empty()) {
+        err_out = "The cached original 3MF assembly source is incomplete.";
+        return false;
+    }
+
+    for (const GRenderAssemblyPlateJob& plate : job.plates) {
+        boost::system::error_code ec;
+        if (plate.plate_id <= 0 || !boost::filesystem::is_regular_file(plate.gcode_path, ec)) {
+            err_out = "A sliced G-code file for an assembly plate could not be found on disk.";
+            return false;
+        }
+        if (!gcode_has_object_boundaries(plate.gcode_path, err_out))
+            return false;
+        if (plate.meta_json.empty()) {
+            err_out = "A plate metadata payload is missing.";
+            return false;
+        }
+    }
+
+    if (!ensure_session_dir(err_out))
+        return false;
+
+    const std::string session_suffix = make_session_suffix();
+    const std::string dir_name       = "assembly_" + session_suffix;
+    const boost::filesystem::path stage_dir = m_session_dir / dir_name;
+    boost::system::error_code ec;
+    boost::filesystem::create_directories(stage_dir, ec);
+    if (ec) {
+        err_out = "Unable to create the GRender assembly staging directory: " + ec.message();
+        return false;
+    }
+
+    auto cleanup_stage = [&stage_dir]() {
+        boost::system::error_code remove_ec;
+        boost::filesystem::remove_all(stage_dir, remove_ec);
+    };
+    auto fail_stage = [&](const std::string& message) {
+        cleanup_stage();
+        err_out = message;
+        return false;
+    };
+
+    if (!write_text_file_atomic(stage_dir / "3dmodel.model", job.raw_3dmodel_xml, err_out))
+        return fail_stage(err_out);
+    if (!write_text_file_atomic(stage_dir / "model_settings.config", job.raw_model_settings_xml, err_out))
+        return fail_stage(err_out);
+
+    nlohmann::json plates_json = nlohmann::json::array();
+    for (const GRenderAssemblyPlateJob& plate : job.plates) {
+        const std::string gcode_name = "plate_" + std::to_string(plate.plate_id) + ".gcode";
+        const std::string meta_name  = "plate_" + std::to_string(plate.plate_id) + ".meta.json";
+        const boost::filesystem::path gcode_dst = stage_dir / gcode_name;
+        const boost::filesystem::path meta_dst  = stage_dir / meta_name;
+
+        const boost::filesystem::path gcode_tmp = gcode_dst.string() + ".tmp";
+        boost::filesystem::copy_file(plate.gcode_path, gcode_tmp,
+                                     boost::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+            return fail_stage("Failed to copy the sliced G-code for plate " + std::to_string(plate.plate_id) +
+                              ": " + ec.message());
+        if (!atomic_replace_file(gcode_tmp, gcode_dst, ec))
+            return fail_stage("Failed to stage the sliced G-code for plate " + std::to_string(plate.plate_id) +
+                              ": " + ec.message());
+        if (!write_text_file_atomic(meta_dst, plate.meta_json, err_out))
+            return fail_stage(err_out);
+
+        plates_json.push_back({
+            { "plateIndex",  plate.plate_id },
+            { "gcodeUrl",    "data/" + dir_name + "/" + gcode_name },
+            { "metaUrl",     "data/" + dir_name + "/" + meta_name },
+            { "plateOrigin", nlohmann::json::array({ plate.plate_origin_x, plate.plate_origin_y }) },
+            { "fileName",    plate.file_name.empty() ? gcode_name : plate.file_name }
+        });
+    }
+
+    nlohmann::json colors = nlohmann::json::array();
+    for (const std::string& color : job.filament_colors)
+        colors.push_back(color);
+
+    nlohmann::json tds = nlohmann::json::array();
+    for (const std::optional<double>& td : job.filament_tds) {
+        if (td.has_value())
+            tds.push_back(*td);
+        else
+            tds.push_back(nullptr);
+    }
+
+    nlohmann::json payload = {
+        { "sessionId",       session_suffix },
+        { "totalPlates",     static_cast<int>(job.plates.size()) },
+        { "projectName",     job.project_name },
+        { "language",        job.language.empty() ? current_app_language_code() : job.language },
+        { "filamentColors",  std::move(colors) },
+        { "filamentTds",     std::move(tds) },
+        { "plates",          std::move(plates_json) },
+        { "modelXmlUrl",     "data/" + dir_name + "/3dmodel.model" },
+        { "settingsXmlUrl",  "data/" + dir_name + "/model_settings.config" }
+    };
+
+    m_pending_assembly_json = payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    m_has_pending_assembly  = true;
+    m_assembly_dispatch_token.clear();
+
+    // Keep only the latest assembly staging directory inside this temporary session.
+    if (!m_assembly_stage_dir.empty() && m_assembly_stage_dir != stage_dir.string()) {
+        boost::system::error_code old_ec;
+        boost::filesystem::remove_all(boost::filesystem::path(m_assembly_stage_dir), old_ec);
+    }
+    m_assembly_stage_dir = stage_dir.string();
     return true;
 }
 
@@ -284,6 +505,7 @@ bool GRenderPanel::ensure_initialized(bool load_pending_job)
     m_webview->EnableAccessToDevTools(wxGetApp().app_config->get_bool("developer_mode"));
     m_webview->Bind(wxEVT_WEBVIEW_LOADED, &GRenderPanel::on_webview_loaded, this);
     m_webview->Bind(wxEVT_WEBVIEW_ERROR, &GRenderPanel::on_webview_error, this);
+    m_webview->Bind(wxEVT_WEBVIEW_TITLE_CHANGED, &GRenderPanel::on_webview_title_changed, this);
 
     m_sizer->Add(m_webview, wxSizerFlags(1).Expand());
     Layout();
@@ -301,7 +523,9 @@ void GRenderPanel::on_tab_activated(bool active)
             ensure_initialized(m_has_pending_load);
         } else if (m_page_loaded) {
             run_bridge_script("window.GRenderBridge?.setActive(true);");
-            if (m_has_pending_load) {
+            if (m_has_pending_assembly) {
+                dispatch_pending_assembly();
+            } else if (m_has_pending_load) {
                 dispatch_pending_load();
             }
         }
@@ -345,6 +569,62 @@ void GRenderPanel::dispatch_pending_load()
     }
 }
 
+void GRenderPanel::dispatch_pending_assembly()
+{
+    if (!m_has_pending_assembly || m_pending_assembly_json.empty() || !m_page_loaded || m_webview == nullptr)
+        return;
+
+    const std::string payload = m_pending_assembly_json;
+    m_has_pending_assembly   = false;
+    m_pending_assembly_json.clear();
+    m_assembly_dispatch_token = make_session_suffix();
+
+    std::ostringstream js;
+    js << "(async () => {\n"
+       << "  const payload = " << payload << ";\n"
+       << "  const token = \"" << m_assembly_dispatch_token << "\";\n"
+       << "  const marker = \"" << ASSEMBLY_TITLE_MARKER << "\";\n"
+       << "  const finish = (ok, detail) => { document.title = marker + token + \"|\" + "
+          "(ok ? \"ok\" : \"error|\" + encodeURIComponent(detail || \"Unknown error\")); };\n"
+       << "  let step = \"beginAssemblySession\";\n"
+       << "  try {\n"
+       << "    const bridge = window.GRenderBridge;\n"
+       << "    if (!bridge) throw new Error(\"GRender bridge is not ready.\");\n"
+       << "    const required = [\"beginAssemblySession\", \"pushAssemblyPlate\", \"pushAssemblyMetadata\", "
+          "\"commitAssemblySession\"];\n"
+       << "    for (const name of required) {\n"
+       << "      if (typeof bridge[name] !== \"function\") throw new Error("
+          "\"The GRender frontend does not support multi-plate assembly rendering: \" + name);\n"
+       << "    }\n"
+       << "    await bridge.beginAssemblySession({\n"
+       << "      sessionId: payload.sessionId, totalPlates: payload.totalPlates,\n"
+       << "      projectName: payload.projectName, language: payload.language,\n"
+       << "      filamentColors: payload.filamentColors, filamentTds: payload.filamentTds\n"
+       << "    });\n"
+       << "    for (const plate of payload.plates) {\n"
+       << "      step = \"pushAssemblyPlate(\" + plate.plateIndex + \")\";\n"
+       << "      await bridge.pushAssemblyPlate({\n"
+       << "        sessionId: payload.sessionId, plateIndex: plate.plateIndex,\n"
+       << "        gcodeUrl: plate.gcodeUrl, metaUrl: plate.metaUrl,\n"
+       << "        plateOrigin: plate.plateOrigin, fileName: plate.fileName\n"
+       << "      });\n"
+       << "    }\n"
+       << "    step = \"pushAssemblyMetadata\";\n"
+       << "    await bridge.pushAssemblyMetadata({\n"
+       << "      sessionId: payload.sessionId, modelXmlUrl: payload.modelXmlUrl, "
+          "settingsXmlUrl: payload.settingsXmlUrl\n"
+       << "    });\n"
+       << "    step = \"commitAssemblySession\";\n"
+       << "    await bridge.commitAssemblySession(payload.sessionId);\n"
+       << "    finish(true, \"\");\n"
+       << "  } catch (e) {\n"
+       << "    finish(false, step + \": \" + (e && e.message ? e.message : String(e)));\n"
+       << "  }\n"
+       << "})();\n";
+
+    run_bridge_script(from_u8(js.str()));
+}
+
 void GRenderPanel::run_bridge_script(const wxString& js)
 {
     if (!m_webview || !m_webview->GetNativeBackend())
@@ -364,7 +644,9 @@ void GRenderPanel::on_webview_loaded(wxWebViewEvent& evt)
         run_bridge_script("window.GRenderBridge?.setActive(false);");
     } else {
         run_bridge_script("window.GRenderBridge?.setActive(true);");
-        if (m_has_pending_load) {
+        if (m_has_pending_assembly) {
+            dispatch_pending_assembly();
+        } else if (m_has_pending_load) {
             dispatch_pending_load();
         }
     }
@@ -375,6 +657,42 @@ void GRenderPanel::on_webview_error(wxWebViewEvent& evt)
     BOOST_LOG_TRIVIAL(warning) << "GRenderPanel WebView load error: url=" << evt.GetURL().ToUTF8()
                                << " code=" << evt.GetInt()
                                << " info=" << evt.GetString().ToUTF8();
+}
+
+void GRenderPanel::on_webview_title_changed(wxWebViewEvent& evt)
+{
+    const std::string title = into_u8(evt.GetString());
+    if (!boost::starts_with(title, ASSEMBLY_TITLE_MARKER))
+        return;
+
+    std::string rest = title.substr(std::strlen(ASSEMBLY_TITLE_MARKER));
+    const size_t sep = rest.find('|');
+    if (sep == std::string::npos)
+        return;
+    const std::string token = rest.substr(0, sep);
+    if (m_assembly_dispatch_token.empty() || token != m_assembly_dispatch_token)
+        return;
+
+    const std::string status = rest.substr(sep + 1);
+    m_assembly_dispatch_token.clear();
+
+    if (status == "ok") {
+        BOOST_LOG_TRIVIAL(info) << "GRenderPanel: assembly render session dispatched successfully.";
+        return;
+    }
+
+    std::string detail;
+    if (boost::starts_with(status, "error|"))
+        percent_decode_title(status.substr(6), detail);
+    if (detail.empty())
+        detail = "The GRender frontend rejected the assembly render session.";
+    BOOST_LOG_TRIVIAL(warning) << "GRenderPanel: assembly render failed: " << detail;
+
+    MessageDialog dlg(wxGetApp().mainframe ? static_cast<wxWindow*>(wxGetApp().mainframe) : this,
+                      from_u8(detail),
+                      _L("Render"),
+                      wxOK | wxICON_WARNING);
+    dlg.ShowModal();
 }
 
 void GRenderPanel::shutdown_and_release()
@@ -388,6 +706,7 @@ void GRenderPanel::shutdown_and_release()
     if (m_webview) {
         m_webview->Unbind(wxEVT_WEBVIEW_LOADED, &GRenderPanel::on_webview_loaded, this);
         m_webview->Unbind(wxEVT_WEBVIEW_ERROR, &GRenderPanel::on_webview_error, this);
+        m_webview->Unbind(wxEVT_WEBVIEW_TITLE_CHANGED, &GRenderPanel::on_webview_title_changed, this);
         m_webview->Stop();
         m_sizer->Detach(m_webview);
         m_webview->Destroy();
@@ -420,6 +739,10 @@ void GRenderPanel::shutdown_and_release()
     m_has_pending_load  = false;
     m_pending_gcode_rel.clear();
     m_pending_meta_rel.clear();
+    m_has_pending_assembly = false;
+    m_pending_assembly_json.clear();
+    m_assembly_dispatch_token.clear();
+    m_assembly_stage_dir.clear();
 }
 
 } // namespace GUI

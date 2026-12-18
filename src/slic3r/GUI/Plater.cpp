@@ -5740,6 +5740,8 @@ struct Plater::priv
     Slic3r::Print               fff_print;
     Slic3r::SLAPrint            sla_print;
     Slic3r::Model               model;
+    // ORCA: raw 3MF position sources for multi-plate assembly sending.
+    Slic3r::AssemblySourceCache assembly_source_cache;
     PrinterTechnology           printer_technology = ptFFF;
     Slic3r::GCodeProcessorResult gcode_result;
 
@@ -7486,6 +7488,11 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
         const bool type_any_amf = !type_3mf && std::regex_match(path.string(), pattern_any_amf);
         // const bool type_prusa   = std::regex_match(path.string(), pattern_prusa);
 
+        // ORCA: a new model/geometry load replaces the session's original 3MF source snapshot.
+        // The cache is repopulated below only after a 3MF archive was loaded successfully.
+        if (load_model)
+            assembly_source_cache.clear();
+
         Slic3r::Model model;
         // BBS: add auxiliary files related logic
         bool load_aux = strategy & LoadStrategy::LoadAuxiliary, load_old_project = false;
@@ -7524,6 +7531,15 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                                                  if (cancel)
                                                                      is_user_cancel = cancel;
                                                              });
+                    if (load_model) {
+                        std::string assembly_source_error;
+                        if (!assembly_source_cache.load_from_3mf_file(path.string(), assembly_source_error)) {
+                            BOOST_LOG_TRIVIAL(warning) << "Assembly source cache: failed to cache 3MF source from "
+                                                       << path.string() << ": " << assembly_source_error;
+                        } else {
+                            BOOST_LOG_TRIVIAL(info) << "Assembly source cache: cached 3MF source from " << path.string();
+                        }
+                    }
                     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__
                                             << boost::format(", plate_data.size %1%, project_preset.size %2%, is_bbs_3mf %3%, file_version %4% \n") % plate_data.size() %
                                                    project_presets.size() % (en_3mf_file_type == En3mfType::From_BBS) % file_version.to_string();
@@ -8979,6 +8995,7 @@ bool Plater::priv::delete_object_from_model(size_t obj_idx, bool refresh_immedia
 void Plater::priv::delete_all_objects_from_model()
 {
     Plater::TakeSnapshot snapshot(q, "Delete All Objects");
+    assembly_source_cache.clear();
 
     if (view3D->is_layers_editing_enabled())
         view3D->enable_layers_editing(false);
@@ -9010,6 +9027,7 @@ void Plater::priv::delete_all_objects_from_model()
 void Plater::priv::reset(bool apply_presets_change)
 {
     Plater::TakeSnapshot snapshot(q, "Reset Project", UndoRedo::SnapshotType::ProjectSeparator);
+    assembly_source_cache.clear();
 
     clear_warnings();
 
@@ -19128,6 +19146,159 @@ wxString Plater::get_project_filename(const wxString& extension) const
 wxString Plater::get_export_gcode_filename(const wxString & extension, bool only_filename, bool export_all) const
 {
     return p->get_export_gcode_filename(extension, only_filename, export_all);
+}
+
+const AssemblySourceCache& Plater::assembly_source_cache() const
+{
+    return p->assembly_source_cache;
+}
+
+bool Plater::export_assembly_source_xml(std::string& model_xml_out,
+                                        std::string& settings_xml_out,
+                                        std::string& error_out)
+{
+    model_xml_out.clear();
+    settings_xml_out.clear();
+    error_out.clear();
+
+    if (p->model.objects.empty()) {
+        error_out = "There are no objects to export for the assembly render.";
+        return false;
+    }
+    if (wxGetApp().preset_bundle == nullptr) {
+        error_out = "The current preset configuration is not available.";
+        return false;
+    }
+
+    boost::system::error_code ec;
+    const boost::filesystem::path temp_dir = boost::filesystem::temp_directory_path(ec);
+    if (ec || temp_dir.empty()) {
+        error_out = "Unable to locate the system temporary directory.";
+        return false;
+    }
+    // unique_path() still has a (small) race window; append this process's id and retry on failure.
+    const boost::filesystem::path temp_path =
+        temp_dir / boost::filesystem::unique_path("wonderprint_assembly_source_%%%%-%%%%-%%%%-%%%%.3mf");
+    const std::string temp_path_utf8 = temp_path.string();
+
+    PlateDataPtrs plate_data_list;
+    p->partplate_list.store_to_3mf_structure(plate_data_list, false, -1);
+    struct plate_data_guard
+    {
+        PlateDataPtrs& list;
+        ~plate_data_guard() { release_PlateData_list(list); }
+    } guard{ plate_data_list };
+
+    DynamicPrintConfig cfg = wxGetApp().preset_bundle->full_config_secure();
+
+    StoreParams store_params;
+    store_params.path            = temp_path_utf8.c_str();
+    store_params.model           = &p->model;
+    store_params.plate_data_list = plate_data_list;
+    store_params.config          = &cfg;
+    // The renderer only needs the two XML documents. Skip thumbnails, embedded G-code
+    // and auxiliary data; with UseLoadedId the identify_id values stay identical to the
+    // ones stored on the live ModelInstances, so AssemblySourceCache and GRender can
+    // keep matching objects by the same ids.
+    // SplitModel keeps the main 3D/3dmodel.model limited to the build items (the mesh
+    // data goes to 3D/Objects/*.model) so GRender does not have to download and parse
+    // a 100+ MB XML document, exactly like a normal project 3MF.
+    store_params.strategy = SaveStrategy::Silence | SaveStrategy::SkipStatic |
+                            SaveStrategy::UseLoadedId | SaveStrategy::Zip64 |
+                            SaveStrategy::SplitModel;
+
+    const bool stored = store_bbs_3mf(store_params);
+    if (!stored) {
+        boost::filesystem::remove(temp_path, ec);
+        error_out = "Failed to serialize the current project for the assembly render.";
+        return false;
+    }
+
+    AssemblySourceCache exported;
+    std::string         parse_error;
+    const bool          loaded = exported.load_from_3mf_file(temp_path_utf8, parse_error);
+    boost::system::error_code remove_ec;
+    boost::filesystem::remove(temp_path, remove_ec);
+    if (!loaded) {
+        error_out = "Failed to read the freshly exported assembly source: " + parse_error;
+        return false;
+    }
+
+    model_xml_out    = std::move(exported.raw_3dmodel_xml);
+    settings_xml_out = std::move(exported.raw_model_settings_xml);
+    if (model_xml_out.empty() || settings_xml_out.empty()) {
+        error_out = "The freshly exported 3MF assembly source is incomplete.";
+        model_xml_out.clear();
+        settings_xml_out.clear();
+        return false;
+    }
+    BOOST_LOG_TRIVIAL(info) << "Assembly source export: serialized current project state ("
+                            << model_xml_out.size() << " bytes model XML, "
+                            << settings_xml_out.size() << " bytes model settings).";
+    return true;
+}
+
+AssemblySendAvailability Plater::evaluate_assembly_send_availability()
+{
+    AssemblySendAvailability availability;
+
+    PartPlateList& plate_list = p->partplate_list;
+    std::vector<AssemblyCurrentInstance> current_instances;
+    const int plate_count = plate_list.get_plate_count();
+    for (int i = 0; i < plate_count; ++i) {
+        PartPlate* plate = plate_list.get_plate(i);
+        if (plate == nullptr || !plate->is_printable() || plate->empty() || !plate->has_printable_instances())
+            continue;
+
+        ++availability.non_empty_plate_count;
+        if (plate->is_slice_result_valid() && !plate->is_apply_result_invalid() && plate->is_valid_gcode_file())
+            ++availability.sliced_non_empty_plate_count;
+
+        for (const auto& object_instance : plate->get_objects_and_instances()) {
+            const int object_id = object_instance.first;
+            const int instance_id = object_instance.second;
+            if (object_id < 0 || object_id >= static_cast<int>(p->model.objects.size()))
+                continue;
+            ModelObject* object = p->model.objects[object_id];
+            if (object == nullptr || instance_id < 0 || instance_id >= static_cast<int>(object->instances.size()))
+                continue;
+            ModelInstance* instance = object->instances[instance_id];
+            if (instance == nullptr || !instance->printable)
+                continue;
+            current_instances.push_back(AssemblyCurrentInstance{ static_cast<int>(instance->loaded_id) });
+        }
+    }
+
+    availability.is_multi_plate = availability.non_empty_plate_count >= 2;
+    availability.slicing_in_progress = is_background_process_slicing();
+    availability.all_non_empty_plates_sliced =
+        availability.non_empty_plate_count > 0 &&
+        availability.sliced_non_empty_plate_count == availability.non_empty_plate_count &&
+        !availability.slicing_in_progress;
+
+    availability.is_assembly_eligible = evaluate_assembly_eligibility(p->assembly_source_cache, current_instances);
+    availability.can_send_all =
+        availability.is_assembly_eligible &&
+        availability.non_empty_plate_count >= 2 &&
+        availability.all_non_empty_plates_sliced;
+
+    if (!availability.all_non_empty_plates_sliced) {
+        availability.disabled_reason = into_u8(
+            _L("Not all non-empty plates have valid sliced G-code. Slice all plates before sending."));
+    } else if (!availability.is_multi_plate) {
+        availability.disabled_reason = into_u8(_L("At least two non-empty printable plates are required."));
+    } else if (!availability.is_assembly_eligible) {
+        availability.disabled_reason = into_u8(_L("Missing valid 3D assembly coordinates.")) + " " +
+                                       into_u8(_L(p->assembly_source_cache.ineligible_reason));
+    }
+
+    BOOST_LOG_TRIVIAL(info) << "Assembly send availability: can_send_all=" << availability.can_send_all
+                            << ", non_empty_plates=" << availability.non_empty_plate_count
+                            << ", sliced_plates=" << availability.sliced_non_empty_plate_count
+                            << ", slicing_in_progress=" << availability.slicing_in_progress
+                            << ", eligible=" << availability.is_assembly_eligible;
+
+    return availability;
 }
 
 void Plater::set_project_filename(const wxString& filename)

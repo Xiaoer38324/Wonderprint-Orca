@@ -384,6 +384,9 @@ public:
     //whether it is empty
     bool empty() { return obj_to_instance_set.empty(); }
 
+    // ORCA: read-only access for assembly-send eligibility checks.
+    const std::set<std::pair<int, int>>& get_objects_and_instances() const { return obj_to_instance_set; }
+
     int printable_instance_size();
 
     //whether it is has printable instances

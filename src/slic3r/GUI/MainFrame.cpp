@@ -133,6 +133,78 @@ static bool has_non_bambu_gcode_viewer_error(Plater* plater)
     return false;
 }
 
+static nlohmann::json collect_render_filament_tds_json(const std::vector<std::string>& filament_colors,
+                                                       const DynamicPrintConfig*       cfg)
+{
+    nlohmann::json tds = nlohmann::json::array();
+    if (cfg == nullptr)
+        return tds;
+
+    auto& color_lib = FilamentColorLibrary::Instance();
+    color_lib.EnsureLoaded();
+    const auto* filament_ids = cfg->option<ConfigOptionStrings>("filament_ids");
+    const auto& preset_names = wxGetApp().preset_bundle ? wxGetApp().preset_bundle->filament_presets
+                                                        : std::vector<std::string>{};
+
+    for (size_t i = 0; i < filament_colors.size(); ++i) {
+        double             found_td = 0.0;
+        FilamentColorInfo  info;
+        bool               has_info = false;
+        if (filament_ids && i < filament_ids->values.size() && !filament_ids->values[i].empty()) {
+            has_info = color_lib.FindFilamentById(filament_ids->values[i], info);
+        }
+        if (!has_info && i < preset_names.size() && !preset_names[i].empty()) {
+            has_info = color_lib.FindFilamentByName(preset_names[i], info);
+        }
+        if (has_info) {
+            const std::string target_hex = NormalizeFilamentHexColor(filament_colors[i], "");
+            for (const auto& item : info.colors) {
+                if (item.tdValue > 0.0 &&
+                    NormalizeFilamentHexColor(item.colorData.PrimaryColor(""), "") == target_hex) {
+                    found_td = item.tdValue;
+                    break;
+                }
+            }
+        }
+        if (found_td > 0.0)
+            tds.push_back(found_td);
+        else
+            tds.push_back(nullptr);
+    }
+    return tds;
+}
+
+static std::vector<std::optional<double>> json_to_optional_tds(const nlohmann::json& tds)
+{
+    std::vector<std::optional<double>> result;
+    if (!tds.is_array())
+        return result;
+    result.reserve(tds.size());
+    for (const auto& value : tds) {
+        if (value.is_number())
+            result.emplace_back(value.get<double>());
+        else
+            result.emplace_back(std::nullopt);
+    }
+    return result;
+}
+
+static std::string make_assembly_plate_file_name(const std::string& project_name, int plate_id, int plate_count)
+{
+    std::string base = project_name.empty() ? std::string("assembly") : project_name;
+    const auto dot = base.find_last_of('.');
+    if (dot != std::string::npos) {
+        const std::string ext = base.substr(dot);
+        if (boost::algorithm::iequals(ext, ".gcode") || boost::algorithm::iequals(ext, ".gco") ||
+            boost::algorithm::iequals(ext, ".g"))
+            base.erase(dot);
+    }
+    if (plate_count > 1)
+        base += "_plate_" + std::to_string(plate_id);
+    base += ".gcode";
+    return base;
+}
+
 
 
 // BBS: backup
@@ -1992,6 +2064,8 @@ wxBoxSizer* MainFrame::create_side_tools()
                 wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SEND_TO_PRINTER_ALL));
             else if (m_print_select == eSendToRender)
                 send_current_gcode_to_grender();
+            else if (m_print_select == eSendAllToRender)
+                send_all_plates_to_grender();
             /* else if (m_print_select == ePrintMultiMachine)
                  wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_PRINT_MULTI_MACHINE));*/
         });
@@ -2215,6 +2289,28 @@ wxBoxSizer* MainFrame::create_side_tools()
                     p->Dismiss();
                 });
                 p->append_button(send_to_render_btn);
+
+                const AssemblySendAvailability availability =
+                    m_plater ? m_plater->evaluate_assembly_send_availability() : AssemblySendAvailability{};
+                SideButton* send_all_to_render_btn = new SideButton(p, _L("Send All to Render"), "");
+                send_all_to_render_btn->SetCornerRadius(0);
+                send_all_to_render_btn->Enable(availability.can_send_all);
+                if (!availability.can_send_all)
+                    send_all_to_render_btn->SetToolTip(from_u8(availability.disabled_reason));
+                send_all_to_render_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
+                    m_print_btn->SetLabel(_L("Send All to Render"));
+                    m_print_select = eSendAllToRender;
+                    m_print_enable = get_enable_print_status();
+                    m_print_btn->Enable(m_print_enable);
+                    if (!m_print_enable && m_plater)
+                        m_print_btn->SetToolTip(from_u8(m_plater->evaluate_assembly_send_availability().disabled_reason));
+                    else
+                        m_print_btn->UnsetToolTip();
+                    this->Layout();
+                    fit_tab_labels();
+                    p->Dismiss();
+                });
+                p->append_button(send_all_to_render_btn);
             }
 
             p->Popup(m_print_btn);
@@ -2378,6 +2474,10 @@ bool MainFrame::get_enable_print_status()
     {
         enable = !m_plater->is_background_process_slicing();
     }
+    else if (m_print_select == eSendAllToRender)
+    {
+        enable = m_plater && m_plater->evaluate_assembly_send_availability().can_send_all;
+    }
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": m_print_select %1%, enable= %2% ")%m_print_select %enable;
 
@@ -2434,6 +2534,13 @@ void MainFrame::update_side_button_style()
 void MainFrame::update_slice_print_status(SlicePrintEventType event, bool can_slice, bool can_print)
 {
     bool enable_print = true, enable_slice = true;
+
+    // Keep the multi-plate assembly source eligibility in sync with load, plate changes,
+    // object edits, and slice completion/invalidation. This also updates the cached
+    // AssemblySourceCache even when another print mode is currently selected.
+    if (m_plater != nullptr && wxGetApp().app_config &&
+        wxGetApp().app_config->get_bool("enable_grender_preview"))
+        m_plater->evaluate_assembly_send_availability();
 
     if (!can_slice)
     {
@@ -2495,6 +2602,18 @@ void MainFrame::update_slice_print_status(SlicePrintEventType event, bool can_sl
     m_slice_btn->Enable(enable_slice);
     m_slice_enable = enable_slice;
     m_print_enable = enable_print;
+
+    if (m_print_select == eSendAllToRender && m_plater) {
+        const AssemblySendAvailability availability = m_plater->evaluate_assembly_send_availability();
+        m_print_enable = availability.can_send_all;
+        m_print_btn->Enable(m_print_enable);
+        if (availability.can_send_all)
+            m_print_btn->UnsetToolTip();
+        else
+            m_print_btn->SetToolTip(from_u8(availability.disabled_reason));
+    } else {
+        m_print_btn->UnsetToolTip();
+    }
 
     if (!old_slice_status && enable_slice)
         m_plater->reset_check_status();
@@ -4453,7 +4572,7 @@ void MainFrame::set_grender_preview_enabled(bool enabled)
     }
 
     // Reset print/export button if it was set to Send to Render
-    if (m_print_select == eSendToRender && m_print_btn) {
+    if ((m_print_select == eSendToRender || m_print_select == eSendAllToRender) && m_print_btn) {
         const bool is_bbl = wxGetApp().preset_bundle && wxGetApp().preset_bundle->is_bbl_vendor();
         if (is_bbl) {
             m_print_select = ePrintPlate;
@@ -4464,6 +4583,7 @@ void MainFrame::set_grender_preview_enabled(bool enabled)
         }
         m_print_enable = get_enable_print_status();
         m_print_btn->Enable(m_print_enable);
+        m_print_btn->UnsetToolTip();
     }
 
     fit_tab_labels();
@@ -4577,6 +4697,165 @@ void MainFrame::send_current_gcode_to_grender()
 
     std::string stage_err;
     if (!m_grender_panel->prepare_gcode_job(boost::filesystem::path(plate->get_gcode_filename()), meta.dump(2), stage_err)) {
+        MessageDialog dlg(this,
+                          from_u8(stage_err),
+                          _L("Render"),
+                          wxOK | wxICON_WARNING);
+        dlg.ShowModal();
+        return;
+    }
+
+    const int grender_idx = m_tabpanel ? m_tabpanel->FindPage(m_grender_panel) : wxNOT_FOUND;
+    if (grender_idx != wxNOT_FOUND) {
+        if (m_tabpanel->GetSelection() != grender_idx) {
+            m_tabpanel->SetSelection(static_cast<size_t>(grender_idx));
+        } else {
+            m_grender_panel->on_tab_activated(true);
+        }
+    }
+}
+
+void MainFrame::send_all_plates_to_grender()
+{
+    if (!GRenderPanel::has_static_resources()) {
+        MessageDialog dlg(this,
+                          _L("GRender resources were not found (resources/grender/index.html). Please verify the installation package."),
+                          _L("Render"),
+                          wxOK | wxICON_INFORMATION);
+        dlg.ShowModal();
+        return;
+    }
+    if (!m_plater)
+        return;
+
+    // Re-evaluate at click time so a stale menu snapshot can never send dirty G-code.
+    const AssemblySendAvailability availability = m_plater->evaluate_assembly_send_availability();
+    if (!availability.can_send_all) {
+        MessageDialog dlg(this,
+                          from_u8(availability.disabled_reason),
+                          _L("Render"),
+                          wxOK | wxICON_INFORMATION);
+        dlg.ShowModal();
+        return;
+    }
+
+    // GRender needs the 3MF XML that matches the *current* project state. The cache holds
+    // the archive as originally loaded, which goes stale as soon as an instance is moved,
+    // rotated/scaled, renamed, moved to another plate or re-arranged. The G-code is
+    // regenerated from the live model, so send a freshly serialized XML snapshot as well;
+    // mixing current G-code with the stale original build transforms silently places the
+    // parts at wrong coordinates (or makes the plate/object mapping fail to resolve).
+    std::string current_model_xml;
+    std::string current_settings_xml;
+    std::string export_error;
+    if (!m_plater->export_assembly_source_xml(current_model_xml, current_settings_xml, export_error)) {
+        MessageDialog dlg(this,
+                          from_u8(export_error),
+                          _L("Render"),
+                          wxOK | wxICON_WARNING);
+        dlg.ShowModal();
+        return;
+    }
+
+    PartPlateList& part_plate_list = m_plater->get_partplate_list();
+    struct TargetPlate
+    {
+        PartPlate* plate { nullptr };
+        int        plater_id { 0 };
+    };
+    std::vector<TargetPlate> plates;
+    for (int i = 0; i < part_plate_list.get_plate_count(); ++i) {
+        PartPlate* plate = part_plate_list.get_plate(i);
+        if (plate == nullptr || !plate->is_printable() || plate->empty() || !plate->has_printable_instances())
+            continue;
+        plates.push_back(TargetPlate{ plate, i + 1 });
+    }
+    if (plates.size() < 2) {
+        MessageDialog dlg(this,
+                          _L("At least two non-empty printable plates are required."),
+                          _L("Render"),
+                          wxOK | wxICON_INFORMATION);
+        dlg.ShowModal();
+        return;
+    }
+
+    const std::vector<std::string> filament_colors = m_plater->get_extruder_colors_from_plater_config(nullptr, false);
+
+    // Prefer the first plate's full print config (it includes project filament ids and
+    // nozzle settings). Fall back to the preset bundle's assembled config.
+    DynamicPrintConfig       fallback_cfg;
+    const DynamicPrintConfig* cfg_ptr = nullptr;
+    if (plates.front().plate->fff_print() != nullptr)
+        cfg_ptr = &plates.front().plate->fff_print()->full_print_config();
+    else if (wxGetApp().preset_bundle != nullptr) {
+        fallback_cfg = wxGetApp().preset_bundle->full_config();
+        cfg_ptr      = &fallback_cfg;
+    }
+    const nlohmann::json filament_tds = collect_render_filament_tds_json(filament_colors, cfg_ptr);
+
+    const std::string project_name = into_u8(m_plater->get_project_name());
+    const std::string language     = GRenderPanel::current_app_language_code();
+
+    GRenderAssemblyJob job;
+    job.project_name            = project_name;
+    job.language                = language;
+    job.filament_colors         = filament_colors;
+    job.filament_tds            = json_to_optional_tds(filament_tds);
+    job.raw_3dmodel_xml         = std::move(current_model_xml);
+    job.raw_model_settings_xml  = std::move(current_settings_xml);
+    job.plates.reserve(plates.size());
+
+    for (size_t i = 0; i < plates.size(); ++i) {
+        PartPlate* plate = plates[i].plate;
+        const int plate_id = plates[i].plater_id;
+        if (!plate->is_valid_gcode_file()) {
+            MessageDialog dlg(this,
+                              _L("A non-empty plate has no valid sliced G-code file. Slice all plates before sending."),
+                              _L("Render"),
+                              wxOK | wxICON_INFORMATION);
+            dlg.ShowModal();
+            return;
+        }
+
+        const Vec3d origin = plate->get_origin();
+        GRenderAssemblyPlateJob plate_job;
+        plate_job.plate_id       = plate_id;
+        plate_job.gcode_path     = boost::filesystem::path(plate->get_gcode_filename());
+        plate_job.plate_origin_x = origin.x();
+        plate_job.plate_origin_y = origin.y();
+        plate_job.file_name      = make_assembly_plate_file_name(project_name, plate_id, static_cast<int>(plates.size()));
+
+        nlohmann::json meta;
+        meta["fileName"]       = plate_job.file_name;
+        meta["plateIndex"]     = plate_id;
+        meta["plateOrigin"]    = nlohmann::json::array({ origin.x(), origin.y() });
+        meta["filamentColors"] = filament_colors;
+        meta["filamentTds"]    = filament_tds;
+        meta["source"]         = "Wonderprint-Orca";
+        meta["language"]       = language;
+        if (cfg_ptr != nullptr) {
+            if (cfg_ptr->has("layer_height")) {
+                const double layer_height = cfg_ptr->opt_float("layer_height");
+                if (layer_height > 0.0)
+                    meta["layerHeight"] = layer_height;
+            }
+            if (const auto* nozzle = cfg_ptr->option<ConfigOptionFloats>("nozzle_diameter");
+                nozzle != nullptr && !nozzle->values.empty()) {
+                meta["nozzleDiameter"]  = nozzle->values.front();
+                meta["nozzleDiameters"] = nozzle->values;
+            }
+        }
+        plate_job.meta_json = meta.dump(2);
+        job.plates.push_back(std::move(plate_job));
+    }
+
+    if (!m_grender_panel)
+        set_grender_preview_enabled(true);
+    if (!m_grender_panel)
+        return;
+
+    std::string stage_err;
+    if (!m_grender_panel->prepare_assembly_job(job, stage_err)) {
         MessageDialog dlg(this,
                           from_u8(stage_err),
                           _L("Render"),

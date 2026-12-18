@@ -186,6 +186,8 @@ set(lisbslic3r_sources
     FlushVolCalc.hpp
     Format/3mf.cpp
     Format/3mf.hpp
+    Format/AssemblySourceCache.cpp
+    Format/AssemblySourceCache.hpp
     Format/AMF.cpp
     Format/AMF.hpp
     Format/DRC.cpp
