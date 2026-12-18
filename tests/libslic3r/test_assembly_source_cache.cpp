@@ -1,10 +1,15 @@
 #include <catch2/catch_all.hpp>
 
 #include "libslic3r/Format/AssemblySourceCache.hpp"
+#include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Format/STL.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/PrintConfig.hpp"
 
 #include <boost/filesystem.hpp>
 #include <miniz.h>
 
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -70,6 +75,70 @@ bool load_cache(AssemblySourceCache& cache, const std::string& model_xml, const 
     REQUIRE(cache.raw_model_settings_xml == settings_xml);
     REQUIRE(cache.has_valid_files);
     return true;
+}
+
+std::string snapshot_item(int identify_id, double build_tz, double assemble_tz, double offset_z,
+                          double assemble_tx = 50.0, double assemble_ty = 50.0)
+{
+    std::ostringstream out;
+    out << "  <item identify_id=\"" << identify_id << "\" printable=\"1\""
+        << " build_transform=\"1 0 0 0 1 0 0 0 1 100 100 " << build_tz << "\""
+        << " assemble_transform=\"1 0 0 0 1 0 0 0 1 " << assemble_tx << ' ' << assemble_ty << ' ' << assemble_tz << "\""
+        << " offset=\"0 0 " << offset_z << "\"/>\n";
+    return out.str();
+}
+
+std::string make_snapshot_xml(const std::string& items)
+{
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+           "<wonderprint_assembly version=\"1\">\n" + items + "</wonderprint_assembly>\n";
+}
+
+bool write_archive(const boost::filesystem::path& path,
+                   const std::string&             model_xml,
+                   const std::string&             settings_xml,
+                   const std::string*             snapshot_xml = nullptr)
+{
+    mz_zip_archive archive;
+    mz_zip_zero_struct(&archive);
+    if (mz_zip_writer_init_file(&archive, path.string().c_str(), 0) != MZ_TRUE)
+        return false;
+    bool ok = mz_zip_writer_add_mem(&archive, "3D/3dmodel.model", model_xml.data(), model_xml.size(), MZ_DEFAULT_COMPRESSION)
+              == MZ_TRUE;
+    if (ok)
+        ok = mz_zip_writer_add_mem(&archive, "Metadata/model_settings.config", settings_xml.data(), settings_xml.size(),
+                                   MZ_DEFAULT_COMPRESSION)
+             == MZ_TRUE;
+    if (ok && snapshot_xml != nullptr)
+        ok = mz_zip_writer_add_mem(&archive, ASSEMBLY_SNAPSHOT_FILE, snapshot_xml->data(), snapshot_xml->size(),
+                                   MZ_DEFAULT_COMPRESSION)
+             == MZ_TRUE;
+    if (ok)
+        ok = mz_zip_writer_finalize_archive(&archive) == MZ_TRUE;
+    mz_zip_writer_end(&archive);
+    return ok;
+}
+
+Transform3d translation_transform(double x, double y, double z)
+{
+    Transform3d transform = Transform3d::Identity();
+    transform(0, 3) = x;
+    transform(1, 3) = y;
+    transform(2, 3) = z;
+    return transform;
+}
+
+// One model instance with the assembly placement stored on it.
+ModelInstance* add_assembly_instance(Model& model, size_t loaded_id, const Vec3d& build_offset, const Vec3d& assemble_offset,
+                                     const Vec3d& offset_to_assembly)
+{
+    ModelObject*   object   = model.add_object();
+    ModelInstance* instance = object->add_instance();
+    instance->loaded_id     = loaded_id;
+    instance->set_offset(build_offset);
+    instance->set_assemble_from_transform(translation_transform(assemble_offset(0), assemble_offset(1), assemble_offset(2)));
+    instance->set_offset_to_assembly(offset_to_assembly);
+    return instance;
 }
 
 } // namespace
@@ -246,4 +315,259 @@ TEST_CASE("Assembly source cache reads the raw model and settings through _rels/
 
     boost::system::error_code ec;
     boost::filesystem::remove(archive_path, ec);
+}
+
+TEST_CASE("Assembly snapshot XML is a standalone assembly source", "[AssemblySourceCache]")
+{
+    const std::string snapshot = make_snapshot_xml(
+        snapshot_item(101, 0.0, 10.0, 10.0) +
+        snapshot_item(102, 10.0, 20.0, 20.0));
+    AssemblySourceCache cache;
+    std::string error;
+    REQUIRE(cache.load_from_snapshot_xml(snapshot, error));
+    REQUIRE(cache.is_loaded_from_snapshot());
+    REQUIRE(cache.has_valid_files);
+    REQUIRE(cache.build_items().size() == 2);
+    REQUIRE(cache.assemble_items().size() == 2);
+    REQUIRE_FALSE(cache.raw_3dmodel_xml.empty());
+    REQUIRE_FALSE(cache.raw_model_settings_xml.empty());
+    REQUIRE(evaluate_assembly_eligibility(cache, current_instances({ 101, 102 })));
+
+    AssemblySourceCache rejected;
+    REQUIRE_FALSE(rejected.load_from_snapshot_xml("<wonderprint_assembly version=\"2\"/>", error));
+    REQUIRE_FALSE(error.empty());
+}
+
+TEST_CASE("Assembly source cache prefers the dedicated snapshot over regular settings", "[AssemblySourceCache]")
+{
+    const std::string model_xml = make_model_xml(
+        build_item(2, 100.0, 100.0, 0.0) +
+        build_item(3, 120.0, 100.0, 10.0));
+    // The regular settings have no <assemble> items, so parsing them alone is ineligible.
+    const std::string settings_without_assemble = make_settings_xml(
+        plate_instance(2, 0, 101) +
+        plate_instance(3, 0, 102), "");
+    const std::string snapshot = make_snapshot_xml(
+        snapshot_item(101, 0.0, 10.0, 10.0) +
+        snapshot_item(102, 10.0, 20.0, 20.0));
+
+    const boost::filesystem::path dir = boost::filesystem::temp_directory_path();
+    const boost::filesystem::path snapshot_path = dir / boost::filesystem::unique_path("orca_assembly_snapshot_%%%%-%%%%.3mf");
+    const boost::filesystem::path fallback_path = dir / boost::filesystem::unique_path("orca_assembly_fallback_%%%%-%%%%.3mf");
+    const boost::filesystem::path invalid_path = dir / boost::filesystem::unique_path("orca_assembly_invalid_%%%%-%%%%.3mf");
+    REQUIRE(write_archive(snapshot_path, model_xml, settings_without_assemble, &snapshot));
+    REQUIRE(write_archive(fallback_path, model_xml, settings_without_assemble));
+
+    AssemblySourceCache preferred;
+    std::string error;
+    REQUIRE(preferred.load_from_3mf_file(snapshot_path.string(), error));
+    REQUIRE(preferred.is_loaded_from_snapshot());
+    REQUIRE(evaluate_assembly_eligibility(preferred, current_instances({ 101, 102 })));
+
+    AssemblySourceCache fallback;
+    REQUIRE(fallback.load_from_3mf_file(fallback_path.string(), error));
+    REQUIRE_FALSE(fallback.is_loaded_from_snapshot());
+    REQUIRE_FALSE(evaluate_assembly_eligibility(fallback, current_instances({ 101, 102 })));
+    REQUIRE_THAT(fallback.ineligible_reason, Catch::Matchers::ContainsSubstring("fewer than two"));
+
+    // An invalid snapshot must not prevent the original data files from being parsed.
+    const std::string settings_with_assemble = make_settings_xml(
+        plate_instance(2, 0, 101) +
+        plate_instance(3, 0, 102),
+        assemble_item(2, 0, 50.0, 50.0, 10.0, 0.0, 0.0, 10.0) +
+        assemble_item(3, 0, 50.0, 50.0, 20.0, 0.0, 0.0, 20.0));
+    const std::string invalid_snapshot = "<wonderprint_assembly version=\"1\"><item identify_id=\"x\"/></wonderprint_assembly>";
+    REQUIRE(write_archive(invalid_path, model_xml, settings_with_assemble, &invalid_snapshot));
+    AssemblySourceCache invalid;
+    REQUIRE(invalid.load_from_3mf_file(invalid_path.string(), error));
+    REQUIRE_FALSE(invalid.is_loaded_from_snapshot());
+    REQUIRE(evaluate_assembly_eligibility(invalid, current_instances({ 101, 102 })));
+
+    boost::system::error_code ec;
+    boost::filesystem::remove(snapshot_path, ec);
+    boost::filesystem::remove(fallback_path, ec);
+    boost::filesystem::remove(invalid_path, ec);
+}
+
+TEST_CASE("Assembly snapshot prefers the live assembly and falls back to the cached source", "[AssemblySourceCache]")
+{
+    const std::string source_model = make_model_xml(
+        build_item(2, 100.0, 100.0, 0.0) +
+        build_item(3, 120.0, 100.0, 10.0));
+    const std::string source_settings = make_settings_xml(
+        plate_instance(2, 0, 101) +
+        plate_instance(3, 0, 102),
+        assemble_item(2, 0, 50.0, 50.0, 10.0, 0.0, 0.0, 10.0) +
+        assemble_item(3, 0, 50.0, 50.0, 20.0, 0.0, 0.0, 20.0));
+    AssemblySourceCache source;
+    std::string error;
+    REQUIRE(source.load_from_raw_xml(source_model, source_settings, error));
+
+    Model model;
+    ModelInstance* first = add_assembly_instance(model, 101, Vec3d(100.0, 100.0, 0.0), Vec3d(50.0, 50.0, 10.0),
+                                                 Vec3d(0.0, 0.0, 10.0));
+    ModelInstance* second = add_assembly_instance(model, 102, Vec3d(120.0, 100.0, 10.0), Vec3d(50.0, 50.0, 20.0),
+                                                  Vec3d(0.0, 0.0, 20.0));
+    const int first_saved_id  = static_cast<int>(first->id().id);
+    const int second_saved_id = static_cast<int>(second->id().id);
+    REQUIRE(first_saved_id > 0);
+    REQUIRE(second_saved_id > 0);
+    REQUIRE(first_saved_id != second_saved_id);
+
+    std::string snapshot_xml;
+    REQUIRE(source.make_snapshot_xml(model, false, snapshot_xml));
+    AssemblySourceCache saved;
+    REQUIRE(saved.load_from_snapshot_xml(snapshot_xml, error));
+    REQUIRE(evaluate_assembly_eligibility(saved, current_instances({ first_saved_id, second_saved_id })));
+    REQUIRE(saved.assemble_items().size() == 2);
+    REQUIRE_THAT(saved.assemble_items()[0].transform[9], Catch::Matchers::WithinAbs(50.0, 0.001));
+    REQUIRE_THAT(saved.assemble_items()[0].offset[2], Catch::Matchers::WithinAbs(10.0, 0.001));
+
+    // UseLoadedId keeps the original identify ids, matching the exporter's rule.
+    std::string loaded_id_snapshot;
+    REQUIRE(source.make_snapshot_xml(model, true, loaded_id_snapshot));
+    AssemblySourceCache saved_loaded_ids;
+    REQUIRE(saved_loaded_ids.load_from_snapshot_xml(loaded_id_snapshot, error));
+    REQUIRE(evaluate_assembly_eligibility(saved_loaded_ids, current_instances({ 101, 102 })));
+
+    // Flattened live assemblies (plate layout only) fall back to the cached source.
+    first->set_assemble_transformation(first->get_transformation());
+    first->set_offset_to_assembly(Vec3d::Zero());
+    second->set_assemble_transformation(second->get_transformation());
+    second->set_offset_to_assembly(Vec3d::Zero());
+    std::string fallback_xml;
+    REQUIRE(source.make_snapshot_xml(model, false, fallback_xml));
+    AssemblySourceCache fallback;
+    REQUIRE(fallback.load_from_snapshot_xml(fallback_xml, error));
+    REQUIRE(evaluate_assembly_eligibility(fallback, current_instances({ first_saved_id, second_saved_id })));
+    REQUIRE_THAT(fallback.assemble_items()[0].offset[2], Catch::Matchers::WithinAbs(10.0, 0.001));
+    REQUIRE_THAT(fallback.assemble_items()[1].offset[2], Catch::Matchers::WithinAbs(20.0, 0.001));
+
+    // Valid edits in the assembly view are what gets persisted.
+    first->set_assemble_from_transform(translation_transform(60.0, 60.0, 10.0));
+    first->set_offset_to_assembly(Vec3d(0.0, 0.0, 10.0));
+    second->set_assemble_from_transform(translation_transform(60.0, 60.0, 20.0));
+    second->set_offset_to_assembly(Vec3d(0.0, 0.0, 20.0));
+    std::string edited_xml;
+    REQUIRE(source.make_snapshot_xml(model, false, edited_xml));
+    AssemblySourceCache edited;
+    REQUIRE(edited.load_from_snapshot_xml(edited_xml, error));
+    REQUIRE(evaluate_assembly_eligibility(edited, current_instances({ first_saved_id, second_saved_id })));
+    REQUIRE_THAT(edited.assemble_items()[0].transform[9], Catch::Matchers::WithinAbs(60.0, 0.001));
+    REQUIRE_THAT(edited.assemble_items()[0].transform[10], Catch::Matchers::WithinAbs(60.0, 0.001));
+
+    // Without cached assembly data no snapshot is produced.
+    AssemblySourceCache empty_source;
+    std::string empty_xml = "unchanged";
+    REQUIRE_FALSE(empty_source.make_snapshot_xml(model, false, empty_xml));
+    REQUIRE(empty_xml.empty());
+}
+
+TEST_CASE("Assembly source cache restores live instances from a snapshot", "[AssemblySourceCache]")
+{
+    const std::string snapshot = make_snapshot_xml(
+        snapshot_item(101, 0.0, 10.0, 10.0) +
+        snapshot_item(102, 10.0, 20.0, 20.0));
+    AssemblySourceCache cache;
+    std::string error;
+    REQUIRE(cache.load_from_snapshot_xml(snapshot, error));
+
+    Model model;
+    ModelInstance* first = add_assembly_instance(model, 101, Vec3d(100.0, 100.0, 0.0), Vec3d::Zero(), Vec3d::Zero());
+    ModelInstance* second = add_assembly_instance(model, 102, Vec3d(120.0, 100.0, 10.0), Vec3d::Zero(), Vec3d::Zero());
+    first->set_assemble_transformation(first->get_transformation());
+    second->set_assemble_transformation(second->get_transformation());
+
+    REQUIRE(cache.apply_to_model(model) == 2);
+    REQUIRE(first->is_assemble_initialized());
+    REQUIRE(second->is_assemble_initialized());
+    REQUIRE_THAT(first->get_assemble_transformation().get_matrix()(0, 3), Catch::Matchers::WithinAbs(50.0, 0.001));
+    REQUIRE_THAT(first->get_assemble_transformation().get_matrix()(2, 3), Catch::Matchers::WithinAbs(10.0, 0.001));
+    REQUIRE_THAT(first->get_offset_to_assembly()(2), Catch::Matchers::WithinAbs(10.0, 0.001));
+    REQUIRE_THAT(second->get_assemble_transformation().get_matrix()(2, 3), Catch::Matchers::WithinAbs(20.0, 0.001));
+    REQUIRE_THAT(second->get_offset_to_assembly()(2), Catch::Matchers::WithinAbs(20.0, 0.001));
+
+    // Instances that are not part of the snapshot stay untouched.
+    ModelInstance* unmatched = add_assembly_instance(model, 999, Vec3d(10.0, 10.0, 0.0), Vec3d::Zero(), Vec3d::Zero());
+    unmatched->set_assemble_transformation(unmatched->get_transformation());
+    const Vec3d unmatched_before = unmatched->get_offset_to_assembly();
+    REQUIRE(cache.apply_to_model(model) == 2);
+    REQUIRE(unmatched->get_offset_to_assembly().isApprox(unmatched_before));
+    REQUIRE_THAT(unmatched->get_assemble_transformation().get_matrix()(2, 3), Catch::Matchers::WithinAbs(0.0, 0.001));
+}
+
+TEST_CASE("3MF export stores the assembly snapshot that loading prefers", "[AssemblySourceCache][3mf]")
+{
+    Model model;
+    const std::string src_file = std::string(TEST_DATA_DIR) + "/test_3mf/Prusa.stl";
+    REQUIRE(load_stl(src_file.c_str(), &model));
+    const boost::filesystem::path backup_dir =
+        boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("orca_assembly_export_backup_%%%%-%%%%");
+    boost::filesystem::create_directories(backup_dir);
+    model.set_backup_path(backup_dir.string());
+    REQUIRE_FALSE(model.objects.empty());
+    model.add_default_instances();
+    REQUIRE_FALSE(model.objects[0]->instances.empty());
+
+    ModelObject*   second_object = model.add_object(*model.objects[0]);
+    REQUIRE(second_object != nullptr);
+    REQUIRE_FALSE(second_object->instances.empty());
+    ModelInstance* first  = model.objects[0]->instances[0];
+    ModelInstance* second = second_object->instances[0];
+    first->loaded_id      = 101;
+    second->loaded_id     = 102;
+    first->set_offset(Vec3d(100.0, 100.0, 0.0));
+    first->set_assemble_from_transform(translation_transform(50.0, 50.0, 10.0));
+    first->set_offset_to_assembly(Vec3d(0.0, 0.0, 10.0));
+    second->set_offset(Vec3d(120.0, 100.0, 10.0));
+    second->set_assemble_from_transform(translation_transform(50.0, 50.0, 20.0));
+    second->set_offset_to_assembly(Vec3d(0.0, 0.0, 20.0));
+
+    AssemblySourceCache source;
+    std::string error;
+    REQUIRE(source.load_from_raw_xml(
+        make_model_xml(build_item(2, 100.0, 100.0, 0.0) + build_item(3, 120.0, 100.0, 10.0)),
+        make_settings_xml(plate_instance(2, 0, 101) + plate_instance(3, 0, 102),
+                          assemble_item(2, 0, 50.0, 50.0, 10.0, 0.0, 0.0, 10.0)
+                              + assemble_item(3, 0, 50.0, 50.0, 20.0, 0.0, 0.0, 20.0)),
+        error));
+    std::string snapshot_xml;
+    REQUIRE(source.make_snapshot_xml(model, true, snapshot_xml));
+    REQUIRE_FALSE(snapshot_xml.empty());
+
+    // Only the options touched by the non-sliced project export path are needed here.
+    DynamicPrintConfig config;
+    config.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+    auto* filament_map = new ConfigOptionInts();
+    filament_map->values = { 1 };
+    config.set_key_value("filament_map", filament_map);
+    PlateData*        plate  = new PlateData();
+    plate->plate_index       = 0;
+    plate->objects_and_instances = { { 0, 0 }, { 1, 0 } };
+    PlateDataPtrs plates{ plate };
+
+    const boost::filesystem::path archive_path =
+        boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("orca_assembly_export_%%%%-%%%%.3mf");
+    const std::string archive_path_str = archive_path.string();
+    StoreParams store;
+    store.path                  = archive_path_str.c_str();
+    store.model                 = &model;
+    store.plate_data_list       = plates;
+    store.config                = &config;
+    store.strategy              = SaveStrategy::Silence | SaveStrategy::SkipStatic | SaveStrategy::UseLoadedId | SaveStrategy::Zip64;
+    store.assembly_snapshot_xml = snapshot_xml;
+    REQUIRE(store_bbs_3mf(store));
+
+    AssemblySourceCache exported;
+    REQUIRE(exported.load_from_3mf_file(archive_path_str, error));
+    REQUIRE(exported.is_loaded_from_snapshot());
+    REQUIRE(exported.assemble_items().size() == 2);
+    REQUIRE(evaluate_assembly_eligibility(exported, current_instances({ 101, 102 })));
+    REQUIRE_THAT(exported.assemble_items()[0].transform[9], Catch::Matchers::WithinAbs(50.0, 0.001));
+    REQUIRE_THAT(exported.assemble_items()[1].offset[2], Catch::Matchers::WithinAbs(20.0, 0.001));
+
+    release_PlateData_list(plates);
+    boost::system::error_code ec;
+    boost::filesystem::remove(archive_path, ec);
+    boost::filesystem::remove_all(backup_dir, ec);
 }

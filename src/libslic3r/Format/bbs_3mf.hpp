@@ -239,6 +239,9 @@ struct StoreParams
     std::vector<PlateBBoxData*> id_bboxes;
     BBLProject* project = nullptr;
     BBLProfile* profile = nullptr;
+    // Optional compact assembly snapshot written under ASSEMBLY_SNAPSHOT_FILE.
+    // Empty when the project has no usable assembly data (or the export skips the model).
+    std::string assembly_snapshot_xml;
 
     StoreParams() {}
 };

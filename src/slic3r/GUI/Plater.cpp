@@ -5792,6 +5792,9 @@ struct Plater::priv
     // Plater::load_files() once the whole load action is finished, see apply_pending_quick_load().
     std::string                         pending_quick_load_printer;
     bool                                pending_quick_load_replay_filament_config { false };
+    // Plate membership read from the file, kept until Quick Load has switched the printer.
+    // Indices refer to (ModelObject, ModelInstance) as loaded by the importer.
+    std::vector<std::vector<std::pair<int, int>>> pending_quick_load_plate_membership;
     bool m_slice_all{false};
     bool m_is_slicing {false};
     bool auto_reslice_pending {false};
@@ -7304,8 +7307,10 @@ void Plater::apply_pending_quick_load(bool keep_project_clean)
     if (printer.empty())
         return;
     const bool replay_filament_config = p->pending_quick_load_replay_filament_config;
+    std::vector<std::vector<std::pair<int, int>>> file_plate_membership = std::move(p->pending_quick_load_plate_membership);
     p->pending_quick_load_printer.clear();
     p->pending_quick_load_replay_filament_config = false;
+    p->pending_quick_load_plate_membership.clear();
 
     BOOST_LOG_TRIVIAL(warning) << "Quick Load: switching printer preset to \"" << printer << "\"";
 
@@ -7313,13 +7318,42 @@ void Plater::apply_pending_quick_load(bool keep_project_clean)
     PartPlateList&                plate_list    = p->partplate_list;
     const Vec3d                   old_plate_pos = plate_list.get_selected_plate()->get_center_origin();
     std::vector<std::vector<int>> plate_objects;
-    for (int plate_idx = 0; plate_idx < plate_list.get_plate_count(); ++plate_idx) {
-        PartPlate*       plate = plate_list.get_plate(plate_idx);
-        std::vector<int> obj_idxs;
-        for (int obj_idx = 0; obj_idx < int(p->model.objects.size()); ++obj_idx)
-            if (plate != nullptr && plate->contain_instance(obj_idx, 0))
-                obj_idxs.emplace_back(obj_idx);
-        plate_objects.emplace_back(std::move(obj_idxs));
+    // Use the membership declared by the 3MF whenever it is available. The plate membership built
+    // while loading is only geometric: after the switch to a different bed size a part can be
+    // associated with a neighbouring plate, or with none of them. Re-anchoring from such a
+    // membership mixes parts of different plates and leaves the lost ones at their old position
+    // (where they only reappear after being moved by the user).
+    size_t file_membership_count = 0;
+    if (file_plate_membership.size() == size_t(plate_list.get_plate_count())) {
+        for (const std::vector<std::pair<int, int>>& members : file_plate_membership) {
+            std::vector<int> obj_idxs;
+            for (const auto& [obj_idx, instance_idx] : members) {
+                if (obj_idx < 0 || obj_idx >= int(p->model.objects.size()) || instance_idx < 0 ||
+                    instance_idx >= int(p->model.objects[obj_idx]->instances.size()))
+                    continue;
+                // The re-anchor below selects whole objects through the UI. The BBS importer
+                // splits multi-instance objects, so the file membership refers to instance 0.
+                if (instance_idx == 0 && std::find(obj_idxs.begin(), obj_idxs.end(), obj_idx) == obj_idxs.end())
+                    obj_idxs.emplace_back(obj_idx);
+            }
+            file_membership_count += obj_idxs.size();
+            plate_objects.emplace_back(std::move(obj_idxs));
+        }
+    }
+    if (file_membership_count == 0) {
+        if (!file_plate_membership.empty())
+            BOOST_LOG_TRIVIAL(warning) << "Quick Load: file plate membership (" << file_plate_membership.size()
+                                       << " plate(s)) has no usable object for the loaded plate count ("
+                                       << plate_list.get_plate_count() << "), falling back to geometric membership";
+        plate_objects.clear();
+        for (int plate_idx = 0; plate_idx < plate_list.get_plate_count(); ++plate_idx) {
+            PartPlate*       plate = plate_list.get_plate(plate_idx);
+            std::vector<int> obj_idxs;
+            for (int obj_idx = 0; obj_idx < int(p->model.objects.size()); ++obj_idx)
+                if (plate != nullptr && plate->contain_instance(obj_idx, 0))
+                    obj_idxs.emplace_back(obj_idx);
+            plate_objects.emplace_back(std::move(obj_idxs));
+        }
     }
 
     this->update_objects_position_when_select_preset([this, &printer]() {
@@ -7434,8 +7468,10 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
     // and skip the 3MF version / configuration substitution warnings.
     std::string quick_load_printer;
     const bool  quick_load = load_model && !silence && !(strategy & LoadStrategy::Restore) && get_quick_load_printer(quick_load_printer);
-    if (quick_load)
+    if (quick_load) {
+        pending_quick_load_plate_membership.clear();
         BOOST_LOG_TRIVIAL(warning) << "Quick Load: enabled, target printer preset \"" << quick_load_printer << "\"";
+    }
 
     const auto loading = _L("Loading") + dots;
     ProgressDialog dlg(loading, "", 100, find_toplevel_parent(q), wxPD_AUTO_HIDE | wxPD_CAN_ABORT | wxPD_APP_MODAL);
@@ -7554,7 +7590,13 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                             BOOST_LOG_TRIVIAL(warning) << "Assembly source cache: failed to cache 3MF source from "
                                                        << path.string() << ": " << assembly_source_error;
                         } else {
-                            BOOST_LOG_TRIVIAL(info) << "Assembly source cache: cached 3MF source from " << path.string();
+                            // The dedicated snapshot is authoritative; also copy its 3D
+                            // assembly placement back onto the live instances so that the
+                            // render export keeps producing valid <assemble> coordinates.
+                            const size_t restored_instances = assembly_source_cache.apply_to_model(model);
+                            BOOST_LOG_TRIVIAL(info) << "Assembly source cache: cached 3MF source from " << path.string()
+                                                    << (assembly_source_cache.is_loaded_from_snapshot() ? " (dedicated assembly snapshot)" : "")
+                                                    << ", restored assembly transforms for " << restored_instances << " instance(s)";
                         }
                     }
                     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__
@@ -7726,6 +7768,25 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
 
                     // plate data
                     if (plate_data.size() > 0) {
+                        if (quick_load) {
+                            // Remember the membership declared by the file. The geometric rebuild
+                            // below is only reliable while the current bed has the file's layout;
+                            // Quick Load switches to another bed afterwards and would otherwise
+                            // re-assign instances to the wrong plate (or to none of them).
+                            pending_quick_load_plate_membership.clear();
+                            pending_quick_load_plate_membership.reserve(plate_data.size());
+                            for (const PlateData* plate : plate_data) {
+                                const std::set<std::pair<int, int>> members(plate->objects_and_instances.begin(),
+                                                                             plate->objects_and_instances.end());
+                                pending_quick_load_plate_membership.emplace_back(members.begin(), members.end());
+                            }
+                            size_t membership_count = 0;
+                            for (const auto& members : pending_quick_load_plate_membership)
+                                membership_count += members.size();
+                            BOOST_LOG_TRIVIAL(warning) << "Quick Load: keeping the file's plate membership for "
+                                                       << pending_quick_load_plate_membership.size() << " plate(s), "
+                                                       << membership_count << " object instance(s)";
+                        }
                         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__ << boost::format(", import 3mf UPDATE_GCODE_RESULT \n");
                         wxString msg = wxString::Format(_L("Loading file: %s"), from_path(real_filename));
                         dlg_cont     = dlg.Update(progress_percent, msg);
@@ -17880,6 +17941,17 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
     store_params.id_bboxes = plate_bboxes;//BBS
     store_params.project = &p->project;
     store_params.strategy = strategy | SaveStrategy::Zip64;
+
+    // Persist the assembly data together with the project. make_snapshot_xml prefers the
+    // live assembly (including edits) and falls back to the assembly source cached from
+    // the loaded 3MF when switching the printer dropped the live 3D coordinates.
+    // Skip it for gcode-only exports that do not write the model at all.
+    if (!(strategy & SaveStrategy::SkipModel) && !p->assembly_source_cache.build_items().empty()) {
+        const bool  use_loaded_ids = strategy & SaveStrategy::UseLoadedId;
+        std::string assembly_snapshot;
+        if (p->assembly_source_cache.make_snapshot_xml(p->model, use_loaded_ids, assembly_snapshot))
+            store_params.assembly_snapshot_xml = std::move(assembly_snapshot);
+    }
 
 
     // get type and color for platedata

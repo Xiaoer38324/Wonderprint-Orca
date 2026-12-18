@@ -14,6 +14,7 @@
 #include "../I18N.hpp"
 
 #include "bbs_3mf.hpp"
+#include "AssemblySourceCache.hpp"
 
 #include <limits>
 #include <stdexcept>
@@ -2275,6 +2276,15 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 }
                 ModelInstance* inst =  obj->instances[inst_index];
                 inst->loaded_id = map_it->second.second;
+                // Keep the file's explicit plate membership as model indices. It is the only
+                // reliable source when the bed/layout changes later (Quick Load switches to a
+                // different printer after loading), whereas recomputing membership from the
+                // geometry can assign an instance to a neighbouring plate or to no plate at all.
+                const std::pair<int, int> object_instance(obj_index, inst_index);
+                if (std::find(current_plate_data->objects_and_instances.begin(),
+                              current_plate_data->objects_and_instances.end(), object_instance) ==
+                    current_plate_data->objects_and_instances.end())
+                    current_plate_data->objects_and_instances.emplace_back(object_instance);
                 map_it++;
             }
         }
@@ -5678,6 +5688,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         bool m_skip_auxiliary { false };    // skip normal axuiliary files
         bool m_use_loaded_id { false };        // whether to use loaded id for identify_id
         bool m_share_mesh { false };        // whether to share mesh between objects
+        std::string m_assembly_snapshot_xml;    // optional dedicated assembly snapshot
         std::string m_thumbnail_middle = PRINTER_THUMBNAIL_MIDDLE_FILE;
         std::string m_thumbnail_small  = PRINTER_THUMBNAIL_SMALL_FILE;
         std::map<void const *, std::pair<ObjectData*, ModelVolume const *>> m_shared_meshes;
@@ -5776,6 +5787,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_from_backup_save = store_params.strategy & SaveStrategy::Backup;
 
         m_use_loaded_id = store_params.strategy & SaveStrategy::UseLoadedId;
+        m_assembly_snapshot_xml = store_params.assembly_snapshot_xml;
 
         if (auto info = store_params.model->model_info) {
             if (auto iter = info->metadata_items.find("Thumbnail_Small"); iter != info->metadata_items.end())
@@ -6257,6 +6269,18 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         if (!_add_model_config_file_to_archive(archive, model, plate_data_list, objects_data, *config, export_plate_idx, m_save_gcode, m_use_loaded_id)) {
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":" << __LINE__ << boost::format(", _add_model_config_file_to_archive failed\n");
             return false;
+        }
+
+        // Optional dedicated assembly snapshot. Written next to model_settings.config so
+        // loading can prefer it over the regular <assemble> block, which may have been
+        // lost when the printer was switched.
+        if (!m_skip_model && !m_assembly_snapshot_xml.empty()) {
+            if (!mz_zip_writer_add_mem(&archive, ASSEMBLY_SNAPSHOT_FILE, static_cast<const void*>(m_assembly_snapshot_xml.data()),
+                                       m_assembly_snapshot_xml.size(), MZ_DEFAULT_COMPRESSION)) {
+                BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":" << __LINE__ << ", unable to add the assembly snapshot to archive\n";
+                add_error("Unable to add the assembly snapshot to archive");
+                return false;
+            }
         }
 
         if (!_add_cut_information_file_to_archive(archive, model)) {
