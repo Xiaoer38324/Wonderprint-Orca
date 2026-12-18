@@ -21167,78 +21167,6 @@ msgstr "真实渲染"
 msgid "Send to Render"
 msgstr "发送到渲染"
 
-msgid "Send All to Render"
-msgstr "全部发送到渲染"
-
-msgid "Not all non-empty plates have valid sliced G-code. Slice all plates before sending."
-msgstr "尚有非空打印盘未完成有效切片，请先对全部盘面执行切片后再发送。"
-
-msgid "At least two non-empty printable plates are required."
-msgstr "至少需要两个非空可打印盘。"
-
-msgid "Missing valid 3D assembly coordinates."
-msgstr "缺少有效 3D 装配坐标。"
-
-msgid "The cached original 3MF assembly source is incomplete."
-msgstr "缓存的原始 3MF 装配源文件不完整。"
-
-msgid "A non-empty plate has no valid sliced G-code file. Slice all plates before sending."
-msgstr "存在没有有效切片 G-code 的非空盘，请先完成全部切片后再发送。"
-
-msgid "No non-empty printable plates were provided for the assembly render."
-msgstr "没有可供整模渲染的非空可打印盘。"
-
-msgid "A sliced G-code file for an assembly plate could not be found on disk."
-msgstr "找不到某盘的已切片 G-code 文件。"
-
-msgid "A plate metadata payload is missing."
-msgstr "缺少盘面元数据。"
-
-msgid "The 3MF archive does not contain both 3D/3dmodel.model and Metadata/model_settings.config."
-msgstr "3MF 归档中缺少 3D/3dmodel.model 或 Metadata/model_settings.config。"
-
-msgid "The cached 3MF assembly source could not be parsed."
-msgstr "无法解析缓存的 3MF 装配源文件。"
-
-msgid "No printable object could be matched to the original 3D assembly."
-msgstr "没有可打印物体能够匹配到原始 3D 装配。"
-
-msgid "A <build><item> transform is invalid or contains NaN/Inf."
-msgstr "<build><item> 的变换无效或包含 NaN/Inf。"
-
-msgid "The 3MF project has no valid printable <build> items."
-msgstr "3MF 项目中没有有效的可打印 <build> 项。"
-
-msgid "The 3MF project has fewer than two valid <assemble_item> entries."
-msgstr "3MF 项目中有效的 <assemble_item> 少于两个。"
-
-msgid "The current project contains a printable object without an original 3MF identify_id."
-msgstr "当前工程包含缺少原始 3MF identify_id 的可打印物体。"
-
-msgid "The current project contains a printable object that cannot be matched to the original 3D assembly."
-msgstr "当前工程包含无法匹配到原始 3D 装配的可打印物体。"
-
-msgid "The current project contains an unprintable or externally added object that cannot be matched to the original 3D assembly."
-msgstr "当前工程包含无法匹配到原始 3D 装配的不可打印或外部新增物体。"
-
-msgid "A current printable object has no matching <assemble_item>."
-msgstr "当前可打印物体没有匹配的 <assemble_item>。"
-
-msgid "The current project contains a duplicated object that cannot be matched one-to-one to the original 3D assembly."
-msgstr "当前工程包含无法与原始 3D 装配一一对应的重复物体。"
-
-msgid "A build/assemble transform matrix is singular."
-msgstr "build/assemble 变换矩阵不可逆。"
-
-msgid "An assemble anchor contains NaN/Inf."
-msgstr "装配锚点包含 NaN/Inf。"
-
-msgid "The source uses flat plate-layout coordinates instead of a 3D assembly."
-msgstr "源文件使用平面排版坐标而非立体装配坐标。"
-
-msgid "Missing a unified 3D assembly coordinate system."
-msgstr "缺少统一 3D 装配坐标系。"
-
 msgid "Enable realistic lighting render preview (Experimental)"
 msgstr "启用物理光照渲染预览（实验性）"
 
@@ -21261,11 +21189,14 @@ msgid "Failed to initialize the embedded WebView runtime for GRender."
 msgstr "初始化 GRender 内嵌 WebView 运行时失败。"
 
 msgid "Developer Panel"
-msgstr "开发调试面板"
+msgstr "开发者小组"
 
 msgid "Toggle experimental features, configure mock server parameters, and "
 "view nozzle info and status. Modify with caution."
 msgstr "切换实验功能、配置模拟服务器参数以及查看喷嘴信息和状态。修改需谨慎。"
+
+msgid "Send All to Render"
+msgstr "全部发送到渲染"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想尝试Wonderprint-Orca Beta，您可以点击"

@@ -23988,6 +23988,9 @@ msgstr "Переключайте экспериментальные функци
 "фиктивного сервера и просматривайте информацию и состояние сопла. Изменяйте с "
 "осторожностью."
 
+msgid "Send All to Render"
+msgstr "Отправить все на рендеринг"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Нажмите, если хотите попробовать бета-версию Wonderprint-Orca:"
 

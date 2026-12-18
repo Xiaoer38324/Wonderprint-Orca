@@ -23259,6 +23259,9 @@ msgstr "Váltsa át a kísérleti funkciókat, konfigurálja a hamis "
 "szerverparamétereket, és tekintse meg a fúvókák adatait és állapotát. "
 "Óvatosan módosítsa."
 
+msgid "Send All to Render"
+msgstr "Az összes elküldése a renderelésre"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Ha kipróbálnád az Wonderprint-Orca Béta verzióját, kattints ide:"
 

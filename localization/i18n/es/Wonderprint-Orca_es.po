@@ -23536,6 +23536,9 @@ msgstr "Alterne funciones experimentales, configure parámetros de servidor "
 "simulados y vea la información y el estado de los inyectores. Modifique con "
 "precaución."
 
+msgid "Send All to Render"
+msgstr "Enviar todo a renderizar"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si desea probar Wonderprint-Orca Beta, puede hacer clic para"
 

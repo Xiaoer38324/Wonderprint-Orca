@@ -22650,6 +22650,9 @@ msgstr "Chuyển đổi các tính năng thử nghiệm, định cấu hình cá
 "mô phỏng cũng như xem thông tin và trạng thái của vòi phun. Sửa đổi một cách "
 "thận trọng."
 
+msgid "Send All to Render"
+msgstr "Gửi tất cả để kết xuất"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Nếu bạn muốn dùng thử Wonderprint-Orca Beta, bạn có thể nhấp để"
 

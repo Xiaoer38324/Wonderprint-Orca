@@ -23113,6 +23113,9 @@ msgstr "Perjungti eksperimentines funkcijas, konfigūruoti netikrus serverio "
 "parametrus ir peržiūrėti purkštukų informaciją bei būseną. Keiskite "
 "atsargiai."
 
+msgid "Send All to Render"
+msgstr "Siųsti viską į Render"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Jei norite pabandyti Wonderprint-Orca Beta, turėtumėte spustelėti"
 

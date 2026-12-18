@@ -22895,6 +22895,9 @@ msgid "Toggle experimental features, configure mock server parameters, and "
 msgstr "Växla experimentella funktioner, konfigurera skenserverparametrar och "
 "visa munstycksinformation och status. Ändra med försiktighet."
 
+msgid "Send All to Render"
+msgstr "Skicka alla till Render"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

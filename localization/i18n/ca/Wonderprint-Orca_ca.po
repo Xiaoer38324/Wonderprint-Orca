@@ -23430,6 +23430,9 @@ msgstr "Commuteu les funcions experimentals, configureu els paràmetres del "
 "servidor simulats i visualitzeu la informació i l'estat dels broquets. "
 "Modificar amb precaució."
 
+msgid "Send All to Render"
+msgstr "Envia-ho tot per renderitzar"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si voleu provar Wonderprint-Orca Beta, podeu fer clic a"
 

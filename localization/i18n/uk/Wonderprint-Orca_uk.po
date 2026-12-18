@@ -22314,6 +22314,9 @@ msgstr "Перемикайте експериментальні функції, 
 "імітаційного сервера та переглядайте інформацію та стан сопел. Змінюйте з "
 "обережністю."
 
+msgid "Send All to Render"
+msgstr "Надіслати все для візуалізації"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Якщо ви хочете спробувати бета-версію Wonderprint-Orca, ви можете "

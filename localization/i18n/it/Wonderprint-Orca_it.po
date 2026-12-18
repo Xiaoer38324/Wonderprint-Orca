@@ -23610,6 +23610,9 @@ msgstr "Attiva/disattiva le funzionalità sperimentali, configura i parametri "
 "del server fittizio e visualizza le informazioni e lo stato degli ugelli. "
 "Modificare con cautela."
 
+msgid "Send All to Render"
+msgstr "Invia tutto al rendering"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Se vuoi provare Wonderprint-Orca Beta, puoi cliccare su"
 

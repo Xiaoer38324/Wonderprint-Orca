@@ -22366,6 +22366,9 @@ msgid "Toggle experimental features, configure mock server parameters, and "
 msgstr "Przełączaj funkcje eksperymentalne, konfiguruj parametry serwera "
 "próbnego oraz przeglądaj informacje i stan dysz. Modyfikuj ostrożnie."
 
+msgid "Send All to Render"
+msgstr "Wyślij wszystko do renderowania"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Jeśli chciałbyś wypróbować Wonderprint-Orca Beta, możesz kliknąć tutaj."

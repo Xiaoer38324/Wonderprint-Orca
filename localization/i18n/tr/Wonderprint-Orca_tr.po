@@ -23097,6 +23097,9 @@ msgstr "Deneysel özellikleri değiştirin, sahte sunucu parametrelerini "
 "yapılandırın ve püskürtme ucu bilgilerini ve durumunu görüntüleyin. Dikkatli "
 "bir şekilde değiştirin."
 
+msgid "Send All to Render"
+msgstr "Tümünü Render'a Gönder"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta’yı denemek isterseniz tıklayabilirsiniz"
 

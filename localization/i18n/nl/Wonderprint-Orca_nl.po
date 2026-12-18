@@ -23121,6 +23121,9 @@ msgid "Toggle experimental features, configure mock server parameters, and "
 msgstr "Schakel experimentele functies in, configureer nepserverparameters en "
 "bekijk spuitmondinformatie en -status. Wees voorzichtig."
 
+msgid "Send All to Render"
+msgstr "Alles verzenden om te renderen"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

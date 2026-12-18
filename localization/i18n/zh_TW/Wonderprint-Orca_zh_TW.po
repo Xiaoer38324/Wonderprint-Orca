@@ -21330,6 +21330,9 @@ msgid "Toggle experimental features, configure mock server parameters, and "
 "view nozzle info and status. Modify with caution."
 msgstr "切换实验功能、配置模拟服务器参数以及查看喷嘴信息和状态。修改需謹慎。"
 
+msgid "Send All to Render"
+msgstr "全部傳送到渲染"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
 

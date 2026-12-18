@@ -20310,78 +20310,6 @@ msgstr "Render"
 msgid "Send to Render"
 msgstr "Send to Render"
 
-msgid "Send All to Render"
-msgstr "Send All to Render"
-
-msgid "Not all non-empty plates have valid sliced G-code. Slice all plates before sending."
-msgstr "Not all non-empty plates have valid sliced G-code. Slice all plates before sending."
-
-msgid "At least two non-empty printable plates are required."
-msgstr "At least two non-empty printable plates are required."
-
-msgid "Missing valid 3D assembly coordinates."
-msgstr "Missing valid 3D assembly coordinates."
-
-msgid "The cached original 3MF assembly source is incomplete."
-msgstr "The cached original 3MF assembly source is incomplete."
-
-msgid "A non-empty plate has no valid sliced G-code file. Slice all plates before sending."
-msgstr "A non-empty plate has no valid sliced G-code file. Slice all plates before sending."
-
-msgid "No non-empty printable plates were provided for the assembly render."
-msgstr "No non-empty printable plates were provided for the assembly render."
-
-msgid "A sliced G-code file for an assembly plate could not be found on disk."
-msgstr "A sliced G-code file for an assembly plate could not be found on disk."
-
-msgid "A plate metadata payload is missing."
-msgstr "A plate metadata payload is missing."
-
-msgid "The 3MF archive does not contain both 3D/3dmodel.model and Metadata/model_settings.config."
-msgstr "The 3MF archive does not contain both 3D/3dmodel.model and Metadata/model_settings.config."
-
-msgid "The cached 3MF assembly source could not be parsed."
-msgstr "The cached 3MF assembly source could not be parsed."
-
-msgid "No printable object could be matched to the original 3D assembly."
-msgstr "No printable object could be matched to the original 3D assembly."
-
-msgid "A <build><item> transform is invalid or contains NaN/Inf."
-msgstr "A <build><item> transform is invalid or contains NaN/Inf."
-
-msgid "The 3MF project has no valid printable <build> items."
-msgstr "The 3MF project has no valid printable <build> items."
-
-msgid "The 3MF project has fewer than two valid <assemble_item> entries."
-msgstr "The 3MF project has fewer than two valid <assemble_item> entries."
-
-msgid "The current project contains a printable object without an original 3MF identify_id."
-msgstr "The current project contains a printable object without an original 3MF identify_id."
-
-msgid "The current project contains a printable object that cannot be matched to the original 3D assembly."
-msgstr "The current project contains a printable object that cannot be matched to the original 3D assembly."
-
-msgid "The current project contains an unprintable or externally added object that cannot be matched to the original 3D assembly."
-msgstr "The current project contains an unprintable or externally added object that cannot be matched to the original 3D assembly."
-
-msgid "A current printable object has no matching <assemble_item>."
-msgstr "A current printable object has no matching <assemble_item>."
-
-msgid "The current project contains a duplicated object that cannot be matched one-to-one to the original 3D assembly."
-msgstr "The current project contains a duplicated object that cannot be matched one-to-one to the original 3D assembly."
-
-msgid "A build/assemble transform matrix is singular."
-msgstr "A build/assemble transform matrix is singular."
-
-msgid "An assemble anchor contains NaN/Inf."
-msgstr "An assemble anchor contains NaN/Inf."
-
-msgid "The source uses flat plate-layout coordinates instead of a 3D assembly."
-msgstr "The source uses flat plate-layout coordinates instead of a 3D assembly."
-
-msgid "Missing a unified 3D assembly coordinate system."
-msgstr "Missing a unified 3D assembly coordinate system."
-
 msgid "Enable realistic lighting render preview (Experimental)"
 msgstr "Enable realistic lighting render preview (Experimental)"
 
@@ -20410,6 +20338,9 @@ msgid "Toggle experimental features, configure mock server parameters, and "
 "view nozzle info and status. Modify with caution."
 msgstr "Toggle experimental features, configure mock server parameters, and "
 "view nozzle info and status. Modify with caution."
+
+msgid "Send All to Render"
+msgstr "Send All to Render"
 
 #~ msgid "Wonderprint-Orca is based on OrcaSlicer, PrusaSlicer and BambuStudio"
 #~ msgstr ""

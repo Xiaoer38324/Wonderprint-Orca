@@ -18259,6 +18259,9 @@ msgid "Toggle experimental features, configure mock server parameters, and "
 "view nozzle info and status. Modify with caution."
 msgstr "実験的機能を切り替え、モックサーバーパラメータを設定し、ノズル情報とステータスを表示します。変更は慎重に行ってください。"
 
+msgid "Send All to Render"
+msgstr "すべてをレンダリングに送信"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orcaベータ版を試したい場合は、クリックして"
 
