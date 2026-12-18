@@ -1584,6 +1584,7 @@ void GCodeProcessorResult::reset() {
     filament_costs = std::vector<float>(MIN_EXTRUDERS_COUNT, DEFAULT_FILAMENT_COST);
     custom_gcode_per_print_z = std::vector<CustomGCode::Item>();
     spiral_vase_mode = false;
+    object_label_ids.clear();
     layer_filaments.clear();
     filament_change_count_map.clear();
     warnings.clear();
@@ -3130,6 +3131,8 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
     // ; OBJECT_ID  start
     if (boost::starts_with(comment, " start printing object")) {
         m_object_label_id = get_object_label_id(comment);
+        if (m_object_label_id >= 0)
+            m_result.object_label_ids.insert(m_object_label_id);
         return;
     }
 

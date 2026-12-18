@@ -15,6 +15,7 @@
 #include <sstream>
 #include <vector>
 #include <string>
+#include <unordered_map>
 #include <regex>
 #include <future>
 #include <atomic>
@@ -19315,25 +19316,70 @@ bool Plater::export_assembly_source_xml(std::string& model_xml_out,
         ~plate_data_guard() { release_PlateData_list(list); }
     } guard{ plate_data_list };
 
-    // The GUI plate membership (obj_to_instance_set) is rebuilt geometrically when a
-    // project is loaded and can miss instances whose saved layout does not line up with
-    // the currently selected printer/bed layout (the user sees them only after moving
-    // them onto a plate). The G-code, however, contains the objects that were really
-    // sliced for the plate. GRender matches its G-code object buckets against these
-    // <plate><model_instance> entries, so union in everything the G-code actually
-    // prints; otherwise the renderer rejects the plate with "cannot match G-code
-    // object to 3D model" even though the G-code itself is valid.
+    // Map the object label IDs recorded by GCodeProcessor back to the live model
+    // instances. The GUI plate membership (obj_to_instance_set) is rebuilt
+    // geometrically when a project is loaded and can miss instances whose saved
+    // layout does not line up with the currently selected printer/bed layout (the
+    // user sees them only after moving them onto a plate). The slice result already
+    // knows which object labels own toolpaths, so using it is both more accurate and
+    // much faster than reading the complete (potentially huge) G-code again.
+    std::unordered_map<int, std::pair<int, int>> labeled_instances;
+    for (int obj_idx = 0; obj_idx < static_cast<int>(p->model.objects.size()); ++obj_idx) {
+        ModelObject* object = p->model.objects[obj_idx];
+        if (object == nullptr)
+            continue;
+        for (int inst_idx = 0; inst_idx < static_cast<int>(object->instances.size()); ++inst_idx) {
+            ModelInstance* instance = object->instances[inst_idx];
+            if (instance == nullptr)
+                continue;
+            labeled_instances.emplace(static_cast<int>(instance->get_labeled_id()), std::make_pair(obj_idx, inst_idx));
+        }
+    }
+
+    // GRender matches its G-code object buckets against the <plate><model_instance>
+    // entries, so union in everything that was really sliced for the plate. Prefer the
+    // in-memory slice summary; fall back to the G-code labels only when the printer or
+    // loaded file does not provide the numeric label IDs used above.
     for (size_t plate_idx = 0; plate_idx < plate_data_list.size(); ++plate_idx) {
         PartPlate* plate = p->partplate_list.get_plate(static_cast<int>(plate_idx));
         if (plate == nullptr)
             continue;
+        std::vector<std::pair<int, int>>& pairs = plate_data_list[plate_idx]->objects_and_instances;
+        std::set<std::pair<int, int>>      existing(pairs.begin(), pairs.end());
+
+        const GCodeProcessorResult* slice_result = plate->get_slice_result();
+        bool resolved_from_slice_labels = false;
+        if (slice_result != nullptr && !slice_result->object_label_ids.empty()) {
+            std::vector<std::pair<int, int>> labeled_pairs;
+            labeled_pairs.reserve(slice_result->object_label_ids.size());
+            bool all_labels_resolved = true;
+            for (int label_id : slice_result->object_label_ids) {
+                auto it = labeled_instances.find(label_id);
+                if (it == labeled_instances.end()) {
+                    // Instance IDs can differ after reloading a project. Do not use a
+                    // partial match in that case; the name-based fallback below is
+                    // safer for the rendered object layout.
+                    all_labels_resolved = false;
+                    break;
+                }
+                labeled_pairs.push_back(it->second);
+            }
+            if (all_labels_resolved) {
+                for (const std::pair<int, int>& labeled_pair : labeled_pairs) {
+                    if (existing.emplace(labeled_pair).second)
+                        pairs.emplace_back(labeled_pair);
+                }
+                resolved_from_slice_labels = true;
+            }
+        }
+        if (resolved_from_slice_labels)
+            continue;
+
         std::vector<std::string> sliced_object_names;
         collect_gcode_object_names(plate->get_gcode_filename(), sliced_object_names);
         if (sliced_object_names.empty())
             continue;
 
-        std::vector<std::pair<int, int>>& pairs = plate_data_list[plate_idx]->objects_and_instances;
-        std::set<std::pair<int, int>>      existing(pairs.begin(), pairs.end());
         for (const std::string& name : sliced_object_names) {
             for (int obj_idx = 0; obj_idx < static_cast<int>(p->model.objects.size()); ++obj_idx) {
                 ModelObject* object = p->model.objects[obj_idx];
@@ -19361,7 +19407,8 @@ bool Plater::export_assembly_source_xml(std::string& model_xml_out,
     // ones stored on the live ModelInstances, so AssemblySourceCache and GRender can
     // keep matching objects by the same ids.
     store_params.strategy = SaveStrategy::Silence | SaveStrategy::SkipStatic |
-                            SaveStrategy::UseLoadedId | SaveStrategy::Zip64;
+                            SaveStrategy::UseLoadedId | SaveStrategy::Zip64 |
+                            SaveStrategy::AssemblySourceOnly;
 
     const bool stored = store_bbs_3mf(store_params);
     if (!stored) {

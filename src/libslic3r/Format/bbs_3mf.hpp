@@ -134,6 +134,11 @@ enum class SaveStrategy
     SkipAuxiliary       = 1 << 9,
     UseLoadedId         = 1 << 10,
     ShareMesh           = 1 << 11,
+    // Write the build items and per-object/plate metadata only. Mesh resources are
+    // omitted, which keeps exports made solely to feed a separate viewer (GRender)
+    // fast even for projects with a large number of parts. Object IDs remain the
+    // same as a regular non-split export.
+    AssemblySourceOnly  = 1 << 13,
 
     SplitModel = 0x1000 | ProductionExt,
     Encrypted  = SecureContentExt | SplitModel,

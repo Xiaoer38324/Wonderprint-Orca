@@ -1,6 +1,8 @@
 #ifndef slic3r_GUI_GRenderPanel_hpp_
 #define slic3r_GUI_GRenderPanel_hpp_
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -11,6 +13,8 @@
 
 class wxBoxSizer;
 class wxStaticText;
+class wxTimer;
+class wxTimerEvent;
 class wxWebView;
 class wxWebViewEvent;
 
@@ -61,6 +65,13 @@ public:
     // is activated and the page has reported that it is loaded.
     bool prepare_assembly_job(const GRenderAssemblyJob& job, std::string& err_out);
 
+    // Non-blocking variant used by the toolbar/menu action. Validation and copying the
+    // per-plate G-code and 3MF source files may take a noticeable amount of time for
+    // large multi-part projects, so they run on a worker thread. Completion is applied
+    // on the UI thread and superseded jobs are discarded. The Render tab can therefore
+    // be shown immediately; the loading state begins as soon as staging completes.
+    void prepare_assembly_job_async(GRenderAssemblyJob job);
+
     // Notify panel when user switches to/from the Render tab.
     // Performs lazy initialization on first activation (empty=1 or staged job).
     void on_tab_activated(bool active);
@@ -84,11 +95,13 @@ public:
 private:
     bool ensure_session_dir(std::string& err_out);
     bool ensure_initialized(bool load_pending_job);
+    void apply_staged_assembly(std::string payload_json, const boost::filesystem::path& stage_dir);
     void dispatch_pending_load();
     void dispatch_pending_assembly();
-    void run_bridge_script(const wxString& js);
+    bool run_bridge_script(const wxString& js);
     void show_placeholder_message(const wxString& msg);
     void clear_placeholder_message();
+    void on_dispatch_retry(wxTimerEvent& evt);
 
     void on_webview_loaded(wxWebViewEvent& evt);
     void on_webview_error(wxWebViewEvent& evt);
@@ -99,6 +112,8 @@ private:
     wxWebView*                         m_webview{ nullptr };
     std::unique_ptr<GRenderHttpServer> m_server;
     boost::filesystem::path            m_session_dir;
+    std::unique_ptr<wxTimer>           m_dispatch_retry_timer;
+    std::shared_ptr<std::atomic<bool>> m_destroyed;
 
     bool        m_initialized{ false };
     bool        m_page_loaded{ false };
@@ -110,6 +125,8 @@ private:
     std::string m_assembly_dispatch_token;
     std::string m_assembly_stage_dir;
     bool        m_has_pending_assembly{ false };
+    std::atomic<uint64_t> m_prepare_generation{ 0 };
+    int         m_dispatch_retry_count{ 0 };
 };
 
 } // namespace GUI

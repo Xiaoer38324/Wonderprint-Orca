@@ -5685,6 +5685,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         bool m_split_model { false };       // save object per file with Production Extention
         bool m_save_gcode { false };        // whether to save gcode for normal save
         bool m_skip_model { false };        // skip model when exporting .gcode.3mf
+        bool m_assembly_source_only { false }; // omit mesh resources but keep build/plate metadata
         bool m_skip_auxiliary { false };    // skip normal axuiliary files
         bool m_use_loaded_id { false };        // whether to use loaded id for identify_id
         bool m_share_mesh { false };        // whether to share mesh between objects
@@ -5782,6 +5783,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_split_model = store_params.strategy & SaveStrategy::SplitModel;
         m_save_gcode = store_params.strategy & SaveStrategy::WithGcode;
         m_skip_model  = store_params.strategy & SaveStrategy::SkipModel;
+        m_assembly_source_only = store_params.strategy & SaveStrategy::AssemblySourceOnly;
         m_skip_auxiliary = store_params.strategy & SaveStrategy::SkipAuxiliary;
         m_share_mesh       = store_params.strategy & SaveStrategy::ShareMesh;
         m_from_backup_save = store_params.strategy & SaveStrategy::Backup;
@@ -6802,7 +6804,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
                 if (m_skip_model) continue;
 
-                if (write_object) {
+                if (write_object && !m_assembly_source_only) {
                     // Store geometry of all ModelVolumes contained in a single ModelObject into a single 3MF indexed triangle set object.
                     // object_it->second.volumes_objectID will contain the offsets of the ModelVolumes in that single indexed triangle set.
                     // object_id will be increased to point to the 1st instance of the next ModelObject.
@@ -6832,7 +6834,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             std::stringstream stream;
             reset_stream(stream);
 
-            if (!m_skip_model && !sub_model) {
+            if (!m_skip_model && !sub_model && !m_assembly_source_only) {
                 for (auto object : model.objects) {
                     auto &data = objects_data[object];
                     _add_object_components_to_stream(stream, data);

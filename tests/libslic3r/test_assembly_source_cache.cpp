@@ -571,3 +571,56 @@ TEST_CASE("3MF export stores the assembly snapshot that loading prefers", "[Asse
     boost::filesystem::remove(archive_path, ec);
     boost::filesystem::remove_all(backup_dir, ec);
 }
+
+TEST_CASE("Assembly source-only export keeps build and plate metadata without mesh resources",
+          "[AssemblySourceCache][3mf]")
+{
+    Model model;
+    const std::string src_file = std::string(TEST_DATA_DIR) + "/test_3mf/Prusa.stl";
+    REQUIRE(load_stl(src_file.c_str(), &model));
+    REQUIRE_FALSE(model.objects.empty());
+    model.add_default_instances();
+    REQUIRE_FALSE(model.objects[0]->instances.empty());
+    model.objects[0]->instances[0]->loaded_id = 101;
+
+    DynamicPrintConfig config;
+    config.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+    auto* filament_map = new ConfigOptionInts();
+    filament_map->values = { 1 };
+    config.set_key_value("filament_map", filament_map);
+
+    PlateData* plate = new PlateData();
+    plate->plate_index = 0;
+    plate->objects_and_instances = { { 0, 0 } };
+    PlateDataPtrs plates{ plate };
+
+    const boost::filesystem::path archive_path =
+        boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("orca_assembly_source_only_%%%%-%%%%.3mf");
+    const std::string archive_path_str = archive_path.string();
+    StoreParams store;
+    store.path            = archive_path_str.c_str();
+    store.model           = &model;
+    store.plate_data_list = plates;
+    store.config          = &config;
+    store.strategy        = SaveStrategy::Silence | SaveStrategy::SkipStatic | SaveStrategy::UseLoadedId |
+                            SaveStrategy::Zip64 | SaveStrategy::AssemblySourceOnly;
+    REQUIRE(store_bbs_3mf(store));
+
+    AssemblySourceCache exported;
+    std::string error;
+    REQUIRE(exported.load_from_3mf_file(archive_path_str, error));
+    REQUIRE_FALSE(exported.is_loaded_from_snapshot());
+    REQUIRE(exported.build_items().size() == 1);
+    CHECK(exported.raw_3dmodel_xml.find("<mesh") == std::string::npos);
+    CHECK(exported.raw_3dmodel_xml.find("<component") == std::string::npos);
+    CHECK(exported.raw_3dmodel_xml.find("<build>") != std::string::npos);
+    CHECK(exported.raw_model_settings_xml.find("<model_instance>") != std::string::npos);
+
+    int object_id = -1;
+    int instance_id = -1;
+    CHECK(exported.resolve_identify_id(101, object_id, instance_id));
+
+    release_PlateData_list(plates);
+    boost::system::error_code ec;
+    boost::filesystem::remove(archive_path, ec);
+}

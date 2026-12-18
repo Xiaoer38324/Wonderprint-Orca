@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <optional>
+#include <unordered_set>
 
 namespace Slic3r {
 
@@ -250,6 +251,12 @@ class Print;
         PrintEstimatedStatistics print_statistics;
         std::vector<CustomGCode::Item> custom_gcode_per_print_z;
         bool spiral_vase_mode;
+        // Unique object label IDs that own at least one toolpath in the processed G-code.
+        // These are the IDs written by GCode as "; start printing object, unique label id: N"
+        // and map directly to ModelInstance::get_labeled_id() on the live model. Keeping
+        // this summary avoids re-scanning the whole (potentially very large) G-code file
+        // just to find the instances that were sliced on a plate.
+        std::unordered_set<int> object_label_ids;
         //BBS
         std::vector<SliceWarning> warnings;
         int nozzle_hrc;
@@ -288,6 +295,7 @@ class Print;
             print_statistics = other.print_statistics;
             custom_gcode_per_print_z = other.custom_gcode_per_print_z;
             spiral_vase_mode = other.spiral_vase_mode;
+            object_label_ids = other.object_label_ids;
             warnings = other.warnings;
             bed_type = other.bed_type;
             gcode_check_result = other.gcode_check_result;
@@ -1123,5 +1131,4 @@ class Print;
 } /* namespace Slic3r */
 
 #endif /* slic3r_GCodeProcessor_hpp_ */
-
 

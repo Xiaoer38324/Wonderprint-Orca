@@ -4854,15 +4854,11 @@ void MainFrame::send_all_plates_to_grender()
     if (!m_grender_panel)
         return;
 
-    std::string stage_err;
-    if (!m_grender_panel->prepare_assembly_job(job, stage_err)) {
-        MessageDialog dlg(this,
-                          from_u8(stage_err),
-                          _L("Render"),
-                          wxOK | wxICON_WARNING);
-        dlg.ShowModal();
-        return;
-    }
+    // Validation and copying all sliced G-code files can take seconds for a large
+    // multi-part project. Stage them on a worker thread so the tab switch happens
+    // immediately and the UI stays responsive; GRenderPanel applies the completed job
+    // on the UI thread once the Render page and its bridge are ready.
+    m_grender_panel->prepare_assembly_job_async(std::move(job));
 
     const int grender_idx = m_tabpanel ? m_tabpanel->FindPage(m_grender_panel) : wxNOT_FOUND;
     if (grender_idx != wxNOT_FOUND) {

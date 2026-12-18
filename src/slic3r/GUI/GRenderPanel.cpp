@@ -10,9 +10,11 @@
 #include "libslic3r/Utils.hpp"
 
 #include <iomanip>
+#include <atomic>
 #include <cstring>
 #include <random>
 #include <sstream>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -22,6 +24,7 @@
 #include <boost/nowide/fstream.hpp>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
+#include <wx/timer.h>
 #include <wx/webview.h>
 
 namespace Slic3r {
@@ -126,175 +129,23 @@ bool gcode_has_object_boundaries(const boost::filesystem::path& path, std::strin
     return true;
 }
 
-bool percent_decode_title(const std::string& in, std::string& out)
+struct StagedAssemblyJob
 {
-    out.clear();
-    out.reserve(in.size());
-    auto hex = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-        return -1;
-    };
-    for (size_t i = 0; i < in.size(); ++i) {
-        if (in[i] == '%' && i + 2 < in.size()) {
-            const int hi = hex(in[i + 1]);
-            const int lo = hex(in[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                out.push_back(static_cast<char>((hi << 4) | lo));
-                i += 2;
-                continue;
-            }
-        }
-        out.push_back(in[i]);
-    }
-    return true;
-}
+    std::string           payload_json;
+    boost::filesystem::path stage_dir;
+};
 
-} // namespace
-
-GRenderPanel::GRenderPanel(wxWindow* parent)
-    : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize)
+// Worker-safe half of prepare_assembly_job(). Validates every G-code and copies all
+// session files into the already-created temporary session directory.
+bool stage_assembly_job(const GRenderAssemblyJob& job,
+                        const boost::filesystem::path& session_dir,
+                        const std::string& default_language,
+                        StagedAssemblyJob& staged_out,
+                        std::string& err_out)
 {
-    SetBackgroundColour(wxColour(11, 13, 18));
-    m_sizer = new wxBoxSizer(wxVERTICAL);
-    SetSizer(m_sizer);
-}
+    staged_out = StagedAssemblyJob{};
+    err_out.clear();
 
-GRenderPanel::~GRenderPanel()
-{
-    shutdown_and_release();
-}
-
-boost::filesystem::path GRenderPanel::static_root_dir()
-{
-    return boost::filesystem::path(Slic3r::resources_dir()) / "grender";
-}
-
-bool GRenderPanel::has_static_resources()
-{
-    boost::system::error_code ec;
-    return boost::filesystem::is_regular_file(static_root_dir() / "index.html", ec);
-}
-
-static std::string sanitize_lang_code(const std::string& raw)
-{
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
-            out.push_back(static_cast<char>(ch));
-        }
-    }
-    return out;
-}
-
-std::string GRenderPanel::current_app_language_code()
-{
-    std::string lang = sanitize_lang_code(into_u8(wxGetApp().current_language_code()));
-    if (lang.empty() && wxGetApp().app_config) {
-        lang = sanitize_lang_code(wxGetApp().app_config->get("language"));
-    }
-    return lang.empty() ? std::string("en") : lang;
-}
-
-bool GRenderPanel::ensure_session_dir(std::string& err_out)
-{
-    boost::system::error_code ec;
-    if (!m_session_dir.empty() && boost::filesystem::is_directory(m_session_dir, ec)) {
-        return true;
-    }
-
-    const boost::filesystem::path base_tmp = boost::filesystem::temp_directory_path(ec);
-    if (ec || base_tmp.empty()) {
-        err_out = "Unable to locate system temporary directory.";
-        return false;
-    }
-
-    const std::string dir_name = "wonderprint_grender_" + std::to_string(get_current_pid()) + "_" + make_session_suffix();
-    m_session_dir = base_tmp / dir_name;
-    boost::filesystem::create_directories(m_session_dir, ec);
-    if (ec) {
-        err_out = "Unable to create GRender temporary session directory: " + ec.message();
-        m_session_dir.clear();
-        return false;
-    }
-    return true;
-}
-
-bool GRenderPanel::prepare_gcode_job(const boost::filesystem::path& src_gcode,
-                                       const std::string& meta_json,
-                                       std::string& err_out)
-{
-    // A single-plate render supersedes any queued (not yet dispatched) assembly render.
-    m_has_pending_assembly = false;
-    m_pending_assembly_json.clear();
-
-    if (!has_static_resources()) {
-        err_out = "Missing GRender static resources (resources/grender/index.html).";
-        return false;
-    }
-
-    boost::system::error_code ec;
-    if (!boost::filesystem::is_regular_file(src_gcode, ec)) {
-        err_out = "Sliced G-code temporary file was not found on disk.";
-        return false;
-    }
-
-    if (!ensure_session_dir(err_out)) {
-        return false;
-    }
-
-    const boost::filesystem::path gcode_tmp = m_session_dir / "job.gcode.tmp";
-    const boost::filesystem::path gcode_dst = m_session_dir / "job.gcode";
-    boost::filesystem::copy_file(src_gcode, gcode_tmp, boost::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) {
-        err_out = "Failed to copy G-code file for GRender: " + ec.message();
-        return false;
-    }
-    if (!atomic_replace_file(gcode_tmp, gcode_dst, ec)) {
-        err_out = "Failed to stage job.gcode for GRender: " + ec.message();
-        return false;
-    }
-
-    const boost::filesystem::path meta_tmp = m_session_dir / "meta.json.tmp";
-    const boost::filesystem::path meta_dst = m_session_dir / "meta.json";
-    {
-        boost::nowide::ofstream ofs(meta_tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            err_out = "Failed to write temporary meta.json for GRender.";
-            return false;
-        }
-        ofs.write(meta_json.data(), static_cast<std::streamsize>(meta_json.size()));
-        ofs.flush();
-        if (!ofs.good()) {
-            err_out = "Failed while flushing meta.json for GRender.";
-            return false;
-        }
-    }
-    if (!atomic_replace_file(meta_tmp, meta_dst, ec)) {
-        err_out = "Failed to stage meta.json for GRender: " + ec.message();
-        return false;
-    }
-
-    m_pending_gcode_rel = "data/job.gcode";
-    m_pending_meta_rel  = "data/meta.json";
-    m_has_pending_load  = true;
-    return true;
-}
-
-bool GRenderPanel::prepare_assembly_job(const GRenderAssemblyJob& job, std::string& err_out)
-{
-    m_has_pending_load = false;
-    m_pending_gcode_rel.clear();
-    m_pending_meta_rel.clear();
-    m_has_pending_assembly = false;
-    m_pending_assembly_json.clear();
-
-    if (!has_static_resources()) {
-        err_out = "Missing GRender static resources (resources/grender/index.html).";
-        return false;
-    }
     if (job.plates.empty()) {
         err_out = "No non-empty printable plates were provided for the assembly render.";
         return false;
@@ -318,12 +169,9 @@ bool GRenderPanel::prepare_assembly_job(const GRenderAssemblyJob& job, std::stri
         }
     }
 
-    if (!ensure_session_dir(err_out))
-        return false;
-
     const std::string session_suffix = make_session_suffix();
     const std::string dir_name       = "assembly_" + session_suffix;
-    const boost::filesystem::path stage_dir = m_session_dir / dir_name;
+    const boost::filesystem::path stage_dir = session_dir / dir_name;
     boost::system::error_code ec;
     boost::filesystem::create_directories(stage_dir, ec);
     if (ec) {
@@ -390,7 +238,7 @@ bool GRenderPanel::prepare_assembly_job(const GRenderAssemblyJob& job, std::stri
         { "sessionId",       session_suffix },
         { "totalPlates",     static_cast<int>(job.plates.size()) },
         { "projectName",     job.project_name },
-        { "language",        job.language.empty() ? current_app_language_code() : job.language },
+        { "language",        job.language.empty() ? default_language : job.language },
         { "filamentColors",  std::move(colors) },
         { "filamentTds",     std::move(tds) },
         { "plates",          std::move(plates_json) },
@@ -398,7 +246,270 @@ bool GRenderPanel::prepare_assembly_job(const GRenderAssemblyJob& job, std::stri
         { "settingsXmlUrl",  "data/" + dir_name + "/model_settings.config" }
     };
 
-    m_pending_assembly_json = payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    staged_out.payload_json = payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    staged_out.stage_dir    = stage_dir;
+    return true;
+}
+
+bool percent_decode_title(const std::string& in, std::string& out)
+{
+    out.clear();
+    out.reserve(in.size());
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return -1;
+    };
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '%' && i + 2 < in.size()) {
+            const int hi = hex(in[i + 1]);
+            const int lo = hex(in[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(in[i]);
+    }
+    return true;
+}
+
+} // namespace
+
+GRenderPanel::GRenderPanel(wxWindow* parent)
+    : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize)
+{
+    m_destroyed = std::make_shared<std::atomic<bool>>(false);
+    SetBackgroundColour(wxColour(11, 13, 18));
+    m_sizer = new wxBoxSizer(wxVERTICAL);
+    SetSizer(m_sizer);
+    m_dispatch_retry_timer = std::make_unique<wxTimer>(this);
+    Bind(wxEVT_TIMER, &GRenderPanel::on_dispatch_retry, this, m_dispatch_retry_timer->GetId());
+}
+
+GRenderPanel::~GRenderPanel()
+{
+    m_destroyed->store(true);
+    shutdown_and_release();
+}
+
+boost::filesystem::path GRenderPanel::static_root_dir()
+{
+    return boost::filesystem::path(Slic3r::resources_dir()) / "grender";
+}
+
+bool GRenderPanel::has_static_resources()
+{
+    boost::system::error_code ec;
+    return boost::filesystem::is_regular_file(static_root_dir() / "index.html", ec);
+}
+
+static std::string sanitize_lang_code(const std::string& raw)
+{
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    return out;
+}
+
+std::string GRenderPanel::current_app_language_code()
+{
+    std::string lang = sanitize_lang_code(into_u8(wxGetApp().current_language_code()));
+    if (lang.empty() && wxGetApp().app_config) {
+        lang = sanitize_lang_code(wxGetApp().app_config->get("language"));
+    }
+    return lang.empty() ? std::string("en") : lang;
+}
+
+bool GRenderPanel::ensure_session_dir(std::string& err_out)
+{
+    boost::system::error_code ec;
+    if (!m_session_dir.empty() && boost::filesystem::is_directory(m_session_dir, ec)) {
+        return true;
+    }
+
+    const boost::filesystem::path base_tmp = boost::filesystem::temp_directory_path(ec);
+    if (ec || base_tmp.empty()) {
+        err_out = "Unable to locate system temporary directory.";
+        return false;
+    }
+
+    const std::string dir_name = "wonderprint_grender_" + std::to_string(get_current_pid()) + "_" + make_session_suffix();
+    m_session_dir = base_tmp / dir_name;
+    boost::filesystem::create_directories(m_session_dir, ec);
+    if (ec) {
+        err_out = "Unable to create GRender temporary session directory: " + ec.message();
+        m_session_dir.clear();
+        return false;
+    }
+    return true;
+}
+
+bool GRenderPanel::prepare_gcode_job(const boost::filesystem::path& src_gcode,
+                                       const std::string& meta_json,
+                                       std::string& err_out)
+{
+    ++m_prepare_generation;
+    if (m_dispatch_retry_timer)
+        m_dispatch_retry_timer->Stop();
+    m_dispatch_retry_count = 0;
+    // A single-plate render supersedes any queued (not yet dispatched) assembly render.
+    m_has_pending_assembly = false;
+    m_pending_assembly_json.clear();
+    m_assembly_dispatch_token.clear();
+
+    if (!has_static_resources()) {
+        err_out = "Missing GRender static resources (resources/grender/index.html).";
+        return false;
+    }
+
+    boost::system::error_code ec;
+    if (!boost::filesystem::is_regular_file(src_gcode, ec)) {
+        err_out = "Sliced G-code temporary file was not found on disk.";
+        return false;
+    }
+
+    if (!ensure_session_dir(err_out)) {
+        return false;
+    }
+
+    const boost::filesystem::path gcode_tmp = m_session_dir / "job.gcode.tmp";
+    const boost::filesystem::path gcode_dst = m_session_dir / "job.gcode";
+    boost::filesystem::copy_file(src_gcode, gcode_tmp, boost::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        err_out = "Failed to copy G-code file for GRender: " + ec.message();
+        return false;
+    }
+    if (!atomic_replace_file(gcode_tmp, gcode_dst, ec)) {
+        err_out = "Failed to stage job.gcode for GRender: " + ec.message();
+        return false;
+    }
+
+    const boost::filesystem::path meta_tmp = m_session_dir / "meta.json.tmp";
+    const boost::filesystem::path meta_dst = m_session_dir / "meta.json";
+    {
+        boost::nowide::ofstream ofs(meta_tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            err_out = "Failed to write temporary meta.json for GRender.";
+            return false;
+        }
+        ofs.write(meta_json.data(), static_cast<std::streamsize>(meta_json.size()));
+        ofs.flush();
+        if (!ofs.good()) {
+            err_out = "Failed while flushing meta.json for GRender.";
+            return false;
+        }
+    }
+    if (!atomic_replace_file(meta_tmp, meta_dst, ec)) {
+        err_out = "Failed to stage meta.json for GRender: " + ec.message();
+        return false;
+    }
+
+    m_pending_gcode_rel = "data/job.gcode";
+    m_pending_meta_rel  = "data/meta.json";
+    m_has_pending_load  = true;
+    return true;
+}
+
+bool GRenderPanel::prepare_assembly_job(const GRenderAssemblyJob& job, std::string& err_out)
+{
+    ++m_prepare_generation;
+    if (m_dispatch_retry_timer)
+        m_dispatch_retry_timer->Stop();
+    m_dispatch_retry_count = 0;
+    m_has_pending_load = false;
+    m_pending_gcode_rel.clear();
+    m_pending_meta_rel.clear();
+    m_has_pending_assembly = false;
+    m_pending_assembly_json.clear();
+    m_assembly_dispatch_token.clear();
+
+    if (!has_static_resources()) {
+        err_out = "Missing GRender static resources (resources/grender/index.html).";
+        return false;
+    }
+    if (!ensure_session_dir(err_out))
+        return false;
+
+    StagedAssemblyJob staged;
+    if (!stage_assembly_job(job, m_session_dir, current_app_language_code(), staged, err_out))
+        return false;
+    apply_staged_assembly(std::move(staged.payload_json), staged.stage_dir);
+    return true;
+}
+
+void GRenderPanel::prepare_assembly_job_async(GRenderAssemblyJob job)
+{
+    ++m_prepare_generation;
+    if (m_dispatch_retry_timer)
+        m_dispatch_retry_timer->Stop();
+    m_dispatch_retry_count = 0;
+    m_has_pending_load = false;
+    m_pending_gcode_rel.clear();
+    m_pending_meta_rel.clear();
+    m_has_pending_assembly = false;
+    m_pending_assembly_json.clear();
+    m_assembly_dispatch_token.clear();
+
+    auto show_error = [this](const std::string& message) {
+        MessageDialog dlg(wxGetApp().mainframe ? static_cast<wxWindow*>(wxGetApp().mainframe) : this,
+                          from_u8(message),
+                          _L("Render"),
+                          wxOK | wxICON_WARNING);
+        dlg.ShowModal();
+    };
+
+    if (!has_static_resources()) {
+        show_error("Missing GRender static resources (resources/grender/index.html).");
+        return;
+    }
+    std::string err;
+    if (!ensure_session_dir(err)) {
+        show_error(err);
+        return;
+    }
+
+    const uint64_t generation        = m_prepare_generation.load();
+    const std::string default_language = current_app_language_code();
+    const boost::filesystem::path session_dir = m_session_dir;
+    auto destroyed = m_destroyed;
+
+    std::thread([this, destroyed, generation, job = std::move(job), session_dir, default_language]() mutable {
+        StagedAssemblyJob staged;
+        std::string err;
+        const bool ok = stage_assembly_job(job, session_dir, default_language, staged, err);
+        wxGetApp().CallAfter([this, destroyed, generation, ok, staged = std::move(staged), err = std::move(err)]() mutable {
+            if (destroyed->load())
+                return;
+            if (generation != m_prepare_generation.load()) {
+                if (!staged.stage_dir.empty()) {
+                    boost::system::error_code remove_ec;
+                    boost::filesystem::remove_all(staged.stage_dir, remove_ec);
+                }
+                return;
+            }
+            if (!ok) {
+                MessageDialog dlg(wxGetApp().mainframe ? static_cast<wxWindow*>(wxGetApp().mainframe) : this,
+                                  from_u8(err),
+                                  _L("Render"),
+                                  wxOK | wxICON_WARNING);
+                dlg.ShowModal();
+                return;
+            }
+            apply_staged_assembly(std::move(staged.payload_json), staged.stage_dir);
+        });
+    }).detach();
+}
+
+void GRenderPanel::apply_staged_assembly(std::string payload_json, const boost::filesystem::path& stage_dir)
+{
+    m_pending_assembly_json = std::move(payload_json);
     m_has_pending_assembly  = true;
     m_assembly_dispatch_token.clear();
 
@@ -408,7 +519,9 @@ bool GRenderPanel::prepare_assembly_job(const GRenderAssemblyJob& job, std::stri
         boost::filesystem::remove_all(boost::filesystem::path(m_assembly_stage_dir), old_ec);
     }
     m_assembly_stage_dir = stage_dir.string();
-    return true;
+
+    if (m_is_active && m_page_loaded)
+        dispatch_pending_assembly();
 }
 
 void GRenderPanel::show_placeholder_message(const wxString& msg)
@@ -586,12 +699,11 @@ void GRenderPanel::dispatch_pending_load()
 
 void GRenderPanel::dispatch_pending_assembly()
 {
-    if (!m_has_pending_assembly || m_pending_assembly_json.empty() || !m_page_loaded || m_webview == nullptr)
+    if (!m_has_pending_assembly || m_pending_assembly_json.empty() || !m_page_loaded || m_webview == nullptr ||
+        !m_assembly_dispatch_token.empty())
         return;
 
     const std::string payload = m_pending_assembly_json;
-    m_has_pending_assembly   = false;
-    m_pending_assembly_json.clear();
     m_assembly_dispatch_token = make_session_suffix();
 
     std::ostringstream js;
@@ -601,10 +713,24 @@ void GRenderPanel::dispatch_pending_assembly()
        << "  const marker = \"" << ASSEMBLY_TITLE_MARKER << "\";\n"
        << "  const finish = (ok, detail) => { document.title = marker + token + \"|\" + "
           "(ok ? \"ok\" : \"error|\" + encodeURIComponent(detail || \"Unknown error\")); };\n"
-       << "  let step = \"beginAssemblySession\";\n"
+       << "  let step = \"waitForBridge\";\n"
        << "  try {\n"
-       << "    const bridge = window.GRenderBridge;\n"
+       << "    // The native load event may be delivered just before the module bundle\n"
+       << "    // has registered the real bridge (the fallback page has a no-op bridge).\n"
+       << "    // Wait for the real implementation, with a bounded wait so errors still\n"
+       << "    // reach the native title handler instead of hanging forever.\n"
+       << "    let bridge = window.GRenderBridge;\n"
+       << "    for (let attempt = 0; attempt < 1200; ++attempt) {\n"
+       << "      bridge = window.GRenderBridge;\n"
+       << "      if (bridge && bridge.__grenderReady === true &&\n"
+       << "          typeof bridge.beginAssemblySession === \"function\" &&\n"
+       << "          typeof bridge.pushAssemblyPlate === \"function\" &&\n"
+       << "          typeof bridge.pushAssemblyMetadata === \"function\" &&\n"
+       << "          typeof bridge.commitAssemblySession === \"function\") break;\n"
+       << "      await new Promise(resolve => setTimeout(resolve, 50));\n"
+       << "    }\n"
        << "    if (!bridge) throw new Error(\"GRender bridge is not ready.\");\n"
+       << "    step = \"beginAssemblySession\";\n"
        << "    const required = [\"beginAssemblySession\", \"pushAssemblyPlate\", \"pushAssemblyMetadata\", "
           "\"commitAssemblySession\"];\n"
        << "    for (const name of required) {\n"
@@ -637,14 +763,28 @@ void GRenderPanel::dispatch_pending_assembly()
        << "  }\n"
        << "})();\n";
 
-    run_bridge_script(from_u8(js.str()));
+    if (!run_bridge_script(from_u8(js.str()))) {
+        // Give the WebView a chance to finish constructing its rendering backend.
+        // The pending job stays valid until the page acknowledges it.
+        m_assembly_dispatch_token.clear();
+        if (m_is_active && m_page_loaded && m_has_pending_assembly && m_dispatch_retry_count < 40) {
+            ++m_dispatch_retry_count;
+            m_dispatch_retry_timer->StartOnce(50);
+        }
+    }
 }
 
-void GRenderPanel::run_bridge_script(const wxString& js)
+bool GRenderPanel::run_bridge_script(const wxString& js)
 {
     if (!m_webview || !m_webview->GetNativeBackend())
-        return;
-    WebView::RunScript(m_webview, js);
+        return false;
+    return WebView::RunScript(m_webview, js);
+}
+
+void GRenderPanel::on_dispatch_retry(wxTimerEvent&)
+{
+    if (m_is_active && m_page_loaded && m_has_pending_assembly && m_assembly_dispatch_token.empty())
+        dispatch_pending_assembly();
 }
 
 void GRenderPanel::on_webview_loaded(wxWebViewEvent& evt)
@@ -654,6 +794,10 @@ void GRenderPanel::on_webview_loaded(wxWebViewEvent& evt)
         return;
 
     m_page_loaded = true;
+    m_assembly_dispatch_token.clear();
+    m_dispatch_retry_count = 0;
+    if (m_dispatch_retry_timer)
+        m_dispatch_retry_timer->Stop();
     set_language(current_app_language_code());
     if (!m_is_active) {
         run_bridge_script("window.GRenderBridge?.setActive(false);");
@@ -692,10 +836,15 @@ void GRenderPanel::on_webview_title_changed(wxWebViewEvent& evt)
     m_assembly_dispatch_token.clear();
 
     if (status == "ok") {
+        m_has_pending_assembly = false;
+        m_pending_assembly_json.clear();
+        m_dispatch_retry_count = 0;
         BOOST_LOG_TRIVIAL(info) << "GRenderPanel: assembly render session dispatched successfully.";
         return;
     }
 
+    m_has_pending_assembly = false;
+    m_pending_assembly_json.clear();
     std::string detail;
     if (boost::starts_with(status, "error|"))
         percent_decode_title(status.substr(6), detail);
@@ -712,6 +861,11 @@ void GRenderPanel::on_webview_title_changed(wxWebViewEvent& evt)
 
 void GRenderPanel::shutdown_and_release()
 {
+    ++m_prepare_generation;
+    if (m_dispatch_retry_timer)
+        m_dispatch_retry_timer->Stop();
+    m_dispatch_retry_count = 0;
+
     // 1. Trigger asynchronous WebGL / Worker cleanup without blocking UI thread
     if (m_webview && m_webview->GetNativeBackend()) {
         run_bridge_script("try{window.GRenderBridge?.dispose();}catch(e){}");
