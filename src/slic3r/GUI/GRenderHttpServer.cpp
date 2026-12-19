@@ -8,6 +8,25 @@
 #include <sstream>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <pdh.h>
+#include <pdhmsg.h>
+#include <tlhelp32.h>
+#include <dxgi1_2.h>
+#include <chrono>
+#include <set>
+#include <thread>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#pragma comment(lib, "pdh.lib")
+#pragma comment(lib, "dxgi.lib")
+#endif
+
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/write.hpp>
@@ -85,6 +104,216 @@ bool is_path_within_root(const boost::filesystem::path& root_canon, const boost:
     return r_it == root_canon.end();
 }
 
+#ifdef _WIN32
+std::string wide_to_utf8(const wchar_t* value)
+{
+    if (!value || !*value) return {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 1) return {};
+    std::string result(static_cast<size_t>(bytes - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value, -1, result.data(), bytes, nullptr, nullptr);
+    return result;
+}
+
+std::string json_escape(const std::string& value)
+{
+    std::string out;
+    out.reserve(value.size() + 8);
+    for (char c : value) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (static_cast<unsigned char>(c) >= 0x20) out.push_back(c);
+            break;
+        }
+    }
+    return out;
+}
+
+std::unordered_set<uint32_t> gpu_descendant_process_ids()
+{
+    std::unordered_set<uint32_t> ids;
+    ids.insert(static_cast<uint32_t>(GetCurrentProcessId()));
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return ids;
+    std::vector<std::pair<uint32_t, uint32_t>> edges;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry)) {
+        if (entry.th32ProcessID != 0)
+            edges.emplace_back(static_cast<uint32_t>(entry.th32ParentProcessID), static_cast<uint32_t>(entry.th32ProcessID));
+    }
+    CloseHandle(snapshot);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (const auto& edge : edges) {
+            if (ids.count(edge.first) && ids.insert(edge.second).second) changed = true;
+        }
+    }
+    return ids;
+}
+
+bool read_pdh_double_array(PDH_HQUERY query, PDH_HCOUNTER counter,
+                           std::vector<std::pair<std::wstring, double>>& out)
+{
+    DWORD size = 0, count = 0;
+    PDH_STATUS status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr);
+    if (status != PDH_MORE_DATA || size == 0) return false;
+    std::vector<unsigned char> buffer(size);
+    auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
+    status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, items);
+    if (status != ERROR_SUCCESS) return false;
+    out.clear();
+    out.reserve(count);
+    for (DWORD i = 0; i < count; ++i) {
+        if (items[i].FmtValue.CStatus != PDH_CSTATUS_VALID_DATA && items[i].FmtValue.CStatus != PDH_CSTATUS_NEW_DATA) continue;
+        out.emplace_back(items[i].szName ? items[i].szName : L"", items[i].FmtValue.doubleValue);
+    }
+    return true;
+}
+
+bool query_gpu_memory_counters(std::vector<std::pair<uint32_t, double>>& processSamples,
+                               double& adapterUsed)
+{
+    processSamples.clear();
+    adapterUsed = 0;
+    PDH_HQUERY query = nullptr;
+    if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) return false;
+    PDH_HCOUNTER processCounter = nullptr;
+    PDH_HCOUNTER adapterCounter = nullptr;
+    PDH_HCOUNTER processSharedCounter = nullptr;
+    PDH_HCOUNTER adapterSharedCounter = nullptr;
+    const PDH_STATUS p1 = PdhAddEnglishCounterW(query, L"\\GPU Process Memory(*)\\Dedicated Usage", 0, &processCounter);
+    const PDH_STATUS p2 = PdhAddEnglishCounterW(query, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &adapterCounter);
+    const PDH_STATUS p3 = PdhAddEnglishCounterW(query, L"\\GPU Process Memory(*)\\Shared Usage", 0, &processSharedCounter);
+    const PDH_STATUS p4 = PdhAddEnglishCounterW(query, L"\\GPU Adapter Memory(*)\\Shared Usage", 0, &adapterSharedCounter);
+    if (p1 != ERROR_SUCCESS || p2 != ERROR_SUCCESS || p3 != ERROR_SUCCESS || p4 != ERROR_SUCCESS) {
+        PdhCloseQuery(query);
+        return false;
+    }
+    PdhCollectQueryData(query);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (PdhCollectQueryData(query) != ERROR_SUCCESS) {
+        PdhCloseQuery(query);
+        return false;
+    }
+    std::vector<std::pair<std::wstring, double>> processDedicated, processShared, adapterDedicated, adapterShared;
+    const bool ok1 = read_pdh_double_array(query, processCounter, processDedicated);
+    const bool ok2 = read_pdh_double_array(query, adapterCounter, adapterDedicated);
+    const bool ok3 = read_pdh_double_array(query, processSharedCounter, processShared);
+    const bool ok4 = read_pdh_double_array(query, adapterSharedCounter, adapterShared);
+    PdhCloseQuery(query);
+    if (!ok1 || !ok2 || !ok3 || !ok4) return false;
+    std::unordered_map<uint32_t, double> byPid;
+    auto accumulateProcess = [&byPid](const std::vector<std::pair<std::wstring, double>>& items) {
+        for (const auto& item : items) {
+            const wchar_t* marker = wcsstr(item.first.c_str(), L"pid_");
+            if (!marker) continue;
+            wchar_t* end = nullptr;
+            const unsigned long pid = wcstoul(marker + 4, &end, 10);
+            if (end == marker + 4) continue;
+            byPid[static_cast<uint32_t>(pid)] += item.second;
+        }
+    };
+    accumulateProcess(processDedicated);
+    accumulateProcess(processShared);
+    for (const auto& item : byPid) {
+        if (item.second > 0) processSamples.emplace_back(item.first, item.second);
+    }
+    for (const auto& item : adapterDedicated) {
+        if (item.second > 0) adapterUsed += item.second;
+    }
+    for (const auto& item : adapterShared) {
+        if (item.second > 0) adapterUsed += item.second;
+    }
+    return true;
+}
+
+double query_dxgi_memory_total(std::string& adapterName)
+{
+    adapterName.clear();
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) return 0;
+    double total = 0;
+    SIZE_T best = 0;
+    // On some AMD systems (notably the Radeon 780M) EnumAdapters1 returns the same integrated
+    // GPU twice with different LUIDs. Its local memory is one physical pool, so deduplicate by
+    // immutable hardware characteristics instead of LUID; otherwise dedicated+shared is 2×.
+    std::set<std::tuple<unsigned, unsigned, unsigned, unsigned, SIZE_T, SIZE_T>> seenHardware;
+    for (UINT index = 0;; ++index) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (factory->EnumAdapters1(index, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+        if (!adapter) continue;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+            const auto hardwareKey = std::make_tuple(
+                static_cast<unsigned>(desc.VendorId),
+                static_cast<unsigned>(desc.DeviceId),
+                static_cast<unsigned>(desc.SubSysId),
+                static_cast<unsigned>(desc.Revision),
+                desc.DedicatedVideoMemory,
+                desc.SharedSystemMemory
+            );
+            if (!seenHardware.insert(hardwareKey).second) {
+                adapter->Release();
+                continue;
+            }
+            total += static_cast<double>(desc.DedicatedVideoMemory) + static_cast<double>(desc.SharedSystemMemory);
+            if (desc.DedicatedVideoMemory > best) {
+                best = desc.DedicatedVideoMemory;
+                adapterName = wide_to_utf8(desc.Description);
+            }
+        }
+        adapter->Release();
+    }
+    factory->Release();
+    return total;
+}
+
+std::string gpu_memory_json()
+{
+    std::vector<std::pair<uint32_t, double>> samples;
+    double systemUsed = 0;
+    std::string adapterName;
+    const double total = query_dxgi_memory_total(adapterName);
+    const bool countersOk = query_gpu_memory_counters(samples, systemUsed);
+    if (!countersOk || !(total > 0)) {
+        return "{\"available\":false,\"error\":\"windows-gpu-memory-counters-unavailable\"}";
+    }
+    const auto descendants = gpu_descendant_process_ids();
+    double program = 0;
+    for (const auto& sample : samples) {
+        if (descendants.count(sample.first)) program += sample.second;
+    }
+    program = std::max(0.0, std::min(program, total));
+    systemUsed = std::max(0.0, systemUsed);
+    const double others = std::max(0.0, systemUsed - program);
+    const double remaining = std::max(0.0, total - systemUsed);
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(0)
+        << "{\"available\":true,\"source\":\"windows-pdh+dxgi-dedicated+shared\""
+        << ",\"adapter\":\"" << json_escape(adapterName) << "\""
+        << ",\"totalBytes\":" << total
+        << ",\"programBytes\":" << program
+        << ",\"otherBytes\":" << others
+        << ",\"systemUsedBytes\":" << systemUsed
+        << ",\"remainingBytes\":" << remaining
+        << ",\"processCount\":" << descendants.size()
+        << "}";
+    return oss.str();
+}
+#else
+std::string gpu_memory_json()
+{
+    return "{\"available\":false,\"error\":\"unsupported-platform\"}";
+}
+#endif
+
 } // namespace
 
 class GRenderHttpServer::Session : public std::enable_shared_from_this<GRenderHttpServer::Session>
@@ -152,6 +381,37 @@ private:
             });
     }
 
+    void send_json_response(const std::string& body)
+    {
+        std::ostringstream oss;
+        oss << "HTTP/1.1 200 OK\r\n"
+            << "Content-Type: application/json; charset=utf-8\r\n"
+            << "Content-Length: " << body.size() << "\r\n"
+            << "Cache-Control: no-store, no-cache, must-revalidate\r\n"
+            << "X-Content-Type-Options: nosniff\r\n"
+            << "Connection: close\r\n\r\n";
+        m_header_buf = oss.str();
+        m_body_buf   = body;
+        if (m_req.method() == http::verb::head) {
+            asio::async_write(
+                m_socket,
+                asio::buffer(m_header_buf),
+                [self = shared_from_this()](beast::error_code /*ec*/, std::size_t /*bytes*/) {
+                    self->close_gracefully();
+                });
+            return;
+        }
+        const std::array<asio::const_buffer, 2> buffers{
+            asio::buffer(m_header_buf), asio::buffer(m_body_buf)
+        };
+        asio::async_write(
+            m_socket,
+            buffers,
+            [self = shared_from_this()](beast::error_code /*ec*/, std::size_t /*bytes*/) {
+                self->close_gracefully();
+            });
+    }
+
     void on_read(beast::error_code ec)
     {
         if (ec || m_server.m_stopping.load(std::memory_order_acquire))
@@ -176,6 +436,10 @@ private:
         }
 
         const std::string subpath = target.substr(prefix.size());
+        if (subpath == "api/vram") {
+            send_json_response(gpu_memory_json());
+            return;
+        }
         boost::filesystem::path file_path;
         std::string mime_type;
         std::string cache_control;
@@ -306,6 +570,7 @@ private:
     beast::flat_buffer m_buffer;
     http::request<http::string_body> m_req;
     std::string m_header_buf;
+    std::string m_body_buf;
     boost::nowide::ifstream m_file;
     std::array<char, kStreamChunkBytes> m_chunk_buf{};
     uint64_t m_remaining_bytes{ 0 };
