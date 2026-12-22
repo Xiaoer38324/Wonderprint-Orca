@@ -1,0 +1,81 @@
+{
+  "tag": "before",
+  "results": [
+    {
+      "label": "Sample_MultiColor_Tower_40mm",
+      "hud": {
+        "dimensions": "39.6 × 39.6 × 40",
+        "segments": "22,812 / 24,091",
+        "triangles": "729,984",
+        "parseBuild": "79.1 ms / 127.7 ms",
+        "viewFov": "自由 (~88mm) / 38°",
+        "canvasW": 1869,
+        "canvasH": 1054
+      },
+      "tdToggleMs": {
+        "toHighMs": 3477.8,
+        "toNormMs": 4215.1
+      },
+      "idle1s": {
+        "drawInstancedCalls": 0,
+        "shadowViewportCalls": 0,
+        "mainViewportCalls": 0,
+        "vcTriadAddedNodes": 0,
+        "vcTriadRemovedNodes": 0
+      },
+      "drag": {
+        "drawInstancedCalls": 96,
+        "shadowViewportCalls": 12,
+        "mainViewportCalls": 12,
+        "vcTriadAddedNodes": 84,
+        "vcTriadRemovedNodes": 84
+      },
+      "dragCanvas": {
+        "w": 1869,
+        "h": 1054
+      },
+      "restoredCanvas": {
+        "w": 1869,
+        "h": 1054
+      }
+    },
+    {
+      "label": "bench_curved_multicolor (75 layers, 0.08mm)",
+      "hud": {
+        "dimensions": "28.4 × 28.4 × 6",
+        "segments": "36,000 / 48,600",
+        "triangles": "1,152,000",
+        "parseBuild": "116.9 ms / 202.7 ms",
+        "viewFov": "自由 (~55mm) / 38°",
+        "canvasW": 1869,
+        "canvasH": 1054
+      },
+      "tdToggleMs": {
+        "toHighMs": 3964.4,
+        "toNormMs": 4804.1
+      },
+      "idle1s": {
+        "drawInstancedCalls": 0,
+        "shadowViewportCalls": 0,
+        "mainViewportCalls": 0,
+        "vcTriadAddedNodes": 0,
+        "vcTriadRemovedNodes": 0
+      },
+      "drag": {
+        "drawInstancedCalls": 96,
+        "shadowViewportCalls": 12,
+        "mainViewportCalls": 12,
+        "vcTriadAddedNodes": 84,
+        "vcTriadRemovedNodes": 84
+      },
+      "dragCanvas": {
+        "w": 1869,
+        "h": 1054
+      },
+      "restoredCanvas": {
+        "w": 1869,
+        "h": 1054
+      }
+    }
+  ]
+}

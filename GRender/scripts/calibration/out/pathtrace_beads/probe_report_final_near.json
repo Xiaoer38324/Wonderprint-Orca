@@ -1,0 +1,306 @@
+{
+  "tag": "final_near2",
+  "res": 1024,
+  "spp": 16,
+  "zoom": 8,
+  "useGcode": false,
+  "denoise": true,
+  "modes": {
+    "off": {
+      "wallMs": 56188,
+      "preflight": false,
+      "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~17mm) · 耗时 54.1 s · 1024×640 · 紧框透明裁切",
+      "w": 1024,
+      "h": 640,
+      "badge": "光追渲染 · 16 SPP",
+      "report": null,
+      "diagMode": "off",
+      "stageLog": [
+        {
+          "t": 4482,
+          "stage": "正在构建光追加速结构…"
+        },
+        {
+          "t": 5370,
+          "stage": "正在光追采样"
+        },
+        {
+          "t": 59898,
+          "stage": "正在保细节降噪…"
+        },
+        {
+          "t": 59927,
+          "stage": "渲染完成"
+        }
+      ],
+      "warnings": [],
+      "png": "D:\\project\\GRender\\.tmp_debug\\pt_bead_probe\\final_near2\\pt_off.png"
+    },
+    "raw_no_denoise": {
+      "wallMs": 10556,
+      "preflight": false,
+      "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~17mm) · 耗时 8.9 s · 1024×640 · 紧框透明裁切",
+      "w": 1024,
+      "h": 640,
+      "badge": "光追渲染 · 16 SPP · 诊断:raw_no_denoise",
+      "report": {
+        "mode": "raw_no_denoise",
+        "timestamp": "2026-12-20T02:53:36.038Z",
+        "outputSize": "1024x640",
+        "targetSpp": 16,
+        "denoiseApplied": false,
+        "toneMapping": "AgX",
+        "bounces": 8,
+        "transmissiveBounces": 2,
+        "filterGlossyFactor": 0.8,
+        "material": {
+          "flatShading": false,
+          "roughness": 0.42,
+          "metalness": 0,
+          "ior": 1.46,
+          "specularIntensity": 1,
+          "specularColor": "#ffffff",
+          "clearcoat": 0,
+          "sheen": 0,
+          "transmission": 0,
+          "thickness": 0,
+          "envMapIntensity_ignoredByPT": 0.38
+        },
+        "shadingNormalGuard": {
+          "applied": true,
+          "maxDeviationDeg": 30,
+          "source": "world-space bisector vertex normals + per-fragment 30° clamp toward faceNormal"
+        },
+        "normalGuide": {
+          "denoise": false,
+          "space": "world",
+          "source": "rasterized interpolated vertex normals (flatShading=false), linear view depth",
+          "screenSpaceDerivatives": false
+        },
+        "ptUnitsPerMm": 0.199997649496048,
+        "rayOffsetMmNearOrigin": 0.0005000058763289417,
+        "rayOffsetMmAtBBoxFarCorner": 0.0025000293816447084,
+        "rayOffsetMmAtBBoxCenter": 0.0005000058763289417,
+        "maxAbsProxyCoordinate": 4,
+        "modelExtentMm": 40.00047010631533,
+        "modelCenterSourceMm": [
+          -0.0008707046508789062,
+          20.000001458072802,
+          0.00021076202392578125
+        ],
+        "proxyBoundsCenter": [
+          0,
+          0,
+          0
+        ],
+        "beadTemplate": "12-sided aspect-aware superellipse profile (p=2.6, ref aspect 3.2), 24 verts / 24 tris per bead; world-space bisector vertex normals, flatShading=false",
+        "beadTemplateStats": {
+          "sides": 12,
+          "verticesPerBead": 24,
+          "trianglesPerBead": 24,
+          "baselineVerticesPerBead": 12,
+          "baselineTrianglesPerBead": 12
+        },
+        "sourceEnvironmentIntensity": 0.52,
+        "proxyEnvironmentIntensity": 0.52,
+        "hdriPreset": "studio",
+        "usedFallbackEnvironment": false,
+        "areaLights": [
+          {
+            "name": "(unnamed)",
+            "intensity": 1.85
+          },
+          {
+            "name": "(unnamed)",
+            "intensity": 0.12
+          }
+        ]
+      },
+      "diagMode": "raw_no_denoise",
+      "stageLog": [
+        {
+          "t": 61987,
+          "stage": "渲染完成"
+        },
+        {
+          "t": 62033,
+          "stage": "正在构建光追加速结构…"
+        },
+        {
+          "t": 62635,
+          "stage": "正在光追采样"
+        },
+        {
+          "t": 71824,
+          "stage": "渲染完成"
+        }
+      ],
+      "warnings": [],
+      "png": "D:\\project\\GRender\\.tmp_debug\\pt_bead_probe\\final_near2\\pt_raw_no_denoise.png"
+    },
+    "opaque_1bounce": {
+      "wallMs": 3515,
+      "preflight": false,
+      "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~17mm) · 耗时 2.1 s · 1024×640 · 紧框透明裁切",
+      "w": 1024,
+      "h": 640,
+      "badge": "光追渲染 · 16 SPP · 诊断:opaque_1bounce",
+      "report": {
+        "mode": "opaque_1bounce",
+        "timestamp": "2026-12-20T02:53:48.695Z",
+        "outputSize": "1024x640",
+        "targetSpp": 16,
+        "denoiseApplied": true,
+        "toneMapping": "AgX",
+        "bounces": 1,
+        "transmissiveBounces": 0,
+        "filterGlossyFactor": 0.8,
+        "material": {
+          "flatShading": false,
+          "roughness": 0.42,
+          "metalness": 0,
+          "ior": 1.46,
+          "specularIntensity": 1,
+          "specularColor": "#ffffff",
+          "clearcoat": 0,
+          "sheen": 0,
+          "transmission": 0,
+          "thickness": 0,
+          "envMapIntensity_ignoredByPT": 0.38
+        },
+        "shadingNormalGuard": {
+          "applied": true,
+          "maxDeviationDeg": 30,
+          "source": "world-space bisector vertex normals + per-fragment 30° clamp toward faceNormal"
+        },
+        "normalGuide": {
+          "denoise": true,
+          "space": "world",
+          "source": "rasterized interpolated vertex normals (flatShading=false), linear view depth",
+          "screenSpaceDerivatives": false
+        },
+        "ptUnitsPerMm": 0.199997649496048,
+        "rayOffsetMmNearOrigin": 0.0005000058763289417,
+        "rayOffsetMmAtBBoxFarCorner": 0.0025000293816447084,
+        "rayOffsetMmAtBBoxCenter": 0.0005000058763289417,
+        "maxAbsProxyCoordinate": 4,
+        "modelExtentMm": 40.00047010631533,
+        "modelCenterSourceMm": [
+          -0.0008707046508789062,
+          20.000001458072802,
+          0.00021076202392578125
+        ],
+        "proxyBoundsCenter": [
+          0,
+          0,
+          0
+        ],
+        "beadTemplate": "12-sided aspect-aware superellipse profile (p=2.6, ref aspect 3.2), 24 verts / 24 tris per bead; world-space bisector vertex normals, flatShading=false",
+        "beadTemplateStats": {
+          "sides": 12,
+          "verticesPerBead": 24,
+          "trianglesPerBead": 24,
+          "baselineVerticesPerBead": 12,
+          "baselineTrianglesPerBead": 12
+        },
+        "sourceEnvironmentIntensity": 0.52,
+        "proxyEnvironmentIntensity": 0.52,
+        "hdriPreset": "studio",
+        "usedFallbackEnvironment": false,
+        "areaLights": [
+          {
+            "name": "(unnamed)",
+            "intensity": 1.85
+          },
+          {
+            "name": "(unnamed)",
+            "intensity": 0.12
+          }
+        ]
+      },
+      "diagMode": "opaque_1bounce",
+      "stageLog": [
+        {
+          "t": 74646,
+          "stage": "渲染完成"
+        },
+        {
+          "t": 74698,
+          "stage": "正在构建光追加速结构…"
+        },
+        {
+          "t": 75310,
+          "stage": "正在光追采样"
+        },
+        {
+          "t": 77510,
+          "stage": "正在保细节降噪…"
+        },
+        {
+          "t": 77533,
+          "stage": "渲染完成"
+        }
+      ],
+      "warnings": [],
+      "png": "D:\\project\\GRender\\.tmp_debug\\pt_bead_probe\\final_near2\\pt_opaque_1bounce.png"
+    }
+  },
+  "gpu": "ANGLE (AMD, AMD Radeon 780M Graphics (0x00001900) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "diagApi": {
+    "modes": [
+      "off",
+      "normal_shading",
+      "normal_geo",
+      "opaque_1bounce",
+      "key_light_only",
+      "raw_no_denoise"
+    ],
+    "current": "off"
+  },
+  "model": {
+    "fileName": "Sample_MultiColor_Tower_40mm.gcode (200 层)",
+    "hud": "尺寸 (mm)\n39.6 × 39.6 × 40\n挤出段数\n12,875 / 24,074\n三角面数\n154,500\n解析 / 构建\n75.5 ms / 64.8 ms\n视距 / FOV\n自由 (~88mm) / 38°"
+  },
+  "logs": [
+    {
+      "type": "info",
+      "text": "[PathTrace] HDR \"studio\" preprocessed: soft-knee texels=5790, isolated lamp texels diffused=868, maxLum 519.7 -> 24.4, meanLum 0.7173 -> 0.6102"
+    },
+    {
+      "type": "log-error",
+      "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+      "type": "warning",
+      "text": "THREE.Clock: This module has been deprecated. Please use THREE.Timer instead."
+    },
+    {
+      "type": "warning",
+      "text": "THREE.MeshPhysicalMaterial: The \"iridescenceThicknessRange\" property has been replaced by \"iridescenceThicknessMinimum\" and \"iridescenceThicknessMaximum\"."
+    },
+    {
+      "type": "info",
+      "text": "[PathTraceDiag] mode -> raw_no_denoise"
+    },
+    {
+      "type": "warning",
+      "text": "THREE.Clock: This module has been deprecated. Please use THREE.Timer instead."
+    },
+    {
+      "type": "info",
+      "text": "[PathTraceDiag] effective parameters: Object"
+    },
+    {
+      "type": "info",
+      "text": "[PathTraceDiag] mode -> opaque_1bounce"
+    },
+    {
+      "type": "warning",
+      "text": "THREE.Clock: This module has been deprecated. Please use THREE.Timer instead."
+    },
+    {
+      "type": "info",
+      "text": "[PathTraceDiag] effective parameters: Object"
+    }
+  ]
+}

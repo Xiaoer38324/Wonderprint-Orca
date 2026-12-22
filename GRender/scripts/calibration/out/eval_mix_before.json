@@ -1,0 +1,502 @@
+{
+  "image": "D:\\project\\GRender\\scripts\\calibration\\out\\rendered_mix_grid_before.png",
+  "manifest": "D:\\project\\GRender\\scripts\\calibration\\out\\calibration_mix_manifest.json",
+  "corners": [
+    288.68,
+    133.23,
+    957.32,
+    133.23,
+    957.32,
+    569.77,
+    288.68,
+    569.77
+  ],
+  "patch_count": 24,
+  "median_de00": 16.935,
+  "mean_de00": 18.04,
+  "p90_de00": 22.883,
+  "mean_dL": -17.807,
+  "mean_dC": 3.866,
+  "patches": [
+    {
+      "index": 0,
+      "row": 0,
+      "col": 0,
+      "label": "#69655f",
+      "target_hex": "#69655f",
+      "rendered_hex": "#0c434c",
+      "target_lab": [
+        42.98,
+        0.59,
+        3.74
+      ],
+      "rendered_lab": [
+        25.45,
+        -13.2,
+        -10.86
+      ],
+      "dE00": 22.717,
+      "dL": -17.526
+    },
+    {
+      "index": 1,
+      "row": 0,
+      "col": 1,
+      "label": "#885e48",
+      "target_hex": "#885e48",
+      "rendered_hex": "#601617",
+      "target_lab": [
+        43.99,
+        14.3,
+        19.42
+      ],
+      "rendered_lab": [
+        20.58,
+        33.33,
+        19.37
+      ],
+      "dE00": 21.786,
+      "dL": -23.406
+    },
+    {
+      "index": 2,
+      "row": 0,
+      "col": 2,
+      "label": "#b2603b",
+      "target_hex": "#b2603b",
+      "rendered_hex": "#703417",
+      "target_lab": [
+        49.79,
+        30.03,
+        35.42
+      ],
+      "rendered_lab": [
+        29.31,
+        24.56,
+        29.63
+      ],
+      "dE00": 18.113,
+      "dL": -20.482
+    },
+    {
+      "index": 3,
+      "row": 0,
+      "col": 3,
+      "label": "#7a4c3e",
+      "target_hex": "#7a4c3e",
+      "rendered_hex": "#601617",
+      "target_lab": [
+        37.19,
+        17.58,
+        16.63
+      ],
+      "rendered_lab": [
+        20.57,
+        33.32,
+        19.36
+      ],
+      "dE00": 15.041,
+      "dL": -16.621
+    },
+    {
+      "index": 4,
+      "row": 0,
+      "col": 4,
+      "label": "#9f543a",
+      "target_hex": "#9f543a",
+      "rendered_hex": "#81290f",
+      "target_lab": [
+        44.16,
+        28.54,
+        28.75
+      ],
+      "rendered_lab": [
+        30.12,
+        36.31,
+        35.55
+      ],
+      "dE00": 12.353,
+      "dL": -14.037
+    },
+    {
+      "index": 5,
+      "row": 0,
+      "col": 5,
+      "label": "#4a4f6d",
+      "target_hex": "#4a4f6d",
+      "rendered_hex": "#0e3143",
+      "target_lab": [
+        34.39,
+        5.2,
+        -17.61
+      ],
+      "rendered_lab": [
+        18.68,
+        -5.25,
+        -15.11
+      ],
+      "dE00": 16.493,
+      "dL": -15.715
+    },
+    {
+      "index": 6,
+      "row": 1,
+      "col": 0,
+      "label": "#6a4f4d",
+      "target_hex": "#6a4f4d",
+      "rendered_hex": "#352330",
+      "target_lab": [
+        36.41,
+        10.58,
+        5.62
+      ],
+      "rendered_lab": [
+        16.37,
+        11.1,
+        -5.09
+      ],
+      "dE00": 16.926,
+      "dL": -20.038
+    },
+    {
+      "index": 7,
+      "row": 1,
+      "col": 1,
+      "label": "#4f5b7e",
+      "target_hex": "#4f5b7e",
+      "rendered_hex": "#183d53",
+      "target_lab": [
+        39.05,
+        4.64,
+        -21.27
+      ],
+      "rendered_lab": [
+        24.06,
+        -4.92,
+        -17.32
+      ],
+      "dE00": 15.187,
+      "dL": -14.988
+    },
+    {
+      "index": 8,
+      "row": 1,
+      "col": 2,
+      "label": "#866350",
+      "target_hex": "#866350",
+      "rendered_hex": "#3e342b",
+      "target_lab": [
+        45.18,
+        11.39,
+        16.72
+      ],
+      "rendered_lab": [
+        22.31,
+        2.89,
+        7.04
+      ],
+      "dE00": 20.748,
+      "dL": -22.868
+    },
+    {
+      "index": 9,
+      "row": 1,
+      "col": 3,
+      "label": "#895f54",
+      "target_hex": "#895f54",
+      "rendered_hex": "#5d2d2f",
+      "target_lab": [
+        44.46,
+        15.71,
+        12.99
+      ],
+      "rendered_lab": [
+        25.14,
+        22.14,
+        8.67
+      ],
+      "dE00": 16.944,
+      "dL": -19.322
+    },
+    {
+      "index": 10,
+      "row": 1,
+      "col": 4,
+      "label": "#956f60",
+      "target_hex": "#956f60",
+      "rendered_hex": "#47423f",
+      "target_lab": [
+        50.13,
+        13.28,
+        14.09
+      ],
+      "rendered_lab": [
+        28.21,
+        1.66,
+        2.48
+      ],
+      "dE00": 22.954,
+      "dL": -21.922
+    },
+    {
+      "index": 11,
+      "row": 1,
+      "col": 5,
+      "label": "#5e5b78",
+      "target_hex": "#5e5b78",
+      "rendered_hex": "#383048",
+      "target_lab": [
+        40.04,
+        7.59,
+        -15.5
+      ],
+      "rendered_lab": [
+        21.72,
+        8.97,
+        -13.32
+      ],
+      "dE00": 14.53,
+      "dL": -18.322
+    },
+    {
+      "index": 12,
+      "row": 2,
+      "col": 0,
+      "label": "#73706a",
+      "target_hex": "#73706a",
+      "rendered_hex": "#46413a",
+      "target_lab": [
+        47.35,
+        -0.03,
+        3.5
+      ],
+      "rendered_lab": [
+        27.9,
+        0.87,
+        5.01
+      ],
+      "dE00": 16.657,
+      "dL": -19.453
+    },
+    {
+      "index": 13,
+      "row": 2,
+      "col": 1,
+      "label": "#ab6446",
+      "target_hex": "#ab6446",
+      "rendered_hex": "#763819",
+      "target_lab": [
+        49.77,
+        25.97,
+        29.34
+      ],
+      "rendered_lab": [
+        31.25,
+        24.75,
+        30.87
+      ],
+      "dE00": 16.47,
+      "dL": -18.525
+    },
+    {
+      "index": 14,
+      "row": 2,
+      "col": 2,
+      "label": "#5c434a",
+      "target_hex": "#5c434a",
+      "rendered_hex": "#48132e",
+      "target_lab": [
+        31.18,
+        12.16,
+        0.0
+      ],
+      "rendered_lab": [
+        15.59,
+        28.28,
+        -4.9
+      ],
+      "dE00": 14.919,
+      "dL": -15.59
+    },
+    {
+      "index": 15,
+      "row": 2,
+      "col": 3,
+      "label": "#4a4f92",
+      "target_hex": "#4a4f92",
+      "rendered_hex": "#64155a",
+      "target_lab": [
+        36.28,
+        16.75,
+        -37.53
+      ],
+      "rendered_lab": [
+        23.56,
+        42.5,
+        -22.22
+      ],
+      "dE00": 21.39,
+      "dL": -12.721
+    },
+    {
+      "index": 16,
+      "row": 2,
+      "col": 4,
+      "label": "#08646a",
+      "target_hex": "#08646a",
+      "rendered_hex": "#0c5042",
+      "target_lab": [
+        38.37,
+        -21.85,
+        -10.02
+      ],
+      "rendered_lab": [
+        29.77,
+        -23.89,
+        2.31
+      ],
+      "dE00": 11.409,
+      "dL": -8.602
+    },
+    {
+      "index": 17,
+      "row": 2,
+      "col": 5,
+      "label": "#727d43",
+      "target_hex": "#727d43",
+      "rendered_hex": "#514b1b",
+      "target_lab": [
+        50.31,
+        -13.8,
+        29.94
+      ],
+      "rendered_lab": [
+        31.5,
+        -4.74,
+        28.77
+      ],
+      "dE00": 17.949,
+      "dL": -18.811
+    },
+    {
+      "index": 18,
+      "row": 3,
+      "col": 0,
+      "label": "#9c6543",
+      "target_hex": "#9c6543",
+      "rendered_hex": "#7c361f",
+      "target_lab": [
+        48.03,
+        18.32,
+        28.14
+      ],
+      "rendered_lab": [
+        31.78,
+        29.04,
+        28.71
+      ],
+      "dE00": 15.667,
+      "dL": -16.247
+    },
+    {
+      "index": 19,
+      "row": 3,
+      "col": 1,
+      "label": "#6161a0",
+      "target_hex": "#6161a0",
+      "rendered_hex": "#621f61",
+      "target_lab": [
+        43.65,
+        16.33,
+        -34.15
+      ],
+      "rendered_lab": [
+        25.04,
+        39.14,
+        -24.51
+      ],
+      "dE00": 21.913,
+      "dL": -18.61
+    },
+    {
+      "index": 20,
+      "row": 3,
+      "col": 2,
+      "label": "#005c95",
+      "target_hex": "#005c95",
+      "rendered_hex": "#381d5d",
+      "target_lab": [
+        37.02,
+        -2.02,
+        -38.43
+      ],
+      "rendered_lab": [
+        17.94,
+        28.29,
+        -33.66
+      ],
+      "dE00": 27.508,
+      "dL": -19.082
+    },
+    {
+      "index": 21,
+      "row": 3,
+      "col": 3,
+      "label": "#7a6e6a",
+      "target_hex": "#7a6e6a",
+      "rendered_hex": "#42473f",
+      "target_lab": [
+        47.45,
+        3.79,
+        3.99
+      ],
+      "rendered_lab": [
+        29.46,
+        -3.86,
+        4.0
+      ],
+      "dE00": 18.854,
+      "dL": -17.989
+    },
+    {
+      "index": 22,
+      "row": 3,
+      "col": 4,
+      "label": "#7a485b",
+      "target_hex": "#7a485b",
+      "rendered_hex": "#631a4d",
+      "target_lab": [
+        36.93,
+        24.0,
+        -2.0
+      ],
+      "rendered_lab": [
+        23.36,
+        38.3,
+        -13.73
+      ],
+      "dE00": 13.388,
+      "dL": -13.566
+    },
+    {
+      "index": 23,
+      "row": 3,
+      "col": 5,
+      "label": "#c07194",
+      "target_hex": "#c07194",
+      "rendered_hex": "#991364",
+      "target_lab": [
+        57.17,
+        36.0,
+        -5.72
+      ],
+      "rendered_lab": [
+        34.25,
+        57.18,
+        -11.11
+      ],
+      "dE00": 23.037,
+      "dL": -22.921
+    }
+  ]
+}

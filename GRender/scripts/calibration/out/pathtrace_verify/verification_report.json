@@ -1,0 +1,742 @@
+{
+  "bridgeReady": {
+    "ready": true,
+    "attempts": 0,
+    "elapsedMs": 0,
+    "methods": {
+      "load": "function",
+      "clear": "function",
+      "setActive": "function",
+      "setLanguage": "function",
+      "dispose": "function",
+      "beginAssemblySession": "function",
+      "pushAssemblyPlate": "function",
+      "pushAssemblyMetadata": "function",
+      "commitAssemblySession": "function"
+    },
+    "emptyStateVisible": true
+  },
+  "defaultState": {
+    "toggleChecked": false,
+    "renderText": "渲染出图 (2× 超采样)",
+    "renderDisabled": false,
+    "renderModeClass": false,
+    "sppSelect": "64",
+    "resSelect": "1920",
+    "resOptions": [
+      "1024:低 · 1K",
+      "1920:中 · 2K",
+      "3840:高 · 4K",
+      "5120:豪华 · 5K"
+    ],
+    "fileText": "Sample_MultiColor_Tower_40mm.gcode (200 层)",
+    "viewerOpen": false,
+    "ptOpen": false
+  },
+  "rasterViewer": {
+    "title": "真实光照与物理视距渲染对比",
+    "meta": "摄影棚柔光 · Neutral+GTAO · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~88mm) · 内渲染 3402×3840 → 输出 1701×1920 (902.1 ms) · 紧框透明裁切",
+    "rightBadge": "真实光照 2× 超采样",
+    "leftBadge": "原始交互视图",
+    "renderText": "渲染出图 (2× 超采样)"
+  },
+  "rasterCutout": {
+    "width": 1701,
+    "height": 1920,
+    "transparentPct": 37.5,
+    "meanOpaqueLum": 101.5,
+    "cornerAlpha": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "enabledState": {
+    "toggleChecked": true,
+    "renderText": "光追渲染",
+    "renderDisabled": false,
+    "renderModeClass": true,
+    "sppSelect": "64",
+    "resSelect": "1920",
+    "resOptions": [
+      "1024:低 · 1K",
+      "1920:中 · 2K",
+      "3840:高 · 4K",
+      "5120:豪华 · 5K"
+    ],
+    "fileText": "Sample_MultiColor_Tower_40mm.gcode (200 层)",
+    "viewerOpen": false,
+    "ptOpen": false
+  },
+  "preflightWorkload": {
+    "open": true,
+    "title": "光追渲染预检",
+    "message": "该渲染配置可能对于您的设备太过艰难，可能会出现错误，是否继续",
+    "detail": "当前配置：3402 × 3840 像素、64 SPP，预计新增显存 971 MB；本程序当前 2.00 GB，其他软件 9.00 GB，剩余显存 1.00 GB / 总显存 12.00 GB。预计峰值/剩余 = 94.8%（检测阈值 90%）。继续可能导致卡顿、显存不足、渲染失败或 WebView 失去响应；建议取消后降低分辨率或 SPP。",
+    "continueText": "坚持渲染",
+    "cancelText": "取消渲染",
+    "active": "ptPreflightCancelBtn",
+    "renderDisabled": true,
+    "ptOpen": false,
+    "viewerOpen": false
+  },
+  "preflightLocales": [
+    {
+      "lang": "en",
+      "open": true,
+      "title": "Path tracing preflight",
+      "message": "This render configuration may be too demanding for your device and could cause errors. Continue anyway?",
+      "detail": "Current configuration: 3402 × 3840 px at 64 SPP; estimated additional VRAM 971 MB. This app currently uses 2.00 GB, other apps use 9.00 GB, and 1.00 GB of 12.00 GB VRAM is free. Estimated peak / remaining = 94.8% (warning threshold 90%). Continuing may cause stutter, out-of-memory, a failed render, or an unresponsive WebView; cancel and lower the resolution or SPP if unsure.",
+      "continueText": "Continue anyway",
+      "cancelText": "Cancel render",
+      "active": "ptPreflightCancelBtn",
+      "renderDisabled": true,
+      "ptOpen": false,
+      "viewerOpen": false
+    },
+    {
+      "lang": "ja",
+      "open": true,
+      "title": "パストレーシング事前チェック",
+      "message": "このレンダリング設定はお使いのデバイスには負荷が高すぎ、エラーが発生する可能性があります。続行しますか？",
+      "detail": "現在の設定：3402 × 3840 ピクセル、64 SPP、追加必要と推定される VRAM 971 MB。本アプリの現在の使用量 2.00 GB、他のアプリ 9.00 GB、空き VRAM 1.00 GB / 合計 12.00 GB。推定ピーク / 空き = 94.8%（警告しきい値 90%）。続行すると、カクつき、VRAM 不足、レンダリング失敗、WebView の応答停止が起こる可能性があります。キャンセルして解像度または SPP を下げることをお勧めします。",
+      "continueText": "続行",
+      "cancelText": "キャンセル",
+      "active": "ptPreflightCancelBtn",
+      "renderDisabled": true,
+      "ptOpen": false,
+      "viewerOpen": false
+    },
+    {
+      "lang": "de",
+      "open": true,
+      "title": "Pfadvorprüfung für das Pathtracing",
+      "message": "Diese Rendering-Konfiguration könnte für Ihr Gerät zu anspruchsvoll sein und Fehler verursachen. Möchten Sie trotzdem fortfahren?",
+      "detail": "Aktuelle Konfiguration: 3402 × 3840 px mit 64 SPP, geschätzter zusätzlicher VRAM-Bedarf 971 MB. Diese App nutzt derzeit 2.00 GB, andere Apps 9.00 GB, verfügbar sind 1.00 GB von 12.00 GB VRAM. Geschätzter Spitzenwert / verfügbar = 94.8% (Warnschwelle 90%). Fortfahren kann Ruckler, VRAM-Mangel, einen Renderfehler oder einen nicht reagierenden WebView verursachen. Bei Unsicherheit abbrechen und Auflösung oder SPP reduzieren.",
+      "continueText": "Trotzdem rendern",
+      "cancelText": "Rendering abbrechen",
+      "active": "ptPreflightCancelBtn",
+      "renderDisabled": true,
+      "ptOpen": false,
+      "viewerOpen": false
+    },
+    {
+      "lang": "zh_TW",
+      "open": true,
+      "title": "光追渲染預檢",
+      "message": "此渲染設定可能對您的裝置過於吃重，可能會發生錯誤，是否繼續？",
+      "detail": "目前設定：3402 × 3840 像素、64 SPP，預計新增顯存 971 MB；本程式目前 2.00 GB，其他軟體 9.00 GB，剩餘顯存 1.00 GB / 總顯存 12.00 GB。預計峰值/剩餘 = 94.8%（檢測閾值 90%）。繼續可能導致卡頓、顯存不足、渲染失敗或 WebView 失去回應；建議取消後降低解析度或 SPP。",
+      "continueText": "堅持渲染",
+      "cancelText": "取消渲染",
+      "active": "ptPreflightCancelBtn",
+      "renderDisabled": true,
+      "ptOpen": false,
+      "viewerOpen": false
+    },
+    {
+      "lang": "fr",
+      "open": true,
+      "title": "Pré-vérification du path tracing",
+      "message": "Cette configuration de rendu pourrait être trop exigeante pour votre appareil et provoquer des erreurs. Voulez-vous continuer ?",
+      "detail": "Configuration actuelle : 3402 × 3840 px à 64 SPP, VRAM supplémentaire estimée 971 MB. Cette application utilise actuellement 2.00 GB, les autres applications 9.00 GB, et 1.00 GB sur 12.00 GB de VRAM sont disponibles. Pic estimé / disponible = 94.8 % (seuil d’avertissement 90 %). Continuer peut causer des ralentissements, une insuffisance de VRAM, un échec du rendu ou un WebView figé ; en cas de doute, annulez et réduisez la résolution ou le SPP.",
+      "continueText": "Continuer quand même",
+      "cancelText": "Annuler le rendu",
+      "active": "ptPreflightCancelBtn",
+      "renderDisabled": true,
+      "ptOpen": false,
+      "viewerOpen": false
+    },
+    {
+      "lang": "ko",
+      "open": true,
+      "title": "경로 추적 사전 점검",
+      "message": "이 렌더링 설정은 기기에 너무 과부하가 걸려 오류가 발생할 수 있습니다. 계속하시겠습니까?",
+      "detail": "현재 설정: 3402 × 3840 px, 64 SPP, 예상 추가 VRAM 971 MB. 현재 앱 사용량 2.00 GB, 다른 앱 9.00 GB, 남은 VRAM 1.00 GB / 전체 12.00 GB. 예상 피크/남은 용량 = 94.8% (경고 기준 90%). 계속하면 끊김, VRAM 부족, 렌더링 실패 또는 WebView 응답 중지가 발생할 수 있습니다. 취소 후 해상도나 SPP를 낮추는 것을 권장합니다.",
+      "continueText": "계속 렌더링",
+      "cancelText": "렌더링 취소",
+      "active": "ptPreflightCancelBtn",
+      "renderDisabled": true,
+      "ptOpen": false,
+      "viewerOpen": false
+    },
+    {
+      "lang": "ru",
+      "open": true,
+      "title": "Предпроверка трассировки путей",
+      "message": "Эта конфигурация рендеринга может оказаться слишком тяжёлой для вашего устройства и вызвать ошибки. Продолжить?",
+      "detail": "Текущая конфигурация: 3402 × 3840 px, 64 SPP; ожидаемый дополнительный объём VRAM 971 MB. Приложение сейчас использует 2.00 GB, другие программы — 9.00 GB, свободно 1.00 GB из 12.00 GB VRAM. Оценка пика / остаток = 94.8% (порог предупреждения 90%). Продолжение может вызвать подтормаживание, нехватку VRAM, сбой рендеринга или зависание WebView; при сомнениях отмените и уменьшите разрешение или SPP.",
+      "continueText": "Всё равно рендерить",
+      "cancelText": "Отменить рендеринг",
+      "active": "ptPreflightCancelBtn",
+      "renderDisabled": true,
+      "ptOpen": false,
+      "viewerOpen": false
+    },
+    {
+      "lang": "vi",
+      "open": true,
+      "title": "Kiểm tra trước khi dò tia đường đi",
+      "message": "Cấu hình kết xuất này có thể quá nặng đối với thiết bị của bạn và gây lỗi. Bạn vẫn muốn tiếp tục?",
+      "detail": "Cấu hình hiện tại: 3402 × 3840 px ở 64 SPP, VRAM bổ sung ước tính 971 MB. Ứng dụng này hiện dùng 2.00 GB, ứng dụng khác dùng 9.00 GB, còn trống 1.00 GB trên tổng 12.00 GB VRAM. Mức đỉnh ước tính / còn trống = 94.8% (ngưỡng cảnh báo 90%). Tiếp tục có thể gây giật lag, thiếu VRAM, lỗi kết xuất hoặc WebView không phản hồi; nếu chưa chắc, hãy hủy và giảm độ phân giải hoặc SPP.",
+      "continueText": "Vẫn tiếp tục",
+      "cancelText": "Hủy kết xuất",
+      "active": "ptPreflightCancelBtn",
+      "renderDisabled": true,
+      "ptOpen": false,
+      "viewerOpen": false
+    }
+  ],
+  "preflightCancel": {
+    "renderDisabled": false,
+    "ptOpen": false,
+    "dialogHidden": true,
+    "errorVisible": false
+  },
+  "preflightInsist": {
+    "preflightHidden": true,
+    "ptOpen": true,
+    "errorVisible": false,
+    "errorText": ""
+  },
+  "noFalseWorkloadWarning": {
+    "preflightHidden": true,
+    "ptOpen": true,
+    "errorVisible": false
+  },
+  "preflightMemory": {
+    "open": true,
+    "title": "光追渲染预检",
+    "message": "该渲染配置可能对于您的设备太过艰难，可能会出现错误，是否继续",
+    "detail": "当前配置：4537 × 5120 像素、16 SPP，预计新增显存 1.61 GB；本程序当前 2.00 GB，其他软件 9.88 GB，剩余显存 120 MB / 总显存 12.00 GB。预计峰值/剩余 = 1377.6%（检测阈值 90%）。继续可能导致卡顿、显存不足、渲染失败或 WebView 失去响应；建议取消后降低分辨率或 SPP。",
+    "continueText": "坚持渲染",
+    "cancelText": "取消渲染",
+    "active": "ptPreflightCancelBtn",
+    "renderDisabled": true,
+    "ptOpen": false,
+    "viewerOpen": false
+  },
+  "glBaseline": {
+    "connectedContexts": 1,
+    "totalContexts": 2,
+    "live": {
+      "texture": 12,
+      "framebuffer": 82,
+      "renderbuffer": 6,
+      "buffer": 55,
+      "program": 13
+    },
+    "created": {
+      "texture": 20,
+      "framebuffer": 89,
+      "renderbuffer": 12,
+      "buffer": 60,
+      "program": 20
+    },
+    "deleted": {
+      "texture": 8,
+      "framebuffer": 7,
+      "renderbuffer": 6,
+      "buffer": 5,
+      "program": 7
+    }
+  },
+  "initialModal": {
+    "stage": "正在构建光追加速结构…",
+    "spp": "0 / 16",
+    "elapsed": "0.0 s",
+    "remaining": "计算中…",
+    "paused": false,
+    "pausedText": "已暂停",
+    "ptOpen": true,
+    "viewerOpen": false,
+    "errorVisible": false,
+    "errorText": "",
+    "placeholderHidden": false,
+    "stopDisabled": true,
+    "progress": "0%",
+    "mem": "313 MB / 4.09 GB",
+    "memPct": "7.5%",
+    "memAria": "7",
+    "memWarn": false,
+    "memDanger": false,
+    "vramLiveHidden": false,
+    "vramEstimateHidden": true,
+    "vramProgram": "2.00 GB",
+    "vramOthers": "3.00 GB",
+    "vramRemaining": "7.00 GB",
+    "vramSub": "总显存 12.00 GB · 已用 5.00 GB（41.7%）",
+    "vramAdapter": "Verification GPU 12 GB",
+    "vramProgramWidth": "16.67%",
+    "vramOtherWidth": "25%"
+  },
+  "pauseDuringCompile": {
+    "before": {
+      "stage": "正在光追采样",
+      "spp": "0.00 / 16",
+      "elapsed": "0.0 s",
+      "remaining": "计算中…",
+      "paused": false,
+      "pausedText": "已暂停",
+      "ptOpen": true,
+      "viewerOpen": false,
+      "errorVisible": false,
+      "errorText": "",
+      "placeholderHidden": false,
+      "stopDisabled": true,
+      "progress": "0%",
+      "mem": "313 MB / 4.09 GB",
+      "memPct": "7.5%",
+      "memAria": "7",
+      "memWarn": false,
+      "memDanger": false,
+      "vramLiveHidden": false,
+      "vramEstimateHidden": true,
+      "vramProgram": "2.00 GB",
+      "vramOthers": "3.00 GB",
+      "vramRemaining": "7.00 GB",
+      "vramSub": "总显存 12.00 GB · 已用 5.00 GB（41.7%）",
+      "vramAdapter": "Verification GPU 12 GB",
+      "vramProgramWidth": "16.67%",
+      "vramOtherWidth": "25%"
+    },
+    "afterResume": {
+      "stage": "正在光追采样",
+      "spp": "0.00 / 16",
+      "elapsed": "1.5 s",
+      "remaining": "计算中…",
+      "paused": false,
+      "pausedText": "已暂停",
+      "ptOpen": true,
+      "viewerOpen": false,
+      "errorVisible": false,
+      "errorText": "",
+      "placeholderHidden": false,
+      "stopDisabled": true,
+      "progress": "0%",
+      "mem": "313 MB / 4.09 GB",
+      "memPct": "7.5%",
+      "memAria": "7",
+      "memWarn": false,
+      "memDanger": false,
+      "vramLiveHidden": false,
+      "vramEstimateHidden": true,
+      "vramProgram": "2.00 GB",
+      "vramOthers": "3.00 GB",
+      "vramRemaining": "7.00 GB",
+      "vramSub": "总显存 12.00 GB · 已用 5.00 GB（41.7%）",
+      "vramAdapter": "Verification GPU 12 GB",
+      "vramProgramWidth": "16.67%",
+      "vramOtherWidth": "25%"
+    }
+  },
+  "memoryAtSampling": {
+    "text": "313 MB / 4.09 GB",
+    "percent": "7.5%"
+  },
+  "vramLive": {
+    "initial": {
+      "program": "2.00 GB",
+      "others": "3.00 GB",
+      "remaining": "7.00 GB",
+      "programWidth": "16.67%",
+      "otherWidth": "25%"
+    },
+    "dynamic": {
+      "program": "5.00 GB",
+      "others": "4.00 GB",
+      "remaining": "3.00 GB",
+      "programWidth": "41.67%",
+      "otherWidth": "33.33%"
+    }
+  },
+  "lockState": {
+    "inertState": {
+      "topbar": true,
+      "sidebar": true,
+      "viewport": true,
+      "viewer": true,
+      "ptModal": false
+    },
+    "outsideX": 98,
+    "outsideY": 70.5,
+    "hudUnchanged": true,
+    "fileDropped": true
+  },
+  "modalMidState": {
+    "stage": "正在光追采样",
+    "spp": "4.0 / 16",
+    "elapsed": "53.1 s",
+    "remaining": "29.8 s",
+    "paused": false,
+    "pausedText": "已暂停",
+    "ptOpen": true,
+    "viewerOpen": false,
+    "errorVisible": false,
+    "errorText": "",
+    "placeholderHidden": true,
+    "stopDisabled": false,
+    "progress": "24.74%",
+    "mem": "313 MB / 4.09 GB",
+    "memPct": "7.5%",
+    "memAria": "7",
+    "memWarn": false,
+    "memDanger": false,
+    "vramLiveHidden": false,
+    "vramEstimateHidden": true,
+    "vramProgram": "2.00 GB",
+    "vramOthers": "3.00 GB",
+    "vramRemaining": "7.00 GB",
+    "vramSub": "总显存 12.00 GB · 已用 5.00 GB（41.7%）",
+    "vramAdapter": "Verification GPU 12 GB",
+    "vramProgramWidth": "16.67%",
+    "vramOtherWidth": "25%"
+  },
+  "mainRenderWallMs": 87209,
+  "mainViewer": {
+    "title": "离线路径追踪渲染结果",
+    "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~88mm) · 耗时 1 分 25 秒 · 1701×1920 · 紧框透明裁切",
+    "leftBadge": "光栅渲染快照",
+    "rightBadge": "光追渲染 · 16 SPP",
+    "w": 1701,
+    "h": 1920,
+    "ptOpen": false,
+    "viewerOpen": true,
+    "toggleChecked": true
+  },
+  "viewerFit": {
+    "zoom": "39%",
+    "withinStage": true,
+    "stage": {
+      "w": 1238,
+      "h": 770
+    },
+    "wrap": {
+      "w": 657,
+      "h": 742
+    }
+  },
+  "afterPngBytes": 6290877,
+  "beforePngBytes": 4504890,
+  "stageHistory": [
+    {
+      "t": 7710,
+      "stage": "正在构建光追加速结构…"
+    },
+    {
+      "t": 8167,
+      "stage": "正在光追采样"
+    },
+    {
+      "t": 93991,
+      "stage": "渲染完成"
+    }
+  ],
+  "pixelStats": {
+    "width": 1701,
+    "height": 1920,
+    "cornerAlpha": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentPct": 37.4,
+    "opaquePct": 62.4,
+    "meanLum": 111.5,
+    "blackPct": 1.8,
+    "whitePct": 0,
+    "coloredPct": 77.7,
+    "maxLum": 252,
+    "isolatedDeadBlackPixels": 109,
+    "isolatedDeadBlackPct": 0.0053
+  },
+  "compareUi": {
+    "compareActive": true,
+    "beforeDisplay": "block",
+    "dividerDisplay": "block",
+    "leftBadgeDisplay": "block",
+    "clip": "inset(0px 50% 0px 0px)",
+    "rightBadge": "光追渲染 · 16 SPP",
+    "leftBadge": "光栅渲染快照"
+  },
+  "compareClipAfterDrag": {
+    "clip": "inset(0px 65% 0px 0px)",
+    "left": "35%"
+  },
+  "exportDownload": {
+    "download": "grender-studio-pla-free.png",
+    "prefix": "data:image/png;base64,iVBORw0K",
+    "length": 8387858
+  },
+  "glAfterComplete": {
+    "connectedContexts": 1,
+    "totalContexts": 2,
+    "live": {
+      "texture": 12,
+      "framebuffer": 82,
+      "renderbuffer": 6,
+      "buffer": 55,
+      "program": 14
+    },
+    "created": {
+      "texture": 41,
+      "framebuffer": 97,
+      "renderbuffer": 20,
+      "buffer": 66,
+      "program": 25
+    },
+    "deleted": {
+      "texture": 29,
+      "framebuffer": 15,
+      "renderbuffer": 14,
+      "buffer": 11,
+      "program": 11
+    }
+  },
+  "cancelX": {
+    "toggleChecked": true,
+    "renderText": "光追渲染",
+    "renderDisabled": false,
+    "renderModeClass": true,
+    "sppSelect": "16",
+    "resSelect": "1920",
+    "resOptions": [
+      "1024:低 · 1K",
+      "1920:中 · 2K",
+      "3840:高 · 4K",
+      "5120:豪华 · 5K"
+    ],
+    "fileText": "Sample_MultiColor_Tower_40mm.gcode (200 层)",
+    "viewerOpen": false,
+    "ptOpen": false
+  },
+  "glAfterCancelX": {
+    "connectedContexts": 1,
+    "totalContexts": 2,
+    "live": {
+      "texture": 12,
+      "framebuffer": 82,
+      "renderbuffer": 6,
+      "buffer": 55,
+      "program": 14
+    },
+    "created": {
+      "texture": 62,
+      "framebuffer": 105,
+      "renderbuffer": 28,
+      "buffer": 72,
+      "program": 29
+    },
+    "deleted": {
+      "texture": 50,
+      "framebuffer": 23,
+      "renderbuffer": 22,
+      "buffer": 17,
+      "program": 15
+    }
+  },
+  "cancelEsc": {
+    "toggleChecked": true,
+    "renderText": "光追渲染",
+    "renderDisabled": false,
+    "renderModeClass": true,
+    "sppSelect": "16",
+    "resSelect": "1920",
+    "resOptions": [
+      "1024:低 · 1K",
+      "1920:中 · 2K",
+      "3840:高 · 4K",
+      "5120:豪华 · 5K"
+    ],
+    "fileText": "Sample_MultiColor_Tower_40mm.gcode (200 层)",
+    "viewerOpen": false,
+    "ptOpen": false
+  },
+  "earlyStop": {
+    "beforeStop": {
+      "stage": "正在光追采样",
+      "spp": "1.0 / 64",
+      "elapsed": "2.4 s",
+      "remaining": "2 分 23 秒",
+      "paused": false,
+      "pausedText": "已暂停",
+      "ptOpen": true,
+      "viewerOpen": false,
+      "errorVisible": false,
+      "errorText": "",
+      "placeholderHidden": true,
+      "stopDisabled": false,
+      "progress": "1.56%",
+      "mem": "313 MB / 4.09 GB",
+      "memPct": "7.5%",
+      "memAria": "7",
+      "memWarn": false,
+      "memDanger": false,
+      "vramLiveHidden": false,
+      "vramEstimateHidden": true,
+      "vramProgram": "2.00 GB",
+      "vramOthers": "3.00 GB",
+      "vramRemaining": "7.00 GB",
+      "vramSub": "总显存 12.00 GB · 已用 5.00 GB（41.7%）",
+      "vramAdapter": "Verification GPU 12 GB",
+      "vramProgramWidth": "16.67%",
+      "vramOtherWidth": "25%"
+    },
+    "viewer": {
+      "title": "离线路径追踪渲染结果",
+      "meta": "离线路径追踪 · 1 / 64 SPP（提前停止） · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~88mm) · 耗时 2.4 s · 1701×1920 · 紧框透明裁切",
+      "leftBadge": "光栅渲染快照",
+      "rightBadge": "光追渲染 · 1 SPP",
+      "w": 1701,
+      "h": 1920,
+      "ptOpen": false,
+      "viewerOpen": true,
+      "toggleChecked": true
+    },
+    "actualSpp": 1
+  },
+  "pauseResumeSampling": {
+    "pausedAt": {
+      "val": 1.5,
+      "txt": "1.5 / 32",
+      "stage": "正在光追采样"
+    },
+    "pausedState": {
+      "stage": "正在光追采样",
+      "spp": "1.5 / 32",
+      "elapsed": "2.9 s",
+      "remaining": "已暂停",
+      "paused": true,
+      "pausedText": "已暂停（宿主标签页未激活）",
+      "ptOpen": true,
+      "viewerOpen": false,
+      "errorVisible": false,
+      "errorText": "",
+      "placeholderHidden": true,
+      "stopDisabled": false,
+      "progress": "4.56%",
+      "mem": "313 MB / 4.09 GB",
+      "memPct": "7.5%",
+      "memAria": "7",
+      "memWarn": false,
+      "memDanger": false,
+      "vramLiveHidden": false,
+      "vramEstimateHidden": true,
+      "vramProgram": "2.00 GB",
+      "vramOthers": "3.00 GB",
+      "vramRemaining": "7.00 GB",
+      "vramSub": "总显存 12.00 GB · 已用 5.00 GB（41.7%）",
+      "vramAdapter": "Verification GPU 12 GB",
+      "vramProgramWidth": "16.67%",
+      "vramOtherWidth": "25%"
+    },
+    "frozenState": {
+      "stage": "正在光追采样",
+      "spp": "1.5 / 32",
+      "elapsed": "2.9 s",
+      "remaining": "已暂停",
+      "paused": true,
+      "pausedText": "已暂停（宿主标签页未激活）",
+      "ptOpen": true,
+      "viewerOpen": false,
+      "errorVisible": false,
+      "errorText": "",
+      "placeholderHidden": true,
+      "stopDisabled": false,
+      "progress": "4.56%",
+      "mem": "313 MB / 4.09 GB",
+      "memPct": "7.5%",
+      "memAria": "7",
+      "memWarn": false,
+      "memDanger": false,
+      "vramLiveHidden": false,
+      "vramEstimateHidden": true,
+      "vramProgram": "2.00 GB",
+      "vramOthers": "3.00 GB",
+      "vramRemaining": "7.00 GB",
+      "vramSub": "总显存 12.00 GB · 已用 5.00 GB（41.7%）",
+      "vramAdapter": "Verification GPU 12 GB",
+      "vramProgramWidth": "16.67%",
+      "vramOtherWidth": "25%"
+    },
+    "resumedState": {
+      "spp": "1.8 / 32",
+      "viewer": false,
+      "paused": false
+    }
+  },
+  "bridgeDispose": {
+    "glBeforeDispose": {
+      "connectedContexts": 1,
+      "totalContexts": 2,
+      "live": {
+        "texture": 33,
+        "framebuffer": 90,
+        "renderbuffer": 14,
+        "buffer": 57,
+        "program": 18
+      },
+      "created": {
+        "texture": 146,
+        "framebuffer": 137,
+        "renderbuffer": 60,
+        "buffer": 96,
+        "program": 45
+      },
+      "deleted": {
+        "texture": 113,
+        "framebuffer": 47,
+        "renderbuffer": 46,
+        "buffer": 39,
+        "program": 27
+      }
+    },
+    "glAfterDispose": {
+      "connectedContexts": 0,
+      "totalContexts": 2,
+      "live": {
+        "texture": 4,
+        "framebuffer": 3,
+        "renderbuffer": 0,
+        "buffer": 1,
+        "program": 4
+      },
+      "created": {
+        "texture": 146,
+        "framebuffer": 137,
+        "renderbuffer": 60,
+        "buffer": 96,
+        "program": 45
+      },
+      "deleted": {
+        "texture": 142,
+        "framebuffer": 134,
+        "renderbuffer": 60,
+        "buffer": 95,
+        "program": 41
+      }
+    },
+    "dom": {
+      "ptOpen": false,
+      "viewerOpen": false,
+      "modalInert": false,
+      "topbarInert": false
+    }
+  },
+  "contextLossError": {
+    "stage": "渲染失败",
+    "errorText": "WebGL2 渲染上下文丢失，可能是显存不足或显卡驱动超时。请关闭其他占用显卡的页面，并降低采样数或模型复杂度后重试。（详情：WebGL2 上下文丢失（光追渲染上下文丢失）） 可点击右上角 × 或按 Esc 关闭窗口并返回主界面；光追临时资源已释放。"
+  },
+  "errorClose": {
+    "ptOpen": false,
+    "viewerOpen": false,
+    "topbarInert": false,
+    "toggle": true
+  },
+  "resourceDelta": {
+    "afterCompleteTextures": 0,
+    "afterCancelXTextures": 0,
+    "afterDisposeTextures": -8
+  }
+}

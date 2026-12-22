@@ -1,0 +1,144 @@
+{
+  "defaults": {
+    "denoiseChecked": true,
+    "denoiseExists": true,
+    "ptToggle": false
+  },
+  "gcode": {
+    "file": "job.gcode (75 层)",
+    "hud": "\n      尺寸 (mm)28.4 × 28.4 × 6\n      挤出段数6,000 / 33,000\n      三角面数72,000\n      解析 / 构建50 ms / 35.6 ms\n      视距 / FOV自由 (~55mm) / 38°\n    "
+  },
+  "glBaseline": {
+    "connectedContexts": 1,
+    "totalContexts": 2,
+    "live": {
+      "texture": 12,
+      "framebuffer": 82,
+      "renderbuffer": 6,
+      "buffer": 55,
+      "program": 10
+    },
+    "created": {
+      "texture": 12,
+      "framebuffer": 82,
+      "renderbuffer": 6,
+      "buffer": 102,
+      "program": 14
+    },
+    "deleted": {
+      "texture": 0,
+      "framebuffer": 0,
+      "renderbuffer": 0,
+      "buffer": 47,
+      "program": 4
+    }
+  },
+  "modes": {
+    "on": {
+      "wallMs": 47460,
+      "info": {
+        "width": 1024,
+        "height": 609,
+        "opaquePct": 59.9,
+        "transparentPct": 39.6,
+        "meanLum": 146.1,
+        "blackPct": 0.02,
+        "maxLum": 203,
+        "meanAbsLaplacian": 50.391,
+        "edgeGradMean": 210.13,
+        "edgeCount": 167428
+      },
+      "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.8) · 自由视角 (~55mm) · 耗时 45.9 s · 1024×609 · 紧框透明裁切",
+      "rightBadge": "光追渲染 · 16 SPP",
+      "stageLog": [
+        {
+          "t": 3071,
+          "stage": "正在构建光追加速结构…"
+        },
+        {
+          "t": 3671,
+          "stage": "正在光追采样"
+        },
+        {
+          "t": 49814,
+          "stage": "正在保细节降噪…"
+        },
+        {
+          "t": 49852,
+          "stage": "渲染完成"
+        }
+      ],
+      "png": "D:\\project\\GRender\\.tmp_debug\\denoise_verify_zoomfix_1024\\denoise_on_1024.png",
+      "pngBytes": 1076809
+    },
+    "off": {
+      "wallMs": 8606,
+      "info": {
+        "width": 1024,
+        "height": 609,
+        "opaquePct": 59.9,
+        "transparentPct": 39.6,
+        "meanLum": 141.68,
+        "blackPct": 0.03,
+        "maxLum": 217.1,
+        "meanAbsLaplacian": 98.544,
+        "edgeGradMean": 240.85,
+        "edgeCount": 309974
+      },
+      "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.8) · 自由视角 (~55mm) · 耗时 7.5 s · 1024×609 · 紧框透明裁切",
+      "rightBadge": "光追渲染 · 16 SPP",
+      "stageLog": [
+        {
+          "t": 51189,
+          "stage": "正在构建光追加速结构…"
+        },
+        {
+          "t": 51431,
+          "stage": "正在光追采样"
+        },
+        {
+          "t": 59059,
+          "stage": "渲染完成"
+        }
+      ],
+      "png": "D:\\project\\GRender\\.tmp_debug\\denoise_verify_zoomfix_1024\\denoise_off_1024.png",
+      "pngBytes": 1269925
+    }
+  },
+  "glAfterComplete": {
+    "connectedContexts": 1,
+    "totalContexts": 2,
+    "live": {
+      "texture": 12,
+      "framebuffer": 82,
+      "renderbuffer": 6,
+      "buffer": 57,
+      "program": 11
+    },
+    "created": {
+      "texture": 60,
+      "framebuffer": 104,
+      "renderbuffer": 24,
+      "buffer": 122,
+      "program": 31
+    },
+    "deleted": {
+      "texture": 48,
+      "framebuffer": 22,
+      "renderbuffer": 18,
+      "buffer": 65,
+      "program": 20
+    }
+  },
+  "liveTextureDeltaAfterComplete": 0,
+  "pageWarnings": [
+    {
+      "type": "warning",
+      "text": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+    },
+    {
+      "type": "warning",
+      "text": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+    }
+  ]
+}

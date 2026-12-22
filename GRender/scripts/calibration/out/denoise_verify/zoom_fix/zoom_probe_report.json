@@ -1,0 +1,62 @@
+{
+  "canvasRect": {
+    "x": 0,
+    "y": 0,
+    "width": 1440,
+    "height": 900,
+    "top": 0,
+    "right": 1440,
+    "bottom": 900,
+    "left": 0
+  },
+  "default_pan": {
+    "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~88mm) · 耗时 54.4 s · 917×1024 · 紧框透明裁切",
+    "w": 917,
+    "h": 1024,
+    "badge": "光追渲染 · 16 SPP",
+    "png": "D:\\project\\GRender\\.tmp_debug\\zoom_probe_final_pan\\pt_default_pan.png"
+  },
+  "zoomed_fullframe": {
+    "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~17mm) · 耗时 9.4 s · 1024×659 · 紧框透明裁切",
+    "w": 1024,
+    "h": 659,
+    "badge": "光追渲染 · 16 SPP",
+    "png": "D:\\project\\GRender\\.tmp_debug\\zoom_probe_final_pan\\pt_zoomed_fullframe.png"
+  },
+  "partial_pan": {
+    "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~17mm) · 耗时 13.8 s · 1024×914 · 紧框透明裁切",
+    "w": 1024,
+    "h": 914,
+    "badge": "光追渲染 · 16 SPP",
+    "png": "D:\\project\\GRender\\.tmp_debug\\zoom_probe_final_pan\\pt_partial_pan.png"
+  },
+  "deep_zoomed": {
+    "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.0) · 自由视角 (~8mm) · 耗时 7.8 s · 1024×738 · 紧框透明裁切",
+    "w": 1024,
+    "h": 738,
+    "badge": "光追渲染 · 16 SPP",
+    "png": "D:\\project\\GRender\\.tmp_debug\\zoom_probe_final_pan\\pt_deep_zoomed.png"
+  },
+  "pageLogs": [
+    {
+      "type": "info",
+      "text": "[PathTrace] HDR \"studio\" preprocessed: soft-knee texels=5790, isolated lamp texels diffused=868, maxLum 519.7 -> 24.4, meanLum 0.7173 -> 0.6102"
+    },
+    {
+      "type": "warning",
+      "text": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+    },
+    {
+      "type": "warning",
+      "text": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+    },
+    {
+      "type": "warning",
+      "text": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+    },
+    {
+      "type": "warning",
+      "text": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+    }
+  ]
+}

@@ -1,0 +1,190 @@
+{
+  "outcome": "survived_target_spp",
+  "elapsedSec": 121.914,
+  "res": {
+    "file": "YING (1670 层)",
+    "hud": "尺寸 (mm)\n146.1 × 196.9 × 201.2\n挤出段数\n1,266,267 / 3,965,800\n三角面数\n15,195,204\n解析 / 构建\n13927.5 ms / 5998.5 ms\n视距 / FOV\n自由 (~404mm) / 38°",
+    "toast": "",
+    "toastVisible": false,
+    "loading": false,
+    "empty": false
+  },
+  "diag": {
+    "err": "",
+    "errHidden": true,
+    "ctxLostAt": null,
+    "isContextLost": false,
+    "renderer": "WebKit WebGL",
+    "stage": "正在光追采样",
+    "spp": "1.2 / 64",
+    "elapsed": "1 分 31 秒",
+    "errorToast": ""
+  },
+  "events": [
+    {
+      "method": "Log.entryAdded",
+      "params": {
+        "entry": {
+          "source": "network",
+          "level": "error",
+          "text": "Failed to load resource: the server responded with a status of 404 (Not Found)",
+          "timestamp": 1797650605169.888,
+          "url": "http://127.0.0.1:50919/favicon.ico",
+          "networkRequestId": "448.9"
+        }
+      }
+    },
+    {
+      "method": "Runtime.consoleAPICalled",
+      "params": {
+        "type": "warning",
+        "args": [
+          {
+            "type": "string",
+            "value": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+          }
+        ],
+        "executionContextId": 2,
+        "timestamp": 1797650627954.749,
+        "stackTrace": {
+          "callFrames": [
+            {
+              "functionName": "qb",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8831,
+              "columnNumber": 2137
+            },
+            {
+              "functionName": "run",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8831,
+              "columnNumber": 21951
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "Runtime.consoleAPICalled",
+      "params": {
+        "type": "warning",
+        "args": [
+          {
+            "type": "string",
+            "value": "THREE.Clock: This module has been deprecated. Please use THREE.Timer instead."
+          }
+        ],
+        "executionContextId": 2,
+        "timestamp": 1797650628067.858,
+        "stackTrace": {
+          "callFrames": [
+            {
+              "functionName": "Ue",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 4,
+              "columnNumber": 1868
+            },
+            {
+              "functionName": "Em",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8,
+              "columnNumber": 31764
+            },
+            {
+              "functionName": "qb",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8831,
+              "columnNumber": 2365
+            },
+            {
+              "functionName": "run",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8831,
+              "columnNumber": 21951
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "Runtime.consoleAPICalled",
+      "params": {
+        "type": "warning",
+        "args": [
+          {
+            "type": "string",
+            "value": "THREE.MeshPhysicalMaterial: The \"iridescenceThicknessRange\" property has been replaced by \"iridescenceThicknessMinimum\" and \"iridescenceThicknessMaximum\"."
+          }
+        ],
+        "executionContextId": 2,
+        "timestamp": 1797650652631.728,
+        "stackTrace": {
+          "callFrames": [
+            {
+              "functionName": "Ue",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 4,
+              "columnNumber": 1868
+            },
+            {
+              "functionName": "Fr",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 4,
+              "columnNumber": 2076
+            },
+            {
+              "functionName": "get iridescenceThicknessRange",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8,
+              "columnNumber": 7309
+            },
+            {
+              "functionName": "r",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 5404,
+              "columnNumber": 9158
+            },
+            {
+              "functionName": "updateFrom",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 5404,
+              "columnNumber": 11149
+            },
+            {
+              "functionName": "updateMaterials",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8831,
+              "columnNumber": 3940
+            },
+            {
+              "functionName": "_updateFromResults",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8831,
+              "columnNumber": 5932
+            },
+            {
+              "functionName": "",
+              "scriptId": "3",
+              "url": "http://127.0.0.1:50919/assets/index-Lhvc5GRn.js",
+              "lineNumber": 8831,
+              "columnNumber": 3410
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

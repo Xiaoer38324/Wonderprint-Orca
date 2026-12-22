@@ -1,0 +1,142 @@
+{
+  "image": "D:\\project\\GRender\\scripts\\calibration\\out\\rendered_mono_6patch_calibrated_frontal.png",
+  "manifest": "D:\\project\\GRender\\scripts\\calibration\\out\\calibration_mono_manifest.json",
+  "corners": [
+    227.53,
+    298.77,
+    1018.47,
+    298.77,
+    1018.47,
+    404.23,
+    227.53,
+    404.23
+  ],
+  "patch_count": 6,
+  "median_de00": 3.185,
+  "mean_de00": 3.348,
+  "p90_de00": 4.972,
+  "mean_dL": -3.22,
+  "mean_dC": -1.015,
+  "patches": [
+    {
+      "index": 0,
+      "row": 0,
+      "col": 0,
+      "label": "White (#E6E6E6)",
+      "target_hex": "#E6E6E6",
+      "rendered_hex": "#e5e2e0",
+      "target_lab": [
+        91.29,
+        -0.0,
+        0.0
+      ],
+      "rendered_lab": [
+        90.04,
+        0.85,
+        1.17
+      ],
+      "dE00": 1.834,
+      "dL": -1.256
+    },
+    {
+      "index": 1,
+      "row": 0,
+      "col": 1,
+      "label": "Mid Gray (#808080)",
+      "target_hex": "#808080",
+      "rendered_hex": "#797776",
+      "target_lab": [
+        53.59,
+        -0.0,
+        0.0
+      ],
+      "rendered_lab": [
+        50.16,
+        0.61,
+        0.84
+      ],
+      "dE00": 3.594,
+      "dL": -3.422
+    },
+    {
+      "index": 2,
+      "row": 0,
+      "col": 2,
+      "label": "Dark Gray (#303030)",
+      "target_hex": "#303030",
+      "rendered_hex": "#1f1d1c",
+      "target_lab": [
+        19.87,
+        -0.0,
+        0.0
+      ],
+      "rendered_lab": [
+        10.8,
+        0.71,
+        1.03
+      ],
+      "dE00": 6.15,
+      "dL": -9.065
+    },
+    {
+      "index": 3,
+      "row": 0,
+      "col": 3,
+      "label": "Red (#E02020)",
+      "target_hex": "#E02020",
+      "rendered_hex": "#e21312",
+      "target_lab": [
+        48.25,
+        69.17,
+        50.46
+      ],
+      "rendered_lab": [
+        47.86,
+        71.48,
+        56.12
+      ],
+      "dE00": 1.939,
+      "dL": -0.385
+    },
+    {
+      "index": 4,
+      "row": 0,
+      "col": 4,
+      "label": "Yellow (#FFE000)",
+      "target_hex": "#FFE000",
+      "rendered_hex": "#ecdb17",
+      "target_lab": [
+        89.19,
+        -6.45,
+        88.74
+      ],
+      "rendered_lab": [
+        86.15,
+        -11.74,
+        83.43
+      ],
+      "dE00": 3.794,
+      "dL": -3.049
+    },
+    {
+      "index": 5,
+      "row": 0,
+      "col": 5,
+      "label": "Blue (#0070FF)",
+      "target_hex": "#0070FF",
+      "rendered_hex": "#136de9",
+      "target_lab": [
+        50.46,
+        28.86,
+        -77.83
+      ],
+      "rendered_lab": [
+        48.31,
+        22.55,
+        -69.06
+      ],
+      "dE00": 2.777,
+      "dL": -2.145
+    }
+  ]
+}

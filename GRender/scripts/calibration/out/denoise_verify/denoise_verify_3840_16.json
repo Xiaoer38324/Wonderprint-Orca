@@ -1,0 +1,93 @@
+{
+  "defaults": {
+    "denoiseChecked": true,
+    "denoiseExists": true,
+    "ptToggle": false
+  },
+  "gcode": {
+    "file": "job.gcode (75 层)",
+    "hud": "\n      尺寸 (mm)28.4 × 28.4 × 6\n      挤出段数6,000 / 33,000\n      三角面数72,000\n      解析 / 构建51 ms / 33.4 ms\n      视距 / FOV自由 (~55mm) / 38°\n    "
+  },
+  "modes": {
+    "on": {
+      "wallMs": 145758,
+      "info": {
+        "width": 3840,
+        "height": 2283,
+        "opaquePct": 59.9,
+        "transparentPct": 40,
+        "meanLum": 139.88,
+        "blackPct": 0.22,
+        "maxLum": 195.2,
+        "meanAbsLaplacian": 28.333,
+        "edgeGradMean": 266.14,
+        "edgeCount": 906036
+      },
+      "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.8) · 自由视角 (~55mm) · 耗时 2 分 23 秒 · 3840×2283 · 紧框透明裁切",
+      "rightBadge": "光追渲染 · 16 SPP",
+      "stageLog": [
+        {
+          "t": 3579,
+          "stage": "正在构建光追加速结构…"
+        },
+        {
+          "t": 4179,
+          "stage": "正在光追采样"
+        },
+        {
+          "t": 148340,
+          "stage": "正在保细节降噪…"
+        },
+        {
+          "t": 148408,
+          "stage": "渲染完成"
+        }
+      ],
+      "png": "D:\\project\\GRender\\.tmp_debug\\denoise_verify_final_3840\\denoise_on_3840.png",
+      "pngBytes": 10962237
+    },
+    "off": {
+      "wallMs": 95157,
+      "info": {
+        "width": 3840,
+        "height": 2283,
+        "opaquePct": 59.9,
+        "transparentPct": 40,
+        "meanLum": 136.28,
+        "blackPct": 0.42,
+        "maxLum": 221.2,
+        "meanAbsLaplacian": 100.449,
+        "edgeGradMean": 243.27,
+        "edgeCount": 3881901
+      },
+      "meta": "离线路径追踪 · 16 SPP · 摄影棚柔光 · 普通 PLA (T0:1.4 T1:2.8 T2:1.4 T3:2.8) · 自由视角 (~55mm) · 耗时 1 分 33 秒 · 3840×2283 · 紧框透明裁切",
+      "rightBadge": "光追渲染 · 16 SPP",
+      "stageLog": [
+        {
+          "t": 151035,
+          "stage": "正在构建光追加速结构…"
+        },
+        {
+          "t": 151281,
+          "stage": "正在光追采样"
+        },
+        {
+          "t": 245293,
+          "stage": "渲染完成"
+        }
+      ],
+      "png": "D:\\project\\GRender\\.tmp_debug\\denoise_verify_final_3840\\denoise_off_3840.png",
+      "pngBytes": 17123927
+    }
+  },
+  "pageWarnings": [
+    {
+      "type": "warning",
+      "text": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+    },
+    {
+      "type": "warning",
+      "text": "WebGLPathTracer: This class has been deprecated and will be removed in a future release. Use \"WebGPUPathTracer\" instead."
+    }
+  ]
+}

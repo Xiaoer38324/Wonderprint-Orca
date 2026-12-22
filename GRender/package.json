@@ -1,0 +1,26 @@
+{
+  "name": "grender",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "deploy": "node scripts/deploy_grender.mjs",
+    "verify:pathtrace": "node scripts/verify_pathtrace.mjs",
+    "verify:denoise": "node scripts/verify_denoise.mjs",
+    "probe:pathtrace": "node scripts/probe_pathtrace_beads.mjs",
+    "test:pathtrace-memory": "node scripts/test_pathtrace_memory.mjs"
+  },
+  "dependencies": {
+    "three": "^0.187.0",
+    "three-gpu-pathtracer": "0.0.28",
+    "three-mesh-bvh": "0.10.1"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

@@ -1,0 +1,182 @@
+{
+  "gcode_file": "calibration_mono_6patch.gcode",
+  "palette": [
+    "#E6E6E6",
+    "#808080",
+    "#303030",
+    "#E02020",
+    "#FFE000",
+    "#0070FF"
+  ],
+  "layer_height_mm": 0.08,
+  "line_width_mm": 0.42,
+  "grid": {
+    "rows": 1,
+    "cols": 6,
+    "patch_w_mm": 10.0,
+    "patch_h_mm": 10.0,
+    "gap_x_mm": 3.0,
+    "gap_z_mm": 0.0,
+    "total_w_mm": 75.0,
+    "total_h_mm": 10.0,
+    "three_bbox": {
+      "x_min": -37.5,
+      "x_max": 37.5,
+      "y_min": 0.0,
+      "y_max": 10.0,
+      "z_front": 0.21
+    }
+  },
+  "patches": [
+    {
+      "index": 0,
+      "row": 0,
+      "col": 0,
+      "label": "White (#E6E6E6)",
+      "combinations": [
+        {
+          "hex": "#E6E6E6",
+          "ratio": 1.0
+        }
+      ],
+      "target_hex": "#E6E6E6",
+      "target_lab": {
+        "L": 91.293,
+        "a": -0.0,
+        "b": 0.0
+      },
+      "three_bounds": {
+        "x_min": -37.5,
+        "x_max": -27.5,
+        "y_min": 0.0,
+        "y_max": 10.0,
+        "z_front": 0.21
+      }
+    },
+    {
+      "index": 1,
+      "row": 0,
+      "col": 1,
+      "label": "Mid Gray (#808080)",
+      "combinations": [
+        {
+          "hex": "#808080",
+          "ratio": 1.0
+        }
+      ],
+      "target_hex": "#808080",
+      "target_lab": {
+        "L": 53.585,
+        "a": -0.0,
+        "b": 0.0
+      },
+      "three_bounds": {
+        "x_min": -24.5,
+        "x_max": -14.5,
+        "y_min": 0.0,
+        "y_max": 10.0,
+        "z_front": 0.21
+      }
+    },
+    {
+      "index": 2,
+      "row": 0,
+      "col": 2,
+      "label": "Dark Gray (#303030)",
+      "combinations": [
+        {
+          "hex": "#303030",
+          "ratio": 1.0
+        }
+      ],
+      "target_hex": "#303030",
+      "target_lab": {
+        "L": 19.866,
+        "a": -0.0,
+        "b": 0.0
+      },
+      "three_bounds": {
+        "x_min": -11.5,
+        "x_max": -1.5,
+        "y_min": 0.0,
+        "y_max": 10.0,
+        "z_front": 0.21
+      }
+    },
+    {
+      "index": 3,
+      "row": 0,
+      "col": 3,
+      "label": "Red (#E02020)",
+      "combinations": [
+        {
+          "hex": "#E02020",
+          "ratio": 1.0
+        }
+      ],
+      "target_hex": "#E02020",
+      "target_lab": {
+        "L": 48.247,
+        "a": 69.166,
+        "b": 50.459
+      },
+      "three_bounds": {
+        "x_min": 1.5,
+        "x_max": 11.5,
+        "y_min": 0.0,
+        "y_max": 10.0,
+        "z_front": 0.21
+      }
+    },
+    {
+      "index": 4,
+      "row": 0,
+      "col": 4,
+      "label": "Yellow (#FFE000)",
+      "combinations": [
+        {
+          "hex": "#FFE000",
+          "ratio": 1.0
+        }
+      ],
+      "target_hex": "#FFE000",
+      "target_lab": {
+        "L": 89.194,
+        "a": -6.449,
+        "b": 88.737
+      },
+      "three_bounds": {
+        "x_min": 14.5,
+        "x_max": 24.5,
+        "y_min": 0.0,
+        "y_max": 10.0,
+        "z_front": 0.21
+      }
+    },
+    {
+      "index": 5,
+      "row": 0,
+      "col": 5,
+      "label": "Blue (#0070FF)",
+      "combinations": [
+        {
+          "hex": "#0070FF",
+          "ratio": 1.0
+        }
+      ],
+      "target_hex": "#0070FF",
+      "target_lab": {
+        "L": 50.458,
+        "a": 28.856,
+        "b": -77.834
+      },
+      "three_bounds": {
+        "x_min": 27.5,
+        "x_max": 37.5,
+        "y_min": 0.0,
+        "y_max": 10.0,
+        "z_front": 0.21
+      }
+    }
+  ]
+}
