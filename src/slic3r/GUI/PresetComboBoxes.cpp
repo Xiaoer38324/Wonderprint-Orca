@@ -790,8 +790,15 @@ bool PresetComboBox::selection_is_changed_according_to_physical_printers()
     }
 
     Tab* tab = wxGetApp().get_tab(Preset::TYPE_PRINTER);
-    if (tab)
-        tab->select_preset(preset_name, false, old_printer_full_name);
+    if (tab) {
+        if (Plater* plater = wxGetApp().plater(); plater != nullptr) {
+            plater->update_objects_position_when_select_preset([tab, &preset_name, &old_printer_full_name]() {
+                tab->select_preset(preset_name, false, old_printer_full_name);
+            });
+        } else {
+            tab->select_preset(preset_name, false, old_printer_full_name);
+        }
+    }
     return true;
 }
 

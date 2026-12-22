@@ -5982,6 +5982,8 @@ int PartPlateList::rebuild_plates_after_arrangement(bool recycle_plates, bool ex
 	//	std::sort(object->instances.begin(), object->instances.end(), [](auto a, auto b) {return a->arrange_order < b->arrange_order; });
 
 	ret = reload_all_objects(except_locked, plate_index);
+	if (m_plater != nullptr)
+		m_plater->invalidate_loaded_plate_membership();
 
 	if (recycle_plates)
 	{

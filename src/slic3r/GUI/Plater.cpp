@@ -1323,7 +1323,11 @@ bool Sidebar::priv::switch_diameter(bool single)
         return false;
     }
     preset->is_visible = true; // force visible
-    return wxGetApp().get_tab(Preset::TYPE_PRINTER)->select_preset(preset->name);
+    bool res = false;
+    this->plater->update_objects_position_when_select_preset([&res, preset]() {
+        res = wxGetApp().get_tab(Preset::TYPE_PRINTER)->select_preset(preset->name);
+    });
+    return res;
 }
 
 bool Sidebar::priv::sync_extruder_list(bool &only_external_material)
@@ -5793,9 +5797,15 @@ struct Plater::priv
     // Plater::load_files() once the whole load action is finished, see apply_pending_quick_load().
     std::string                         pending_quick_load_printer;
     bool                                pending_quick_load_replay_filament_config { false };
-    // Plate membership read from the file, kept until Quick Load has switched the printer.
-    // Indices refer to (ModelObject, ModelInstance) as loaded by the importer.
-    std::vector<std::vector<std::pair<int, int>>> pending_quick_load_plate_membership;
+    // Deferred post-load printer switch for connected-printer auto-sync (non-Quick Load).
+    std::string                         pending_sync_printer;
+    bool                                pending_sync_extruders { false };
+    // Explicit plate membership declared by the loaded 3MF (<plate> in model_settings.config).
+    // Indices refer to (ModelObject, ModelInstance) in this->model.
+    std::vector<std::vector<std::pair<int, int>>> loaded_file_plate_membership;
+    size_t                                        loaded_file_object_count { 0 };
+    bool                                          m_recentering_plates { false };
+    bool                                          m_updating_objects_position_for_preset { false };
     bool m_slice_all{false};
     bool m_is_slicing {false};
     bool auto_reslice_pending {false};
@@ -6248,6 +6258,11 @@ struct Plater::priv
     void init_notification_manager();
 
     void update_objects_position_when_select_preset(const std::function<void()>& select_prest);
+    void invalidate_loaded_plate_membership();
+    bool has_loaded_plate_membership_mismatch();
+    std::vector<std::vector<int>> collect_plate_objects_for_recenter();
+    void recenter_plates(const std::vector<std::vector<int>>& plate_objects);
+    void reconcile_loaded_plate_membership(bool keep_project_clean);
 
     // Caching last value of show_action_buttons parameter for show_action_buttons(), so that a callback which does not know this state will not override it.
     //mutable bool    			ready_to_slice = { false };
@@ -7308,55 +7323,14 @@ void Plater::apply_pending_quick_load(bool keep_project_clean)
     if (printer.empty())
         return;
     const bool replay_filament_config = p->pending_quick_load_replay_filament_config;
-    std::vector<std::vector<std::pair<int, int>>> file_plate_membership = std::move(p->pending_quick_load_plate_membership);
     p->pending_quick_load_printer.clear();
     p->pending_quick_load_replay_filament_config = false;
-    p->pending_quick_load_plate_membership.clear();
 
     BOOST_LOG_TRIVIAL(warning) << "Quick Load: switching printer preset to \"" << printer << "\"";
 
-    // Remember which objects sit on which plate, they are re-anchored after the switch.
-    PartPlateList&                plate_list    = p->partplate_list;
-    const Vec3d                   old_plate_pos = plate_list.get_selected_plate()->get_center_origin();
-    std::vector<std::vector<int>> plate_objects;
-    // Use the membership declared by the 3MF whenever it is available. The plate membership built
-    // while loading is only geometric: after the switch to a different bed size a part can be
-    // associated with a neighbouring plate, or with none of them. Re-anchoring from such a
-    // membership mixes parts of different plates and leaves the lost ones at their old position
-    // (where they only reappear after being moved by the user).
-    size_t file_membership_count = 0;
-    if (file_plate_membership.size() == size_t(plate_list.get_plate_count())) {
-        for (const std::vector<std::pair<int, int>>& members : file_plate_membership) {
-            std::vector<int> obj_idxs;
-            for (const auto& [obj_idx, instance_idx] : members) {
-                if (obj_idx < 0 || obj_idx >= int(p->model.objects.size()) || instance_idx < 0 ||
-                    instance_idx >= int(p->model.objects[obj_idx]->instances.size()))
-                    continue;
-                // The re-anchor below selects whole objects through the UI. The BBS importer
-                // splits multi-instance objects, so the file membership refers to instance 0.
-                if (instance_idx == 0 && std::find(obj_idxs.begin(), obj_idxs.end(), obj_idx) == obj_idxs.end())
-                    obj_idxs.emplace_back(obj_idx);
-            }
-            file_membership_count += obj_idxs.size();
-            plate_objects.emplace_back(std::move(obj_idxs));
-        }
-    }
-    if (file_membership_count == 0) {
-        if (!file_plate_membership.empty())
-            BOOST_LOG_TRIVIAL(warning) << "Quick Load: file plate membership (" << file_plate_membership.size()
-                                       << " plate(s)) has no usable object for the loaded plate count ("
-                                       << plate_list.get_plate_count() << "), falling back to geometric membership";
-        plate_objects.clear();
-        for (int plate_idx = 0; plate_idx < plate_list.get_plate_count(); ++plate_idx) {
-            PartPlate*       plate = plate_list.get_plate(plate_idx);
-            std::vector<int> obj_idxs;
-            for (int obj_idx = 0; obj_idx < int(p->model.objects.size()); ++obj_idx)
-                if (plate != nullptr && plate->contain_instance(obj_idx, 0))
-                    obj_idxs.emplace_back(obj_idx);
-            plate_objects.emplace_back(std::move(obj_idxs));
-        }
-    }
-
+    // update_objects_position_when_select_preset() captures plate membership (preferring the
+    // loaded 3MF's declared <plate> entries with geometric fallback) and re-centers affected
+    // plates after the printer switch completes.
     this->update_objects_position_when_select_preset([this, &printer]() {
         if (Tab* printer_tab = wxGetApp().get_tab(Preset::TYPE_PRINTER))
             printer_tab->select_preset(printer);
@@ -7398,19 +7372,6 @@ void Plater::apply_pending_quick_load(bool keep_project_clean)
     this->on_config_change(wxGetApp().preset_bundle->full_config());
     wxGetApp().obj_list()->update_object_list_by_printer_technology();
 
-    // Model reset by plate center: the new bed places the plates somewhere else, so move the objects
-    // of every plate back to the center of their plate. This is what the sidebar preset switch does
-    // as well and it keeps the objects aligned with the plate they were loaded on.
-    const Vec3d cur_plate_pos = plate_list.get_curr_plate()->get_center_origin();
-    if (old_plate_pos.x() != cur_plate_pos.x() || old_plate_pos.y() != cur_plate_pos.y()) {
-        for (size_t plate_idx = 0; plate_idx < plate_objects.size() && int(plate_idx) < plate_list.get_plate_count(); ++plate_idx) {
-            p->view3D->select_object_from_idx(plate_objects[plate_idx]);
-            sidebar().obj_list()->update_selections();
-            p->view3D->center_selected_plate(int(plate_idx));
-        }
-        p->view3D->deselect_all();
-    }
-
     if (wxGetApp().mainframe != nullptr)
         wxGetApp().mainframe->select_tab(MainFrame::tp3DEditor);
     this->select_view_3D("3D");
@@ -7425,6 +7386,42 @@ void Plater::apply_pending_quick_load(bool keep_project_clean)
         if (wxGetApp().mainframe != nullptr)
             wxGetApp().mainframe->update_title();
     }
+}
+
+void Plater::apply_pending_post_load_actions(bool keep_project_clean)
+{
+    if (!p->pending_quick_load_printer.empty()) {
+        this->apply_pending_quick_load(keep_project_clean);
+        return;
+    }
+
+    if (!p->pending_sync_printer.empty()) {
+        const std::string printer        = std::move(p->pending_sync_printer);
+        const bool        sync_extruders = p->pending_sync_extruders;
+        p->pending_sync_printer.clear();
+        p->pending_sync_extruders = false;
+
+        BOOST_LOG_TRIVIAL(info) << "Post-load printer sync: switching printer preset to \"" << printer << "\"";
+        this->update_objects_position_when_select_preset([this, &printer]() {
+            if (Tab* printer_tab = wxGetApp().get_tab(Preset::TYPE_PRINTER))
+                printer_tab->select_preset(printer);
+            if (wxGetApp().preset_bundle != nullptr)
+                this->on_config_change(wxGetApp().preset_bundle->full_config());
+        });
+        if (sync_extruders)
+            sidebar().sync_extruder_list();
+
+        if (keep_project_clean) {
+            this->reset_project_dirty_initial_presets();
+            this->update_project_dirty_from_presets();
+            this->up_to_date(true, false);
+            if (wxGetApp().mainframe != nullptr)
+                wxGetApp().mainframe->update_title();
+        }
+        return;
+    }
+
+    p->reconcile_loaded_plate_membership(keep_project_clean);
 }
 
 // BBS: backup & restore
@@ -7467,10 +7464,13 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
 
     // Quick Load: when a printer preset is selected in the preferences, use it once the file is loaded
     // and skip the 3MF version / configuration substitution warnings.
+    pending_quick_load_printer.clear();
+    pending_quick_load_replay_filament_config = false;
+    pending_sync_printer.clear();
+    pending_sync_extruders = false;
     std::string quick_load_printer;
     const bool  quick_load = load_model && !silence && !(strategy & LoadStrategy::Restore) && get_quick_load_printer(quick_load_printer);
     if (quick_load) {
-        pending_quick_load_plate_membership.clear();
         BOOST_LOG_TRIVIAL(warning) << "Quick Load: enabled, target printer preset \"" << quick_load_printer << "\"";
     }
 
@@ -7544,10 +7544,13 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
 
         // ORCA: a new model/geometry load replaces the session's original 3MF source snapshot.
         // The cache is repopulated below only after a 3MF archive was loaded successfully.
-        if (load_model)
+        if (load_model) {
             assembly_source_cache.clear();
+            invalidate_loaded_plate_membership();
+        }
 
         Slic3r::Model model;
+        std::vector<std::vector<std::pair<int, int>>> file_plate_membership;
         // BBS: add auxiliary files related logic
         bool load_aux = strategy & LoadStrategy::LoadAuxiliary, load_old_project = false;
         if (load_model && load_config && type_3mf) {
@@ -7769,24 +7772,23 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
 
                     // plate data
                     if (plate_data.size() > 0) {
-                        if (quick_load) {
-                            // Remember the membership declared by the file. The geometric rebuild
-                            // below is only reliable while the current bed has the file's layout;
-                            // Quick Load switches to another bed afterwards and would otherwise
-                            // re-assign instances to the wrong plate (or to none of them).
-                            pending_quick_load_plate_membership.clear();
-                            pending_quick_load_plate_membership.reserve(plate_data.size());
+                        if (load_model && load_config) {
+                            // Always keep the explicit <plate> membership declared by the 3MF,
+                            // regardless of whether Quick Load is enabled. Geometric rebuilds can
+                            // assign instances to a neighbouring plate (or to none of them) when
+                            // the bed size or layout differs from the file's original printer.
+                            file_plate_membership.clear();
+                            file_plate_membership.reserve(plate_data.size());
+                            size_t membership_count = 0;
                             for (const PlateData* plate : plate_data) {
                                 const std::set<std::pair<int, int>> members(plate->objects_and_instances.begin(),
                                                                              plate->objects_and_instances.end());
-                                pending_quick_load_plate_membership.emplace_back(members.begin(), members.end());
-                            }
-                            size_t membership_count = 0;
-                            for (const auto& members : pending_quick_load_plate_membership)
                                 membership_count += members.size();
-                            BOOST_LOG_TRIVIAL(warning) << "Quick Load: keeping the file's plate membership for "
-                                                       << pending_quick_load_plate_membership.size() << " plate(s), "
-                                                       << membership_count << " object instance(s)";
+                                file_plate_membership.emplace_back(members.begin(), members.end());
+                            }
+                            BOOST_LOG_TRIVIAL(info) << "Load 3MF: captured declared plate membership for "
+                                                    << file_plate_membership.size() << " plate(s), "
+                                                    << membership_count << " object instance(s)";
                         }
                         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__ << boost::format(", import 3mf UPDATE_GCODE_RESULT \n");
                         wxString msg = wxString::Format(_L("Loading file: %s"), from_path(real_filename));
@@ -8387,6 +8389,30 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__ << boost::format(", before load_model_objects, count %1%")%model.objects.size();
             auto loaded_idxs = load_model_objects(model.objects, is_project_file);
             obj_idxs.insert(obj_idxs.end(), loaded_idxs.begin(), loaded_idxs.end());
+            if (!file_plate_membership.empty()) {
+                this->loaded_file_plate_membership.clear();
+                this->loaded_file_plate_membership.reserve(file_plate_membership.size());
+                size_t membership_count = 0;
+                for (const auto& members : file_plate_membership) {
+                    std::set<std::pair<int, int>> mapped_members;
+                    for (const auto& [local_obj_idx, inst_idx] : members) {
+                        if (local_obj_idx < 0 || size_t(local_obj_idx) >= loaded_idxs.size())
+                            continue;
+                        const int global_obj_idx = int(loaded_idxs[size_t(local_obj_idx)]);
+                        if (global_obj_idx < 0 || size_t(global_obj_idx) >= this->model.objects.size())
+                            continue;
+                        if (inst_idx < 0 || size_t(inst_idx) >= this->model.objects[global_obj_idx]->instances.size())
+                            continue;
+                        mapped_members.emplace(global_obj_idx, inst_idx);
+                    }
+                    membership_count += mapped_members.size();
+                    this->loaded_file_plate_membership.emplace_back(mapped_members.begin(), mapped_members.end());
+                }
+                this->loaded_file_object_count = this->model.objects.size();
+                BOOST_LOG_TRIVIAL(info) << "Load 3MF: mapped declared plate membership onto model for "
+                                        << this->loaded_file_plate_membership.size() << " plate(s), "
+                                        << membership_count << " object instance(s)";
+            }
 
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__ << boost::format(", finished load_model_objects");
             wxString msg = wxString::Format(_L("Loading file: %s"), from_path(real_filename));
@@ -8461,9 +8487,9 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                 sync_printer_info = wxGetApp().app_config->get("sync_after_load_file_show_flag") == "true";
                             }
                             if (sync_printer_info) {
-                                Tab *printer_tab = GUI::wxGetApp().get_tab(Preset::Type::TYPE_PRINTER);
-                                printer_tab->select_preset(machine_preset->name);
-                                if (obj->is_multi_extruders()) GUI::wxGetApp().sidebar().sync_extruder_list();
+                                dlg.Hide();
+                                this->pending_sync_printer   = machine_preset->name;
+                                this->pending_sync_extruders = obj->is_multi_extruders();
                             }
                         }
                     }
@@ -9024,6 +9050,7 @@ void Plater::priv::remove(size_t obj_idx)
 
     m_worker.cancel_all();
     model.delete_object(obj_idx);
+    invalidate_loaded_plate_membership();
     //BBS: notify partplate the instance removed
     partplate_list.notify_instance_removed(obj_idx, -1);
     update();
@@ -9059,6 +9086,7 @@ bool Plater::priv::delete_object_from_model(size_t obj_idx, bool refresh_immedia
         sidebar->obj_list()->invalidate_cut_info_for_object(obj_idx);
 
     model.delete_object(obj_idx);
+    invalidate_loaded_plate_membership();
     //BBS: notify partplate the instance removed
     partplate_list.notify_instance_removed(obj_idx, -1);
 
@@ -9075,6 +9103,7 @@ void Plater::priv::delete_all_objects_from_model()
 {
     Plater::TakeSnapshot snapshot(q, "Delete All Objects");
     assembly_source_cache.clear();
+    invalidate_loaded_plate_membership();
 
     if (view3D->is_layers_editing_enabled())
         view3D->enable_layers_editing(false);
@@ -9107,6 +9136,11 @@ void Plater::priv::reset(bool apply_presets_change)
 {
     Plater::TakeSnapshot snapshot(q, "Reset Project", UndoRedo::SnapshotType::ProjectSeparator);
     assembly_source_cache.clear();
+    invalidate_loaded_plate_membership();
+    pending_quick_load_printer.clear();
+    pending_quick_load_replay_filament_config = false;
+    pending_sync_printer.clear();
+    pending_sync_extruders = false;
 
     clear_warnings();
 
@@ -11157,24 +11191,6 @@ void Plater::priv::on_select_preset(wxCommandEvent &evt)
 
     auto idx = combo->get_filament_idx();
 
-    // BBS:Save the plate parameters before switching
-    PartPlateList& old_plate_list = this->partplate_list;
-    PartPlate* old_plate = old_plate_list.get_selected_plate();
-    Vec3d old_plate_pos = old_plate->get_center_origin();
-
-    // BBS: Save the model in the current platelist
-    std::vector<vector<int> > plate_object;
-    for (size_t i = 0; i < old_plate_list.get_plate_count(); ++i) {
-        PartPlate* plate = old_plate_list.get_plate(i);
-        std::vector<int> obj_idxs;
-        for (int obj_idx = 0; obj_idx < model.objects.size(); obj_idx++) {
-            if (plate && plate->contain_instance(obj_idx, 0)) {
-                obj_idxs.emplace_back(obj_idx);
-            }
-        }
-        plate_object.emplace_back(obj_idxs);
-    }
-
     bool flag = is_support_filament(idx);
     //! Because of The MSW and GTK version of wxBitmapComboBox derived from wxComboBox,
     //! but the OSX version derived from wxOwnerDrawnCombo.
@@ -11298,21 +11314,6 @@ void Plater::priv::on_select_preset(wxCommandEvent &evt)
      * and for SLA presets they should be deleted
      */
         wxGetApp().obj_list()->update_object_list_by_printer_technology();
-
-        // BBS:Model reset by plate center
-        PartPlateList& cur_plate_list = this->partplate_list;
-        PartPlate* cur_plate = cur_plate_list.get_curr_plate();
-        Vec3d cur_plate_pos = cur_plate->get_center_origin();
-
-        if (old_plate_pos.x() != cur_plate_pos.x() || old_plate_pos.y() != cur_plate_pos.y()) {
-            for (int i = 0; i < plate_object.size(); ++i) {
-                view3D->select_object_from_idx(plate_object[i]);
-                this->sidebar->obj_list()->update_selections();
-                view3D->center_selected_plate(i);
-            }
-
-            view3D->deselect_all();
-        }
 #if 0   // do not toggle auto calc when change printer
         // update flush matrix
         size_t filament_size = wxGetApp().plater()->get_extruder_colors_from_plater_config().size();
@@ -11773,6 +11774,7 @@ void Plater::priv::on_action_add_plate(SimpleEvent&)
     if (q != nullptr) {
         take_snapshot("add partplate");
         this->partplate_list.create_plate();
+        invalidate_loaded_plate_membership();
         int new_plate = this->partplate_list.get_plate_count() - 1;
         this->partplate_list.select_plate(new_plate);
         update();
@@ -12567,19 +12569,196 @@ void Plater::priv::init_notification_manager()
     notification_manager->init_progress_indicator();
 }
 
+void Plater::priv::invalidate_loaded_plate_membership()
+{
+    loaded_file_plate_membership.clear();
+    loaded_file_object_count = 0;
+}
+
+bool Plater::priv::has_loaded_plate_membership_mismatch()
+{
+    if (loaded_file_plate_membership.empty() ||
+        loaded_file_object_count != model.objects.size() ||
+        loaded_file_plate_membership.size() != size_t(partplate_list.get_plate_count()))
+        return false;
+
+    for (size_t plate_idx = 0; plate_idx < loaded_file_plate_membership.size(); ++plate_idx) {
+        PartPlate* plate = partplate_list.get_plate(int(plate_idx));
+        if (plate == nullptr)
+            continue;
+        for (const auto& [obj_idx, inst_idx] : loaded_file_plate_membership[plate_idx]) {
+            if (obj_idx < 0 || size_t(obj_idx) >= model.objects.size() ||
+                inst_idx < 0 || size_t(inst_idx) >= model.objects[obj_idx]->instances.size())
+                continue;
+            if (inst_idx == 0 && !plate->contain_instance(obj_idx, 0))
+                return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::vector<int>> Plater::priv::collect_plate_objects_for_recenter()
+{
+    std::vector<std::vector<int>> plate_objects;
+    const int                     plate_count = partplate_list.get_plate_count();
+    size_t                        file_membership_count = 0;
+
+    if (!loaded_file_plate_membership.empty()) {
+        if (loaded_file_object_count != model.objects.size() ||
+            loaded_file_plate_membership.size() != size_t(plate_count)) {
+            BOOST_LOG_TRIVIAL(warning) << "Plate membership: discarding stale 3MF membership ("
+                                       << loaded_file_plate_membership.size() << " plate(s), "
+                                       << loaded_file_object_count << " object(s)) for current state ("
+                                       << plate_count << " plate(s), " << model.objects.size() << " object(s))";
+            invalidate_loaded_plate_membership();
+        } else {
+            plate_objects.reserve(loaded_file_plate_membership.size());
+            for (const std::vector<std::pair<int, int>>& members : loaded_file_plate_membership) {
+                std::vector<int> obj_idxs;
+                for (const auto& [obj_idx, inst_idx] : members) {
+                    if (obj_idx < 0 || size_t(obj_idx) >= model.objects.size() ||
+                        inst_idx < 0 || size_t(inst_idx) >= model.objects[obj_idx]->instances.size())
+                        continue;
+                    // Re-centering selects whole objects through the UI. The BBS importer splits
+                    // multi-instance objects, so the file membership refers to instance 0.
+                    if (inst_idx == 0 && std::find(obj_idxs.begin(), obj_idxs.end(), obj_idx) == obj_idxs.end())
+                        obj_idxs.emplace_back(obj_idx);
+                }
+                file_membership_count += obj_idxs.size();
+                plate_objects.emplace_back(std::move(obj_idxs));
+            }
+        }
+    }
+
+    if (file_membership_count == 0) {
+        if (!loaded_file_plate_membership.empty())
+            BOOST_LOG_TRIVIAL(warning) << "Plate membership: 3MF plate membership ("
+                                       << loaded_file_plate_membership.size()
+                                       << " plate(s)) has no usable object for the loaded plate count ("
+                                       << plate_count << "), falling back to geometric membership";
+        plate_objects.clear();
+        plate_objects.reserve(plate_count);
+        for (int plate_idx = 0; plate_idx < plate_count; ++plate_idx) {
+            PartPlate*       plate = partplate_list.get_plate(plate_idx);
+            std::vector<int> obj_idxs;
+            for (int obj_idx = 0; obj_idx < int(model.objects.size()); ++obj_idx)
+                if (plate != nullptr && plate->contain_instance(obj_idx, 0))
+                    obj_idxs.emplace_back(obj_idx);
+            plate_objects.emplace_back(std::move(obj_idxs));
+        }
+    }
+
+    return plate_objects;
+}
+
+void Plater::priv::recenter_plates(const std::vector<std::vector<int>>& plate_objects)
+{
+    if (view3D == nullptr)
+        return;
+
+    struct RecenterGuard {
+        bool& flag;
+        bool  prev;
+        explicit RecenterGuard(bool& f) : flag(f), prev(f) { flag = true; }
+        ~RecenterGuard() { flag = prev; }
+    } guard(m_recentering_plates);
+
+    const int plate_count = partplate_list.get_plate_count();
+    bool      any_centered = false;
+    for (size_t plate_idx = 0; plate_idx < plate_objects.size() && int(plate_idx) < plate_count; ++plate_idx) {
+        if (plate_objects[plate_idx].empty())
+            continue;
+        std::vector<int> obj_idxs = plate_objects[plate_idx];
+        view3D->select_object_from_idx(obj_idxs);
+        sidebar->obj_list()->update_selections();
+        view3D->center_selected_plate(int(plate_idx));
+        any_centered = true;
+    }
+    if (any_centered)
+        view3D->deselect_all();
+}
+
+void Plater::priv::reconcile_loaded_plate_membership(bool keep_project_clean)
+{
+    if (model.objects.empty() || !has_loaded_plate_membership_mismatch())
+        return;
+
+    BOOST_LOG_TRIVIAL(warning) << "Plate membership: detected mismatch after load; re-centering plates using declared 3MF membership";
+    const std::vector<std::vector<int>> plate_objects = collect_plate_objects_for_recenter();
+    recenter_plates(plate_objects);
+    update();
+
+    if (keep_project_clean) {
+        q->reset_project_dirty_initial_presets();
+        q->update_project_dirty_from_presets();
+        q->up_to_date(true, false);
+        if (wxGetApp().mainframe != nullptr)
+            wxGetApp().mainframe->update_title();
+    }
+}
+
 void Plater::priv::update_objects_position_when_select_preset(const std::function<void()> &select_prest)
 {
+    if (m_updating_objects_position_for_preset) {
+        select_prest();
+        return;
+    }
+    struct UpdatePresetGuard {
+        bool& flag;
+        explicit UpdatePresetGuard(bool& f) : flag(f) { flag = true; }
+        ~UpdatePresetGuard() { flag = false; }
+    } guard(m_updating_objects_position_for_preset);
+
+    PartPlateList& cur_plate_list = this->partplate_list;
+    int            old_width = 0, old_depth = 0, old_height = 0;
+    cur_plate_list.get_plate_size(old_width, old_depth, old_height);
+
+    const int          old_plate_count = cur_plate_list.get_plate_count();
+    std::vector<Vec3d> old_plate_centers;
+    old_plate_centers.reserve(old_plate_count);
+    for (int plate_idx = 0; plate_idx < old_plate_count; ++plate_idx) {
+        PartPlate* plate = cur_plate_list.get_plate(plate_idx);
+        old_plate_centers.emplace_back(plate != nullptr ? plate->get_center_origin() : Vec3d::Zero());
+    }
+
+    const std::vector<std::vector<int>> plate_objects = collect_plate_objects_for_recenter();
+
     select_prest();
+
+    if (wxGetApp().preset_bundle != nullptr)
+        q->on_config_change(wxGetApp().preset_bundle->full_config());
 
     wxGetApp().obj_list()->update_object_list_by_printer_technology();
 
     // Re-clamp wipe tower positions to new bed boundaries after preset change
-    PartPlateList &cur_plate_list = this->partplate_list;
     for (size_t plate_id = 0; plate_id < cur_plate_list.get_plate_list().size(); ++plate_id) {
         cur_plate_list.set_default_wipe_tower_pos_for_plate(plate_id);
     }
 
     update();
+
+    int cur_width = 0, cur_depth = 0, cur_height = 0;
+    cur_plate_list.get_plate_size(cur_width, cur_depth, cur_height);
+    const int cur_plate_count = cur_plate_list.get_plate_count();
+    bool      layout_changed = (cur_width != old_width) || (cur_depth != old_depth) ||
+                               (old_plate_centers.size() != size_t(cur_plate_count));
+    if (!layout_changed) {
+        for (size_t i = 0; i < old_plate_centers.size(); ++i) {
+            PartPlate* plate = cur_plate_list.get_plate(int(i));
+            if (plate == nullptr)
+                continue;
+            const Vec3d cur_center = plate->get_center_origin();
+            if (old_plate_centers[i].x() != cur_center.x() || old_plate_centers[i].y() != cur_center.y()) {
+                layout_changed = true;
+                break;
+            }
+        }
+    }
+
+    if ((layout_changed || has_loaded_plate_membership_mismatch()) && !model.objects.empty()) {
+        recenter_plates(plate_objects);
+        update();
+    }
 }
 
 void Plater::orient()
@@ -13423,6 +13602,7 @@ void Plater::priv::undo_redo_to(std::vector<UndoRedo::Snapshot>::const_iterator 
 {
     // Make sure that no updating function calls take_snapshot until we are done.
     SuppressSnapshots snapshot_supressor(q);
+    invalidate_loaded_plate_membership();
 
     bool 				temp_snapshot_was_taken 	= this->undo_redo_stack().temp_snapshot_active();
     PrinterTechnology 	new_printer_technology 		= it_snapshot->snapshot_data.printer_technology;
@@ -15983,21 +16163,22 @@ std::vector<size_t> Plater::load_files(const std::vector<fs::path>& input_files,
     //BBS: wish to reset all plates stats item selected state when load a new file
     p->preview->get_canvas3d()->reset_select_plate_toolbar_selection();
     const std::vector<size_t> res = p->load_files(input_files, strategy, ask_multi);
-    // Quick Load: switch the printer preset only after the load action is finished, otherwise the
-    // switch moves the objects of the loaded plates by the bed difference while the plate membership
-    // of the file is not settled yet, which leaves them offset from their position in the file.
-    if (!res.empty() && !p->pending_quick_load_printer.empty()) {
+    // Apply deferred printer switches (Quick Load or connected-printer auto-sync) and reconcile
+    // 3MF declared plate membership after the load action finishes, so objects are never left
+    // misplaced when the loaded bed layout differs from the file's original printer.
+    const bool has_pending_printer_switch = !p->pending_quick_load_printer.empty() || !p->pending_sync_printer.empty();
+    const bool has_loaded_membership      = !p->loaded_file_plate_membership.empty();
+    const bool silence                    = strategy & LoadStrategy::Silence;
+    const bool show_assembly_hint         = (strategy & LoadStrategy::LoadModel) && !silence;
+    const bool run_post_load_actions      = has_pending_printer_switch || (has_loaded_membership && !silence);
+    if (!res.empty() && (run_post_load_actions || show_assembly_hint)) {
         const bool keep_project_clean = m_loading_project;
-        const bool show_assembly_hint = (strategy & LoadStrategy::LoadModel) && !(strategy & LoadStrategy::Silence);
-        CallAfter([this, keep_project_clean, show_assembly_hint]() {
-            this->apply_pending_quick_load(keep_project_clean);
+        CallAfter([this, keep_project_clean, run_post_load_actions, show_assembly_hint]() {
+            if (run_post_load_actions)
+                this->apply_pending_post_load_actions(keep_project_clean);
             if (show_assembly_hint)
                 this->show_assembly_eligibility_notification();
         });
-    } else if (!res.empty() && (strategy & LoadStrategy::LoadModel) && !(strategy & LoadStrategy::Silence)) {
-        // Let the load finish updating the scene, plate membership and notification
-        // manager before showing the bottom-right hint.
-        CallAfter([this]() { this->show_assembly_eligibility_notification(); });
     }
     return res;
 }
@@ -20684,6 +20865,7 @@ int Plater::select_plate_by_hover_id(int hover_id, bool right_click, bool isModi
         // move plate to the front
         take_snapshot("move plate to the front");
         ret = p->partplate_list.move_plate_to_index(plate_index,0);
+        p->invalidate_loaded_plate_membership();
         p->partplate_list.update_slice_context_to_current_plate(p->background_process);
         p->preview->update_gcode_result(p->partplate_list.get_current_slice_result());
         p->sidebar->obj_list()->reload_all_plates();
@@ -20709,6 +20891,7 @@ int Plater::duplicate_plate(int plate_index)
         index = p->partplate_list.get_curr_plate_index();
 
     ret = p->partplate_list.duplicate_plate(index);
+    p->invalidate_loaded_plate_membership();
 
     //need to call update
     update();
@@ -20725,6 +20908,7 @@ int Plater::delete_plate(int plate_index)
 
     take_snapshot("delete partplate");
     ret = p->partplate_list.delete_plate(index);
+    p->invalidate_loaded_plate_membership();
 
     //BBS: update the current print to the current plate
     p->partplate_list.update_slice_context_to_current_plate(p->background_process);
@@ -20905,6 +21089,16 @@ void Plater::post_process_string_object_exception(StringObjectException &err)
 void Plater::update_objects_position_when_select_preset(const std::function<void()> &select_prest)
 {
     p->update_objects_position_when_select_preset(select_prest);
+}
+
+void Plater::invalidate_loaded_plate_membership()
+{
+    p->invalidate_loaded_plate_membership();
+}
+
+bool Plater::is_recentering_plates() const
+{
+    return p->m_recentering_plates;
 }
 
 bool Plater::check_ams_status(bool is_slice_all)

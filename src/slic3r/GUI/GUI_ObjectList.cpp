@@ -1965,6 +1965,8 @@ void ObjectList::OnDrop(wxDataViewEvent &event)
         select_item(m_objects_model->ReorganizeObjects(src_obj_id, dest_obj_id));
 
         partplate_list.reload_all_objects(false, src_plate);
+        if (Plater* plater = wxGetApp().plater(); plater != nullptr)
+            plater->invalidate_loaded_plate_membership();
         changed_object(src_obj_id);
     }
     else if (m_dragged_data.type() & itVolume) {

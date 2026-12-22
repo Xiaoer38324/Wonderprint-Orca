@@ -532,7 +532,8 @@ void Selection::drop()
 void Selection::center_plate(const int plate_idx) {
 
     PartPlate* plate = wxGetApp().plater()->get_partplate_list().get_plate(plate_idx);
-
+    if (plate == nullptr || this->is_empty())
+        return;
 
     Vec3d src_pos = this->get_bounding_box().center();
     Vec3d tar_pos = plate->get_center_origin();

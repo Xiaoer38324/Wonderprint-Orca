@@ -367,6 +367,7 @@ public:
     // turn after the load action finished, so the switch can not displace the objects of the file
     // while its plates are still being set up.
     void apply_pending_quick_load(bool keep_project_clean);
+    void apply_pending_post_load_actions(bool keep_project_clean);
     int save_project(bool saveAs = false);
     //BBS download project by project id
     void import_model_id(wxString download_info);
@@ -799,7 +800,9 @@ public:
     bool show_publish_dialog(bool show = true);
     //BBS: post process string object exception strings by warning types
     void post_process_string_object_exception(StringObjectException &err);
-    void update_objects_position_when_select_preset(const std::function<void()> &select_prest);
+    void update_objects_position_when_select_preset(const std::function<void()>& select_prest);
+    void invalidate_loaded_plate_membership();
+    bool is_recentering_plates() const;
 
     bool check_ams_status(bool is_slice_all);
     // only check sync status and printer model id

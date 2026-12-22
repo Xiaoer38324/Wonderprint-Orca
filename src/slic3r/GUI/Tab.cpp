@@ -217,7 +217,18 @@ void Tab::create_preset_tab()
 
                 // select preset
                 std::string preset_name = m_presets_choice->GetString(selection).ToUTF8().data();
-                select_preset(Preset::remove_suffix_modified(preset_name));
+                const std::string clean_name = Preset::remove_suffix_modified(preset_name);
+                if (m_type == Preset::TYPE_PRINTER) {
+                    if (Plater* plater = wxGetApp().plater(); plater != nullptr) {
+                        plater->update_objects_position_when_select_preset([this, &clean_name]() {
+                            select_preset(clean_name);
+                        });
+                    } else {
+                        select_preset(clean_name);
+                    }
+                } else {
+                    select_preset(clean_name);
+                }
             }
         });
     }
