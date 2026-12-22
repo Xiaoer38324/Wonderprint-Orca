@@ -4542,6 +4542,11 @@ void MainFrame::set_grender_preview_enabled(bool enabled)
     }
 
     // Strict release order when disabling:
+    if (m_plater) {
+        if (NotificationManager* notification_manager = m_plater->get_notification_manager())
+            notification_manager->close_notification_of_type(NotificationType::ModelAssemblyEligibility);
+    }
+
     // 1. Switch away to a safe tab if user is currently viewing the Render tab
     if (m_grender_panel) {
         if (m_tabpanel->GetCurrentPage() == m_grender_panel) {

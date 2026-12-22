@@ -347,6 +347,7 @@ static constexpr const char* PATTERN_FILE_ATTR = "pattern_file";
 static constexpr const char* PATTERN_BBOX_FILE_ATTR = "pattern_bbox_file";
 static constexpr const char* OBJECT_ID_ATTR = "object_id";
 static constexpr const char* INSTANCEID_ATTR = "instance_id";
+static constexpr const char* VOLUMEID_ATTR = "volume_id";
 static constexpr const char* IDENTIFYID_ATTR = "identify_id";
 static constexpr const char* PLATERID_ATTR = "plater_id";
 static constexpr const char* PLATER_NAME_ATTR = "plater_name";
@@ -1095,6 +1096,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
         int m_current_color_group{-1};
         std::map<int, std::string> m_group_id_to_color;
+        std::map<int, Transform3d> m_assemble_volume_transforms;
 
     public:
         _BBS_3MF_Importer();
@@ -2131,6 +2133,27 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                     }
                     v->set_offset(Vec3d::Zero());
                 }
+            }
+        }
+
+        // Bambu Studio stores per-part assembly transforms on <assemble_item volume_id="0">.
+        // Compose them after the single-volume offset fold above so live_vol matches the
+        // model instances that remain in memory.
+        for (const auto& [obj_idx, vol_assemble] : m_assemble_volume_transforms) {
+            if (obj_idx < 0 || obj_idx >= int(model.objects.size()))
+                continue;
+            ModelObject* o = model.objects[obj_idx];
+            if (o == nullptr)
+                continue;
+            Transform3d vol_factor = vol_assemble;
+            if (!o->volumes.empty() && o->volumes[0] != nullptr) {
+                const Transform3d live_vol = o->volumes[0]->get_matrix();
+                if (std::fabs(live_vol.linear().determinant()) > 1e-6)
+                    vol_factor = vol_assemble * live_vol.inverse();
+            }
+            for (ModelInstance* inst : o->instances) {
+                if (inst != nullptr && inst->is_assemble_initialized())
+                    inst->set_assemble_from_transform(inst->get_assemble_transformation().get_matrix() * vol_factor);
             }
         }
 
@@ -4551,6 +4574,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
     bool _BBS_3MF_Importer::_handle_start_assemble(const char** attributes, unsigned int num_attributes)
     {
+        m_assemble_volume_transforms.clear();
         return true;
     }
 
@@ -4565,6 +4589,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         if (!m_load_model) return true;
 
         int object_id = bbs_get_attribute_value_int(attributes, num_attributes, OBJECT_ID_ATTR);
+        const char* instance_id_attr = bbs_get_attribute_value_charptr(attributes, num_attributes, INSTANCEID_ATTR);
+        const char* volume_id_attr   = bbs_get_attribute_value_charptr(attributes, num_attributes, VOLUMEID_ATTR);
         int instance_id = bbs_get_attribute_value_int(attributes, num_attributes, INSTANCEID_ATTR);
 
         IndexToPathMap::iterator index_iter = m_index_paths.find(object_id);
@@ -4581,6 +4607,13 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         object_id = object_item->second;
 
         Transform3d transform = bbs_get_transform_from_3mf_specs_string(bbs_get_attribute_value_string(attributes, num_attributes, TRANSFORM_ATTR));
+        if (instance_id_attr == nullptr && volume_id_attr != nullptr) {
+            const int volume_id = bbs_get_attribute_value_int(attributes, num_attributes, VOLUMEID_ATTR);
+            if (volume_id == 0)
+                m_assemble_volume_transforms.emplace(object_id, transform);
+            return true;
+        }
+
         Vec3d ofs2ass = bbs_get_offset_from_3mf_specs_string(bbs_get_attribute_value_string(attributes, num_attributes, OFFSET_ATTR));
         if (object_id < m_model->objects.size()) {
             if (instance_id < m_model->objects[object_id]->instances.size()) {

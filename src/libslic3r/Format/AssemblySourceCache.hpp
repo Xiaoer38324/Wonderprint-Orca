@@ -39,6 +39,10 @@ struct AssemblyAssembleItem
     std::array<double, 3>  offset     { 0.0, 0.0, 0.0 };
     bool               transform_valid { false };
     bool               offset_valid    { false };
+    bool                   has_volume_assemble       { false };
+    std::array<double, 12> raw_instance_transform    { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 };
+    std::array<double, 12> volume_assemble_transform { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 };
+    std::array<double, 12> part_matrix               { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 };
 };
 
 // A printable instance that is currently placed on a non-empty printable plate.
@@ -137,7 +141,6 @@ private:
 //   * A <build> with printable items and at least two valid, unique <assemble_item> entries.
 //   * Every current printable object maps to a printable build item and its assemble item.
 //   * Every effective assemble transform/offset is finite and its 3x3 linear part is invertible.
-//   * All assemble anchors (T - offset) form a single cluster with a 1.0 mm tolerance.
 //   * The assemble Z coordinates are not just a flattened plate layout.
 bool evaluate_assembly_eligibility(AssemblySourceCache& cache,
                                    const std::vector<AssemblyCurrentInstance>& current_instances);

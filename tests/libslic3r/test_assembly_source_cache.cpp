@@ -177,7 +177,91 @@ TEST_CASE("Assembly source cache rejects separate anchors from flat multi-plate 
 
     REQUIRE(load_cache(cache, model_xml, settings_xml));
     REQUIRE_FALSE(evaluate_assembly_eligibility(cache, current_instances({ 101, 102 })));
-    REQUIRE_THAT(cache.ineligible_reason, Catch::Matchers::ContainsSubstring("unified 3D assembly"));
+    REQUIRE_THAT(cache.ineligible_reason, Catch::Matchers::ContainsSubstring("flat plate-layout"));
+}
+
+TEST_CASE("Assembly source cache accepts 3D assemblies with separate-anchor replacement parts", "[AssemblySourceCache]")
+{
+    // Main assembly (2 parts sharing anchor (50, 50, 0)) plus a replacement part placed on the side.
+    {
+        AssemblySourceCache cache;
+        const std::string model_xml = make_model_xml(
+            build_item(2, 100.0, 100.0, 0.0) +
+            build_item(3, 120.0, 100.0, 10.0) +
+            build_item(4, 180.0, 50.0, 5.0));
+        const std::string settings_xml = make_settings_xml(
+            plate_instance(2, 0, 101) +
+            plate_instance(3, 0, 102) +
+            plate_instance(4, 0, 103),
+            assemble_item(2, 0, 50.0, 50.0, 10.0, 0.0, 0.0, 10.0) +
+            assemble_item(3, 0, 50.0, 50.0, 20.0, 0.0, 0.0, 20.0) +
+            assemble_item(4, 0, 180.0, 50.0, 5.0, 0.0, 0.0, 0.0));
+
+        REQUIRE(load_cache(cache, model_xml, settings_xml));
+        REQUIRE(evaluate_assembly_eligibility(cache, current_instances({ 101, 102, 103 })));
+        REQUIRE(cache.is_assembly_eligible);
+        REQUIRE(cache.ineligible_reason.empty());
+    }
+
+    // Two separate 3D assembly clusters at distinct anchors.
+    {
+        AssemblySourceCache cache;
+        const std::string model_xml = make_model_xml(
+            build_item(2, 100.0, 100.0, 0.0) +
+            build_item(3, 120.0, 100.0, 0.0) +
+            build_item(4, 180.0, 100.0, 0.0) +
+            build_item(5, 200.0, 100.0, 0.0));
+        const std::string settings_xml = make_settings_xml(
+            plate_instance(2, 0, 101) +
+            plate_instance(3, 0, 102) +
+            plate_instance(4, 0, 103) +
+            plate_instance(5, 0, 104),
+            assemble_item(2, 0, 50.0, 50.0, 10.0, 0.0, 0.0, 10.0) +
+            assemble_item(3, 0, 50.0, 50.0, 20.0, 0.0, 0.0, 20.0) +
+            assemble_item(4, 0, 180.0, 50.0, 10.0, 0.0, 0.0, 10.0) +
+            assemble_item(5, 0, 180.0, 50.0, 25.0, 0.0, 0.0, 25.0));
+
+        REQUIRE(load_cache(cache, model_xml, settings_xml));
+        REQUIRE(evaluate_assembly_eligibility(cache, current_instances({ 101, 102, 103, 104 })));
+        REQUIRE(cache.is_assembly_eligible);
+        REQUIRE(cache.ineligible_reason.empty());
+    }
+
+    // Zero offsets with one elevated part (assemble_z != build_z) and differing anchors.
+    {
+        AssemblySourceCache cache;
+        const std::string model_xml = make_model_xml(
+            build_item(2, 100.0, 100.0, 0.0) +
+            build_item(3, 120.0, 100.0, 0.0));
+        const std::string settings_xml = make_settings_xml(
+            plate_instance(2, 0, 101) +
+            plate_instance(3, 0, 102),
+            assemble_item(2, 0, 50.0, 50.0, 0.0, 0.0, 0.0, 0.0) +
+            assemble_item(3, 0, 180.0, 50.0, 15.0, 0.0, 0.0, 0.0));
+
+        REQUIRE(load_cache(cache, model_xml, settings_xml));
+        REQUIRE(evaluate_assembly_eligibility(cache, current_instances({ 101, 102 })));
+        REQUIRE(cache.is_assembly_eligible);
+        REQUIRE(cache.ineligible_reason.empty());
+    }
+
+    // Negative Z offset in a real 3D assembly must not be mistaken for zero.
+    {
+        AssemblySourceCache cache;
+        const std::string model_xml = make_model_xml(
+            build_item(2, 100.0, 100.0, 0.0) +
+            build_item(3, 120.0, 100.0, 0.0));
+        const std::string settings_xml = make_settings_xml(
+            plate_instance(2, 0, 101) +
+            plate_instance(3, 0, 102),
+            assemble_item(2, 0, 50.0, 50.0, 0.0, 0.0, 0.0, -10.0) +
+            assemble_item(3, 0, 180.0, 50.0, 0.0, 0.0, 0.0, 0.0));
+
+        REQUIRE(load_cache(cache, model_xml, settings_xml));
+        REQUIRE(evaluate_assembly_eligibility(cache, current_instances({ 101, 102 })));
+        REQUIRE(cache.is_assembly_eligible);
+        REQUIRE(cache.ineligible_reason.empty());
+    }
 }
 
 TEST_CASE("Assembly source cache rejects a flattened Z layout", "[AssemblySourceCache]")
@@ -623,4 +707,190 @@ TEST_CASE("Assembly source-only export keeps build and plate metadata without me
     release_PlateData_list(plates);
     boost::system::error_code ec;
     boost::filesystem::remove(archive_path, ec);
+}
+
+TEST_CASE("Assembly source cache composes Bambu volume-level assemble items", "[AssemblySourceCache]")
+{
+    auto object_with_matrix = [](int object_id, const std::string& matrix_4x4) {
+        return "  <object id=\"" + std::to_string(object_id) + "\">\n"
+               "    <part id=\"" + std::to_string(object_id - 1) + "\" subtype=\"normal_part\">\n"
+               "      <metadata key=\"matrix\" value=\"" + matrix_4x4 + "\"/>\n"
+               "    </part>\n"
+               "  </object>\n";
+    };
+    auto volume_assemble_item = [](int object_id, const std::string& transform_12) {
+        return "    <assemble_item object_id=\"" + std::to_string(object_id) + "\" volume_id=\"0\" transform=\"" +
+               transform_12 + "\"/>\n";
+    };
+
+    const std::string objects_xml =
+        object_with_matrix(32, "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1") +
+        object_with_matrix(18, "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1") +
+        object_with_matrix(22, "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1") +
+        object_with_matrix(38, "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1") +
+        object_with_matrix(42, "1 0 0 0 0 1 0 0 0 0 1 1.74 0 0 0 1");
+
+    const std::string plates_xml =
+        plate_instance(32, 0, 101) +
+        plate_instance(18, 0, 102) +
+        plate_instance(22, 0, 103) +
+        plate_instance(38, 0, 104) +
+        plate_instance(42, 0, 105);
+
+    const std::string model_xml = make_model_xml(
+        build_item(32, 0.0, 0.0, 0.0) +
+        build_item(18, 10.0, 0.0, 0.0) +
+        build_item(22, 20.0, 0.0, 0.0) +
+        build_item(38, 141.52, 0.0, 15.17) +
+        build_item(42, 40.0, 0.0, 0.0));
+
+    const std::string assemble_xml =
+        // Main model parts share instance transform (0, 0, 110) and differ in volume_id="0".
+        assemble_item(32, 0, 0.0, 0.0, 110.0, 0.0, 0.0, 0.0) +
+        volume_assemble_item(32, "1 0 0 0 1 0 0 0 1 0 0 -102.87") +
+        assemble_item(18, 0, 0.0, 0.0, 110.0, 0.0, 0.0, 0.0) +
+        volume_assemble_item(18, "1 0 0 0 1 0 0 0 1 -7.37 -21.60 -86.58") +
+        assemble_item(22, 0, 0.0, 0.0, 110.0, 0.0, 0.0, 0.0) +
+        volume_assemble_item(22, "1 0 0 0 1 0 0 0 1 0.59 -25.71 82.38") +
+        // Side replacement head with identity part matrix and volume_id="0" = identity.
+        assemble_item(38, 0, 141.52, 0.0, 15.17, 0.0, 0.0, 0.0) +
+        volume_assemble_item(38, "1 0 0 0 1 0 0 0 1 0 0 0") +
+        // Part with non-zero <part><metadata key="matrix"> Z offset (+1.74).
+        assemble_item(42, 0, 0.0, 0.0, 110.0, 0.0, 0.0, 0.0) +
+        volume_assemble_item(42, "1 0 0 0 1 0 0 0 1 0 0 1.74");
+
+    const std::string settings_xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<config>\n" + objects_xml + plates_xml + "  <assemble>\n" + assemble_xml + "  </assemble>\n</config>\n";
+
+    AssemblySourceCache cache;
+    std::string error;
+    REQUIRE(cache.load_from_raw_xml(model_xml, settings_xml, error));
+    REQUIRE(evaluate_assembly_eligibility(cache, current_instances({ 101, 102, 103, 104, 105 })));
+    REQUIRE(cache.is_assembly_eligible);
+
+    auto find_item = [&cache](int object_id) -> const AssemblyAssembleItem& {
+        for (const auto& item : cache.assemble_items()) {
+            if (item.object_id == object_id)
+                return item;
+        }
+        FAIL("assemble item not found");
+        return cache.assemble_items().front();
+    };
+
+    const auto& base = find_item(32);
+    CHECK(base.has_volume_assemble);
+    CHECK_THAT(base.transform[9], Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(base.transform[10], Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(base.transform[11], Catch::Matchers::WithinAbs(7.13, 1e-4));
+
+    const auto& shoe = find_item(18);
+    CHECK_THAT(shoe.transform[9], Catch::Matchers::WithinAbs(-7.37, 1e-4));
+    CHECK_THAT(shoe.transform[10], Catch::Matchers::WithinAbs(-21.60, 1e-4));
+    CHECK_THAT(shoe.transform[11], Catch::Matchers::WithinAbs(23.42, 1e-4));
+
+    const auto& head = find_item(22);
+    CHECK_THAT(head.transform[9], Catch::Matchers::WithinAbs(0.59, 1e-4));
+    CHECK_THAT(head.transform[10], Catch::Matchers::WithinAbs(-25.71, 1e-4));
+    CHECK_THAT(head.transform[11], Catch::Matchers::WithinAbs(192.38, 1e-4));
+
+    const auto& side_head = find_item(38);
+    CHECK_THAT(side_head.transform[9], Catch::Matchers::WithinAbs(141.52, 1e-4));
+    CHECK_THAT(side_head.transform[10], Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(side_head.transform[11], Catch::Matchers::WithinAbs(15.17, 1e-4));
+
+    const auto& floor = find_item(42);
+    CHECK_THAT(floor.transform[9], Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(floor.transform[10], Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(floor.transform[11], Catch::Matchers::WithinAbs(110.0, 1e-4));
+
+    // Verify apply_to_model uses live volume matrix (handles both folded Identity and non-Identity).
+    {
+        Model model;
+        ModelInstance* inst_base = add_assembly_instance(model, 101, Vec3d::Zero(), Vec3d::Zero(), Vec3d::Zero());
+        ModelInstance* inst_shoe = add_assembly_instance(model, 102, Vec3d::Zero(), Vec3d::Zero(), Vec3d::Zero());
+        ModelInstance* inst_head = add_assembly_instance(model, 103, Vec3d::Zero(), Vec3d::Zero(), Vec3d::Zero());
+        ModelInstance* inst_side = add_assembly_instance(model, 104, Vec3d::Zero(), Vec3d::Zero(), Vec3d::Zero());
+        ModelInstance* inst_floor = add_assembly_instance(model, 105, Vec3d(40.0, 0.0, 1.74), Vec3d::Zero(), Vec3d::Zero());
+        // Simulate a volume whose offset was folded into the instance (live_vol = Identity).
+        inst_floor->get_object()->add_volume(TriangleMesh{});
+
+        REQUIRE(cache.apply_to_model(model) == 5);
+        CHECK_THAT(inst_base->get_assemble_transformation().get_matrix()(2, 3), Catch::Matchers::WithinAbs(7.13, 1e-4));
+        CHECK_THAT(inst_shoe->get_assemble_transformation().get_matrix()(0, 3), Catch::Matchers::WithinAbs(-7.37, 1e-4));
+        CHECK_THAT(inst_shoe->get_assemble_transformation().get_matrix()(2, 3), Catch::Matchers::WithinAbs(23.42, 1e-4));
+        CHECK_THAT(inst_head->get_assemble_transformation().get_matrix()(2, 3), Catch::Matchers::WithinAbs(192.38, 1e-4));
+        CHECK_THAT(inst_side->get_assemble_transformation().get_matrix()(0, 3), Catch::Matchers::WithinAbs(141.52, 1e-4));
+        CHECK_THAT(inst_floor->get_assemble_transformation().get_matrix()(2, 3), Catch::Matchers::WithinAbs(111.74, 1e-4));
+
+        // make_snapshot_xml() live path must preserve the composed 3D assembly.
+        std::string live_snapshot;
+        REQUIRE(cache.make_snapshot_xml(model, true, live_snapshot));
+        AssemblySourceCache live_saved;
+        REQUIRE(live_saved.load_from_snapshot_xml(live_snapshot, error));
+        REQUIRE(evaluate_assembly_eligibility(live_saved, current_instances({ 101, 102, 103, 104, 105 })));
+
+        // Flatten live assembly transforms to exercise cached fallback with folded live volume.
+        for (ModelObject* obj : model.objects) {
+            for (ModelInstance* inst : obj->instances) {
+                inst->set_assemble_transformation(inst->get_transformation());
+                inst->set_offset_to_assembly(Vec3d::Zero());
+            }
+        }
+        std::string fallback_snapshot;
+        REQUIRE(cache.make_snapshot_xml(model, true, fallback_snapshot));
+        AssemblySourceCache fallback_saved;
+        REQUIRE(fallback_saved.load_from_snapshot_xml(fallback_snapshot, error));
+        REQUIRE(evaluate_assembly_eligibility(fallback_saved, current_instances({ 101, 102, 103, 104, 105 })));
+        // Item 4 is floor (object 42, identify_id 105): folded live_vol=Identity -> assemble Z = 111.74, build Z = 1.74.
+        CHECK_THAT(fallback_saved.assemble_items()[4].transform[11], Catch::Matchers::WithinAbs(111.74, 1e-4));
+        CHECK_THAT(fallback_saved.build_items()[4].transform[11], Catch::Matchers::WithinAbs(1.74, 1e-4));
+    }
+
+    // Verify apply_to_model when live volume still carries a non-identity matrix.
+    {
+        Model model;
+        ModelInstance* inst_floor = add_assembly_instance(model, 105, Vec3d(40.0, 0.0, 0.0), Vec3d::Zero(), Vec3d::Zero());
+        ModelVolume* vol = inst_floor->get_object()->add_volume(TriangleMesh{});
+        vol->set_offset(Vec3d(0.0, 0.0, 1.74));
+        REQUIRE(cache.apply_to_model(model) == 1);
+        CHECK_THAT(inst_floor->get_assemble_transformation().get_matrix()(2, 3), Catch::Matchers::WithinAbs(110.0, 1e-4));
+    }
+
+    // Order independence: volume_id="0" appearing before instance_id="0" gives identical result.
+    {
+        const std::string reversed_settings =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<config>\n" + objects_xml + plates_xml + "  <assemble>\n" +
+            volume_assemble_item(32, "1 0 0 0 1 0 0 0 1 0 0 -102.87") +
+            assemble_item(32, 0, 0.0, 0.0, 110.0, 0.0, 0.0, 0.0) +
+            volume_assemble_item(18, "1 0 0 0 1 0 0 0 1 -7.37 -21.60 -86.58") +
+            assemble_item(18, 0, 0.0, 0.0, 110.0, 0.0, 0.0, 0.0) +
+            "  </assemble>\n</config>\n";
+        AssemblySourceCache reversed_cache;
+        REQUIRE(reversed_cache.load_from_raw_xml(
+            make_model_xml(build_item(32, 0.0, 0.0, 0.0) + build_item(18, 10.0, 0.0, 0.0)),
+            reversed_settings, error));
+        REQUIRE(evaluate_assembly_eligibility(reversed_cache, current_instances({ 101, 102 })));
+        CHECK_THAT(reversed_cache.assemble_items()[0].transform[11], Catch::Matchers::WithinAbs(7.13, 1e-4));
+        CHECK_THAT(reversed_cache.assemble_items()[1].transform[11], Catch::Matchers::WithinAbs(23.42, 1e-4));
+    }
+
+    // Singular volume_id="0" transform must make assembly ineligible.
+    {
+        const std::string singular_settings =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<config>\n" + objects_xml + plates_xml + "  <assemble>\n" +
+            assemble_item(32, 0, 0.0, 0.0, 110.0, 0.0, 0.0, 0.0) +
+            volume_assemble_item(32, "0 0 0 0 0 0 0 0 1 0 0 -102.87") +
+            assemble_item(18, 0, 0.0, 0.0, 110.0, 0.0, 0.0, 0.0) +
+            volume_assemble_item(18, "1 0 0 0 1 0 0 0 1 -7.37 -21.60 -86.58") +
+            "  </assemble>\n</config>\n";
+        AssemblySourceCache singular_cache;
+        REQUIRE(singular_cache.load_from_raw_xml(
+            make_model_xml(build_item(32, 0.0, 0.0, 0.0) + build_item(18, 10.0, 0.0, 0.0)),
+            singular_settings, error));
+        REQUIRE_FALSE(evaluate_assembly_eligibility(singular_cache, current_instances({ 101, 102 })));
+        REQUIRE_THAT(singular_cache.ineligible_reason, Catch::Matchers::ContainsSubstring("singular"));
+    }
 }

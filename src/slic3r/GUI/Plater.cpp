@@ -19548,6 +19548,9 @@ AssemblySendAvailability Plater::evaluate_assembly_send_availability()
 
 void Plater::show_assembly_eligibility_notification()
 {
+    if (!wxGetApp().app_config || !wxGetApp().app_config->get_bool("enable_grender_preview"))
+        return;
+
     if (p->model.objects.empty())
         return;
 

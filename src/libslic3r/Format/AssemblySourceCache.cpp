@@ -25,7 +25,6 @@ namespace {
 constexpr const char* RELS_FILE            = "_rels/.rels";
 constexpr const char* DEFAULT_MODEL_FILE   = "3D/3dmodel.model";
 constexpr const char* MODEL_SETTINGS_FILE  = "Metadata/model_settings.config";
-constexpr double      ANCHOR_EPS_MM        = 1.0;
 constexpr double      FLAT_Z_EPS_MM        = 0.2;
 constexpr double      FLAT_OFFSET_EPS_MM   = 0.05;
 constexpr double      FLAT_Z_SPAN_MM       = 5.0;
@@ -117,6 +116,21 @@ bool parse_offset(const char* text, std::array<double, 3>& offset)
     if (text == nullptr)
         return true; // model_settings default is zero.
     return parse_double_array(text, offset.size(), offset.data());
+}
+
+bool parse_part_matrix_4x4(const char* text, std::array<double, 12>& out)
+{
+    if (text == nullptr)
+        return true; // Default is identity.
+    std::array<double, 16> m{};
+    if (!parse_double_array(text, m.size(), m.data()))
+        return false;
+    // <part><metadata key="matrix"> is stored as 4x4 row-major, while 3MF transforms
+    // use 4x3 column-major layout (out[c * 3 + r]).
+    for (size_t c = 0; c < 4; ++c)
+        for (size_t r = 0; r < 3; ++r)
+            out[c * 3 + r] = m[r * 4 + c];
+    return true;
 }
 
 bool is_printable_attr(const char* text)
@@ -290,11 +304,17 @@ struct SettingsXmlState
 {
     std::vector<AssemblyAssembleItem> assemble_items;
     std::unordered_map<int, std::pair<int, int>> identify_map;
+    std::unordered_map<int, std::pair<std::array<double, 12>, bool>> volume_assemble_map;
+    std::unordered_map<int, std::pair<std::array<double, 12>, bool>> first_part_matrices;
     std::vector<std::string> stack;
-    bool in_model_instance  { false };
-    int  model_object_id    { -1 };
-    int  model_instance_id  { -1 };
-    int  identify_id        { -1 };
+    bool in_model_instance   { false };
+    int  model_object_id     { -1 };
+    int  model_instance_id   { -1 };
+    int  identify_id         { -1 };
+    bool in_object           { false };
+    int  current_object_id   { -1 };
+    int  current_part_index  { -1 };
+    bool in_part             { false };
     std::string error;
 
     void reset_model_instance()
@@ -304,6 +324,14 @@ struct SettingsXmlState
         model_instance_id = -1;
         identify_id       = -1;
     }
+
+    void reset_object()
+    {
+        in_object          = false;
+        current_object_id  = -1;
+        current_part_index = -1;
+        in_part            = false;
+    }
 };
 
 void XMLCALL settings_start_element(void* user_data, const char* name, const char** attributes)
@@ -312,14 +340,47 @@ void XMLCALL settings_start_element(void* user_data, const char* name, const cha
     if (!state.error.empty())
         return;
 
-    if (std::strcmp(name, "assemble_item") == 0 && !state.stack.empty() && state.stack.back() == "assemble") {
-        AssemblyAssembleItem item;
-        if (parse_int_attr(xml_attr(attributes, "object_id"), item.object_id)
-            && parse_int_attr(xml_attr(attributes, "instance_id"), item.instance_id)
-            && item.object_id >= 0 && item.instance_id >= 0) {
-            item.transform_valid = parse_transform(xml_attr(attributes, "transform"), item.transform);
-            item.offset_valid    = parse_offset(xml_attr(attributes, "offset"), item.offset);
-            state.assemble_items.push_back(item);
+    if (std::strcmp(name, "object") == 0 && !state.stack.empty() && state.stack.back() == "config") {
+        state.reset_object();
+        int object_id = -1;
+        if (parse_int_attr(xml_attr(attributes, "id"), object_id) && object_id >= 0) {
+            state.in_object         = true;
+            state.current_object_id = object_id;
+        }
+    } else if (state.in_object && std::strcmp(name, "part") == 0 && !state.stack.empty() && state.stack.back() == "object") {
+        ++state.current_part_index;
+        state.in_part = true;
+    } else if (state.in_part && state.current_object_id >= 0 && state.current_part_index == 0
+               && std::strcmp(name, "metadata") == 0 && !state.stack.empty() && state.stack.back() == "part") {
+        const char* key   = xml_attr(attributes, "key");
+        const char* value = xml_attr(attributes, "value");
+        if (key != nullptr && value != nullptr && std::strcmp(key, "matrix") == 0) {
+            std::array<double, 12> part_mat{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 };
+            const bool valid = parse_part_matrix_4x4(value, part_mat);
+            state.first_part_matrices.emplace(state.current_object_id, std::make_pair(part_mat, valid));
+        }
+    } else if (std::strcmp(name, "assemble_item") == 0 && !state.stack.empty() && state.stack.back() == "assemble") {
+        const char* instance_id_attr = xml_attr(attributes, "instance_id");
+        const char* volume_id_attr   = xml_attr(attributes, "volume_id");
+        if (instance_id_attr != nullptr) {
+            AssemblyAssembleItem item;
+            if (parse_int_attr(xml_attr(attributes, "object_id"), item.object_id)
+                && parse_int_attr(instance_id_attr, item.instance_id)
+                && item.object_id >= 0 && item.instance_id >= 0) {
+                item.transform_valid = parse_transform(xml_attr(attributes, "transform"), item.transform);
+                item.offset_valid    = parse_offset(xml_attr(attributes, "offset"), item.offset);
+                state.assemble_items.push_back(item);
+            }
+        } else if (volume_id_attr != nullptr) {
+            int object_id = -1;
+            int volume_id = -1;
+            if (parse_int_attr(xml_attr(attributes, "object_id"), object_id)
+                && parse_int_attr(volume_id_attr, volume_id)
+                && object_id >= 0 && volume_id == 0) {
+                std::array<double, 12> vol_transform{ 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 };
+                const bool valid = parse_transform(xml_attr(attributes, "transform"), vol_transform);
+                state.volume_assemble_map.emplace(object_id, std::make_pair(vol_transform, valid));
+            }
         }
     } else if (std::strcmp(name, "model_instance") == 0) {
         state.reset_model_instance();
@@ -352,6 +413,10 @@ void XMLCALL settings_end_element(void* user_data, const char* name)
             state.identify_map.emplace(state.identify_id, std::make_pair(state.model_object_id, state.model_instance_id));
         }
         state.reset_model_instance();
+    } else if (std::strcmp(name, "part") == 0 && state.in_part) {
+        state.in_part = false;
+    } else if (std::strcmp(name, "object") == 0 && state.in_object) {
+        state.reset_object();
     }
 
     if (!state.stack.empty() && state.stack.back() == name)
@@ -431,6 +496,37 @@ bool parse_settings_xml(AssemblySourceCache& cache,
     if (!state.error.empty()) {
         error = state.error;
         return false;
+    }
+    // Bambu Studio stores per-part assembly transforms on <assemble_item volume_id="0">.
+    // Compose M_eff_orig = M_inst * M_vol * M_part_orig^-1 so archive-space assembly
+    // coordinates match the build transforms and part matrices.
+    for (AssemblyAssembleItem& item : state.assemble_items) {
+        const auto vol_it = state.volume_assemble_map.find(item.object_id);
+        if (vol_it == state.volume_assemble_map.end())
+            continue;
+        item.has_volume_assemble       = true;
+        item.raw_instance_transform    = item.transform;
+        item.volume_assemble_transform = vol_it->second.first;
+        if (!vol_it->second.second) {
+            item.transform_valid = false;
+            continue;
+        }
+        const auto part_it = state.first_part_matrices.find(item.object_id);
+        if (part_it != state.first_part_matrices.end()) {
+            if (!part_it->second.second) {
+                item.transform_valid = false;
+                continue;
+            }
+            item.part_matrix = part_it->second.first;
+        }
+        if (!item.transform_valid || !has_invertible_linear_part(item.part_matrix)) {
+            item.transform_valid = false;
+            continue;
+        }
+        const Transform3d m_inst = transform_from_3mf_array(item.raw_instance_transform);
+        const Transform3d m_vol  = transform_from_3mf_array(item.volume_assemble_transform);
+        const Transform3d m_part = transform_from_3mf_array(item.part_matrix);
+        item.transform = transform_to_3mf_array(m_inst * m_vol * m_part.inverse());
     }
     assemble_items = std::move(state.assemble_items);
     identify_map   = std::move(state.identify_map);
@@ -580,33 +676,6 @@ std::string resolve_main_model_path(mz_zip_archive& archive)
         path.erase(path.begin());
     return path.empty() ? DEFAULT_MODEL_FILE : path;
 }
-
-struct DisjointSet
-{
-    explicit DisjointSet(size_t size) : parent(size) {
-        for (size_t i = 0; i < size; ++i)
-            parent[i] = i;
-    }
-
-    size_t find(size_t x)
-    {
-        while (parent[x] != x) {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        return x;
-    }
-
-    void unite(size_t a, size_t b)
-    {
-        const size_t ra = find(a);
-        const size_t rb = find(b);
-        if (ra != rb)
-            parent[rb] = ra;
-    }
-
-    std::vector<size_t> parent;
-};
 
 } // namespace
 
@@ -918,6 +987,20 @@ bool AssemblySourceCache::make_snapshot_xml(const Model& model, bool use_loaded_
             record.printable          = build->printable && instance->printable;
             record.build_transform    = build->transform;
             record.assemble_transform = assemble->transform;
+            if (assemble->has_volume_assemble) {
+                const Transform3d live_vol = (!object->volumes.empty() && object->volumes[0] != nullptr)
+                                                 ? object->volumes[0]->get_matrix()
+                                                 : Transform3d::Identity();
+                if (std::fabs(live_vol.linear().determinant()) > DET_EPS) {
+                    const Transform3d live_vol_inv = live_vol.inverse();
+                    record.build_transform = transform_to_3mf_array(transform_from_3mf_array(build->transform)
+                                                                    * transform_from_3mf_array(assemble->part_matrix)
+                                                                    * live_vol_inv);
+                    record.assemble_transform = transform_to_3mf_array(
+                        transform_from_3mf_array(assemble->raw_instance_transform)
+                        * transform_from_3mf_array(assemble->volume_assemble_transform) * live_vol_inv);
+                }
+            }
             record.offset             = assemble->offset;
             cached_records.push_back(record);
         }
@@ -955,7 +1038,18 @@ std::size_t AssemblySourceCache::apply_to_model(Model& model) const
             const AssemblyAssembleItem& item = *it->second;
             if (!item.transform_valid || !item.offset_valid)
                 continue;
-            instance->set_assemble_from_transform(transform_from_3mf_array(item.transform));
+            if (item.has_volume_assemble) {
+                Transform3d effective = transform_from_3mf_array(item.raw_instance_transform)
+                                      * transform_from_3mf_array(item.volume_assemble_transform);
+                if (!object->volumes.empty() && object->volumes[0] != nullptr) {
+                    const Transform3d live_vol = object->volumes[0]->get_matrix();
+                    if (std::fabs(live_vol.linear().determinant()) > DET_EPS)
+                        effective = effective * live_vol.inverse();
+                }
+                instance->set_assemble_from_transform(effective);
+            } else {
+                instance->set_assemble_from_transform(transform_from_3mf_array(item.transform));
+            }
             instance->set_offset_to_assembly(Vec3d(item.offset[0], item.offset[1], item.offset[2]));
             ++applied;
         }
@@ -1039,10 +1133,10 @@ bool evaluate_assembly_eligibility(AssemblySourceCache& cache,
             return fail("A build/assemble transform matrix is singular.");
     }
 
-    // Anchor clustering: A = T - offset, with a 1.0 mm Euclidean tolerance.
-    DisjointSet clusters(valid_assemble_items.size());
-    std::vector<std::array<double, 3>> anchors;
-    anchors.reserve(valid_assemble_items.size());
+    // Validate that each assemble anchor (T - offset) is finite and reject flat plate-layout
+    // exports. We intentionally do not require all printable instances to share one anchor
+    // cluster because projects may include replacement parts or multiple sub-assemblies side
+    // by side.
     double min_tz = std::numeric_limits<double>::max();
     double max_tz = -std::numeric_limits<double>::max();
     size_t flat_like_count = 0;
@@ -1055,39 +1149,23 @@ bool evaluate_assembly_eligibility(AssemblySourceCache& cache,
         const double tz = item->transform[11] - item->offset[2];
         if (!std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz))
             return fail("An assemble anchor contains NaN/Inf.");
-        anchors.push_back({ tx, ty, tz });
 
         const double assemble_z = item->transform[11];
         min_tz = std::min(min_tz, assemble_z);
         max_tz = std::max(max_tz, assemble_z);
         const double build_z = build_by_key.at(std::make_pair(item->object_id, item->instance_id))->transform[11];
-        if (std::fabs(assemble_z - build_z) < FLAT_Z_EPS_MM && item->offset[2] <= FLAT_OFFSET_EPS_MM)
+        if (std::fabs(assemble_z - build_z) < FLAT_Z_EPS_MM && std::fabs(item->offset[2]) <= FLAT_OFFSET_EPS_MM)
             ++flat_like_count;
-        if (item->offset[2] > FLAT_OFFSET_EPS_MM)
+        if (std::fabs(item->offset[2]) > FLAT_OFFSET_EPS_MM)
             all_offsets_near_zero = false;
         if (std::fabs(assemble_z) > FLAT_Z_EPS_MM)
             all_assembly_z_near_zero = false;
     }
 
-    for (size_t i = 0; i < anchors.size(); ++i) {
-        for (size_t j = i + 1; j < anchors.size(); ++j) {
-            const double dx = anchors[i][0] - anchors[j][0];
-            const double dy = anchors[i][1] - anchors[j][1];
-            const double dz = anchors[i][2] - anchors[j][2];
-            if (std::sqrt(dx * dx + dy * dy + dz * dz) <= ANCHOR_EPS_MM)
-                clusters.unite(i, j);
-        }
-    }
-
-    std::set<size_t> cluster_roots;
-    for (size_t i = 0; i < anchors.size(); ++i)
-        cluster_roots.insert(clusters.find(i));
-    if (cluster_roots.size() != 1)
-        return fail("Missing a unified 3D assembly coordinate system.");
-
     const double delta_z = max_tz - min_tz;
     const double flat_ratio = static_cast<double>(flat_like_count) / static_cast<double>(valid_assemble_items.size());
-    if ((flat_ratio >= FLAT_RATIO_THRESHOLD && delta_z < FLAT_Z_SPAN_MM)
+    if (flat_like_count == valid_assemble_items.size()
+        || (flat_ratio >= FLAT_RATIO_THRESHOLD && delta_z < FLAT_Z_SPAN_MM)
         || (all_offsets_near_zero && all_assembly_z_near_zero))
         return fail("The source uses flat plate-layout coordinates instead of a 3D assembly.");
 
