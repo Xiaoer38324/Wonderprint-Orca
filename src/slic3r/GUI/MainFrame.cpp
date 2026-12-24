@@ -4634,12 +4634,13 @@ void MainFrame::send_current_gcode_to_grender()
     // their physical components while slicing. Do not send their display colours to the renderer,
     // otherwise it would treat them as extra filaments.
     const std::vector<std::string> filament_colors = m_plater->get_extruder_colors_from_plater_config(slice_res, false);
-
+    DynamicPrintConfig       fallback_cfg;
     const DynamicPrintConfig* cfg_ptr = nullptr;
     if (plate->fff_print()) {
         cfg_ptr = &plate->fff_print()->full_print_config();
     } else if (wxGetApp().preset_bundle) {
-        cfg_ptr = &wxGetApp().preset_bundle->full_config();
+        fallback_cfg = wxGetApp().preset_bundle->full_config();
+        cfg_ptr     = &fallback_cfg;
     }
 
     nlohmann::json meta;
