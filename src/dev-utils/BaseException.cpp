@@ -39,7 +39,9 @@ CBaseException::CBaseException(HANDLE hProcess, WORD wPID, LPCTSTR lpSymbolPath,
 		output_file->open(log_filename, std::ios::out | std::ios::app);
 
 		// Output app build info in crash log so we could look for the correct PDB files
-        OutputString(_T("%s\n\n"), _T(SLIC3R_APP_NAME " " SoftFever_VERSION " Build " GIT_COMMIT_HASH));
+        const std::string build_info = std::string(Slic3r::app_display_name()) + " " + Slic3r::app_softfever_version() + " Build " + Slic3r::app_git_commit();
+        textconv_helper::A2T_ build_info_t(build_info.c_str());
+        OutputString(_T("%s\n\n"), static_cast<LPCTSTR>(build_info_t));
 	}
 }
 

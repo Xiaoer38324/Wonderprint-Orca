@@ -68,12 +68,14 @@ echo Using CMake generator: %CMAKE_GENERATOR%
 
 @REM Pack deps
 if "%1"=="pack" (
-    setlocal ENABLEDELAYEDEXPANSION 
-    cd %WP%/deps/build
+    setlocal ENABLEDELAYEDEXPANSION
+    cd /d "%WP%\deps\build"
+    if errorlevel 1 goto :fail
     for /f "tokens=2-4 delims=/ " %%a in ('date /t') do set build_date=%%c%%b%%a
     echo packing deps: OrcaSlicer_dep_win64_!build_date!_vs!VS_VERSION!.zip
 
-    %WP%/tools/7z.exe a OrcaSlicer_dep_win64_!build_date!_vs!VS_VERSION!.zip OrcaSlicer_dep
+    "%WP%\tools\7z.exe" a "OrcaSlicer_dep_win64_!build_date!_vs!VS_VERSION!.zip" OrcaSlicer_dep
+    if errorlevel 1 goto :fail
     goto :done
 )
 
@@ -97,27 +99,37 @@ if "%debug%"=="ON" (
 )
 echo build type set to %build_type%
 
-setlocal DISABLEDELAYEDEXPANSION 
-cd deps
-mkdir %build_dir%
-cd %build_dir%
+setlocal DISABLEDELAYEDEXPANSION
 set "SIG_FLAG="
 if defined ORCA_UPDATER_SIG_KEY set "SIG_FLAG=-DORCA_UPDATER_SIG_KEY=%ORCA_UPDATER_SIG_KEY%"
+set "RELEASE_FLAG="
+if defined BBL_RELEASE_TO_PUBLIC set "RELEASE_FLAG=-DBBL_RELEASE_TO_PUBLIC=%BBL_RELEASE_TO_PUBLIC%"
 
 if "%1"=="slicer" (
-    GOTO :slicer
+    goto :slicer
 )
+
+cd /d "%WP%\deps"
+if errorlevel 1 goto :fail
+if not exist "%build_dir%" mkdir "%build_dir%"
+if errorlevel 1 goto :fail
+cd /d "%WP%\deps\%build_dir%"
+if errorlevel 1 goto :fail
 echo "building deps.."
 
 echo on
 REM Set minimum CMake policy to avoid <3.5 errors
 set CMAKE_POLICY_VERSION_MINIMUM=3.5
 if "%USE_NINJA%"=="1" (
-    cmake ../ -G %CMAKE_GENERATOR% -DCMAKE_BUILD_TYPE=%build_type%
+    cmake ../ -G %CMAKE_GENERATOR% -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=%build_type%
+    if errorlevel 1 goto :fail
     cmake --build . --config %build_type% --target deps
+    if errorlevel 1 goto :fail
 ) else (
-    cmake ../ -G %CMAKE_GENERATOR% -A x64 -DCMAKE_BUILD_TYPE=%build_type%
+    cmake ../ -G %CMAKE_GENERATOR% -A x64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=%build_type%
+    if errorlevel 1 goto :fail
     cmake --build . --config %build_type% --target deps -- -m
+    if errorlevel 1 goto :fail
 )
 @echo off
 
@@ -125,34 +137,72 @@ if "%1"=="deps" goto :done
 
 :slicer
 echo "building Orca Slicer..."
-cd %WP%
-mkdir %build_dir%
-cd %build_dir%
+cd /d "%WP%"
+if errorlevel 1 goto :fail
+if not exist "%build_dir%" mkdir "%build_dir%"
+if errorlevel 1 goto :fail
+cd /d "%WP%\%build_dir%"
+if errorlevel 1 goto :fail
 
 echo on
 set CMAKE_POLICY_VERSION_MINIMUM=3.5
 if "%USE_NINJA%"=="1" (
-    cmake .. -G %CMAKE_GENERATOR% -DORCA_TOOLS=ON %SIG_FLAG% -DCMAKE_BUILD_TYPE=%build_type%
-    cmake --build . --config %build_type% --target ALL_BUILD
+    cmake .. -G %CMAKE_GENERATOR% -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DORCA_TOOLS=ON %SIG_FLAG% %RELEASE_FLAG% -DCMAKE_BUILD_TYPE=%build_type%
+    if errorlevel 1 goto :fail
+    cmake --build . --config %build_type%
+    if errorlevel 1 goto :fail
 ) else (
-    cmake .. -G %CMAKE_GENERATOR% -A x64 -DORCA_TOOLS=ON %SIG_FLAG% -DCMAKE_BUILD_TYPE=%build_type%
+    cmake .. -G %CMAKE_GENERATOR% -A x64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DORCA_TOOLS=ON %SIG_FLAG% %RELEASE_FLAG% -DCMAKE_BUILD_TYPE=%build_type%
+    if errorlevel 1 goto :fail
     cmake --build . --config %build_type% --target ALL_BUILD -- -m
+    if errorlevel 1 goto :fail
 )
 @echo off
-cd ..
+cd /d "%WP%"
+if errorlevel 1 goto :fail
 call scripts/run_gettext.bat
-cd %build_dir%
+if errorlevel 1 goto :fail
+cd /d "%WP%\%build_dir%"
+if errorlevel 1 goto :fail
 cmake --build . --target install --config %build_type%
+if errorlevel 1 goto :fail
 
 :done
 @echo off
-for /f "tokens=1-3 delims=:.," %%a in ("%_START_TIME: =0%") do set /a "_start_s=(1%%a-100)*3600+(1%%b-100)*60+(1%%c-100)"
-for /f "tokens=1-3 delims=:.," %%a in ("%TIME: =0%") do set /a "_end_s=(1%%a-100)*3600+(1%%b-100)*60+(1%%c-100)"
+call :print_elapsed "Build completed"
+cd /d "%WP%"
+exit /b 0
+
+:fail
+set "_EXIT_CODE=%ERRORLEVEL%"
+if "%_EXIT_CODE%"=="0" set "_EXIT_CODE=1"
+@echo off
+call :print_elapsed "Build failed"
+echo Error: Build failed with exit code %_EXIT_CODE%
+cd /d "%WP%"
+exit /b %_EXIT_CODE%
+
+:print_elapsed
+setlocal ENABLEDELAYEDEXPANSION
+for /f "tokens=1-3 delims=:.," %%a in ("%_START_TIME: =0%") do (
+    set "_h=0%%a"
+    set "_m=0%%b"
+    set "_s=0%%c"
+    set /a "_start_s=(1!_h:~-2!-100)*3600+(1!_m:~-2!-100)*60+(1!_s:~-2!-100)"
+)
+for /f "tokens=1-3 delims=:.," %%a in ("%TIME: =0%") do (
+    set "_h=0%%a"
+    set "_m=0%%b"
+    set "_s=0%%c"
+    set /a "_end_s=(1!_h:~-2!-100)*3600+(1!_m:~-2!-100)*60+(1!_s:~-2!-100)"
+)
 set /a "_elapsed=_end_s - _start_s"
-if %_elapsed% lss 0 set /a "_elapsed+=86400"
+if !_elapsed! lss 0 set /a "_elapsed+=86400"
 set /a "_hours=_elapsed / 3600"
 set /a "_remainder=_elapsed - _hours * 3600"
 set /a "_mins=_remainder / 60"
 set /a "_secs=_remainder - _mins * 60"
 echo.
-echo Build completed in %_hours%h %_mins%m %_secs%s
+echo %~1 in !_hours!h !_mins!m !_secs!s
+endlocal
+exit /b 0

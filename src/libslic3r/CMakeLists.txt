@@ -8,6 +8,12 @@ if(NOT DEFINED ORCA_CHECK_GCODE_PLACEHOLDERS)
 endif()
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/libslic3r_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/libslic3r_version.h @ONLY)
+if(DEFINED GIT_COMMIT_HASH AND NOT "${GIT_COMMIT_HASH}" STREQUAL "")
+    set(SLIC3R_GIT_COMMIT_HASH "${GIT_COMMIT_HASH}")
+else()
+    set(SLIC3R_GIT_COMMIT_HASH "0000000")
+endif()
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/BuildBrandInfo.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/BuildBrandInfo.cpp @ONLY)
 
 if (MINGW)
     add_compile_options(-Wa,-mbig-obj)
@@ -84,6 +90,7 @@ set(lisbslic3r_sources
     Brim.cpp
     BrimEarsPoint.hpp
     Brim.hpp
+    BuildBrandInfo.hpp
     BuildVolume.cpp
     BuildVolume.hpp
     calib.cpp
@@ -508,6 +515,7 @@ endif ()
 
 add_library(libslic3r STATIC ${lisbslic3r_sources} 
     "${CMAKE_CURRENT_BINARY_DIR}/libslic3r_version.h"
+    "${CMAKE_CURRENT_BINARY_DIR}/BuildBrandInfo.cpp"
     ${OpenVDBUtils_SOURCES})
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${lisbslic3r_sources})
 
@@ -659,4 +667,6 @@ endif()
 
 if (SLIC3R_PCH AND NOT SLIC3R_SYNTAXONLY)
     add_precompiled_header(libslic3r pchheader.hpp FORCEINCLUDE)
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/BuildBrandInfo.cpp"
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 endif ()
