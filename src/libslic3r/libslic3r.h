@@ -2,10 +2,10 @@
 #define _libslic3r_h_
 
 #include "libslic3r_version.h"
-#define SLIC3R_APP_FULL_NAME "Wonderprint-Orca"
-#define GCODEVIEWER_APP_NAME "Wonderprint-Orca G-code Viewer"
-#define GCODEVIEWER_APP_KEY  "WonderprintOrcaGcodeViewer"
-#define GCODEVIEWER_BUILD_ID std::string("Wonderprint-Orca G-code Viewer-") + std::string(SLIC3R_VERSION) + std::string("-RC")
+#define SLIC3R_APP_FULL_NAME (::Slic3r::app_full_name())
+#define GCODEVIEWER_APP_NAME (::Slic3r::gcodeviewer_app_name())
+#define GCODEVIEWER_APP_KEY  (::Slic3r::gcodeviewer_app_key())
+#define GCODEVIEWER_BUILD_ID (std::string(GCODEVIEWER_APP_NAME) + "-" + std::string(SLIC3R_VERSION) + "-RC")
 
 // this needs to be included early for MSVC (listing it in Build.PL is not enough)
 #include <memory>

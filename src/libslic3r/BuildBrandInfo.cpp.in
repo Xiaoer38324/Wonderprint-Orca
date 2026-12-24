@@ -4,6 +4,9 @@ namespace Slic3r {
 
 const char* app_display_name() noexcept      { return "@SLIC3R_APP_NAME@"; }
 const char* app_key_name() noexcept          { return "@SLIC3R_APP_KEY@"; }
+const char* app_full_name() noexcept         { return "@SLIC3R_APP_FULL_NAME@"; }
+const char* gcodeviewer_app_name() noexcept  { return "@GCODEVIEWER_APP_NAME@"; }
+const char* gcodeviewer_app_key() noexcept   { return "@GCODEVIEWER_APP_KEY@"; }
 const char* app_version_string() noexcept    { return "@SLIC3R_VERSION@"; }
 const char* app_softfever_version() noexcept { return "@SoftFever_VERSION@"; }
 const char* app_build_id() noexcept          { return "@SLIC3R_BUILD_ID@"; }

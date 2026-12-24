@@ -1214,7 +1214,7 @@ int CLI::run(int argc, char **argv)
     } catch (const std::runtime_error& ex) {
         std::string caption = std::string(SLIC3R_APP_FULL_NAME) + " Error";
         std::string text = std::string("boost::nowide::nowide_filesystem Failed!\n") + (
-        	SLIC3R_APP_FULL_NAME " will now terminate.\n\n") + ex.what();
+        	std::string(SLIC3R_APP_FULL_NAME) + " will now terminate.\n\n") + ex.what();
     #if defined(_WIN32) && defined(SLIC3R_GUI)
         if (m_actions.empty())
         	// Empty actions means Slicer is executed in the GUI mode. Show a GUI message.
