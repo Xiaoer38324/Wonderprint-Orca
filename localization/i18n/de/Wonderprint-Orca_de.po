@@ -23547,6 +23547,13 @@ msgstr "Schalten Sie experimentelle Funktionen um, konfigurieren Sie "
 msgid "Send All to Render"
 msgstr "Alles zum Rendern senden"
 
+msgid "New Features"
+msgstr "Neue Funktionen"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Auf der Registerkarte „Neue Funktionen“ sind keine Parameter "
+"konfiguriert."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Wenn Sie Wonderprint-Orca Beta ausprobieren möchten, können Sie hier "

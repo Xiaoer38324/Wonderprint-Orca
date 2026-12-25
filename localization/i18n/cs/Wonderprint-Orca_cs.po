@@ -22767,6 +22767,12 @@ msgstr "Přepínejte experimentální funkce, konfigurujte parametry simulované
 msgid "Send All to Render"
 msgstr "Odeslat vše do Renderu"
 
+msgid "New Features"
+msgstr "Nové funkce"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Na kartě Nové funkce nejsou nakonfigurovány žádné parametry."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Pokud chcete vyzkoušet Wonderprint-Orca Beta, klikněte zde"
 

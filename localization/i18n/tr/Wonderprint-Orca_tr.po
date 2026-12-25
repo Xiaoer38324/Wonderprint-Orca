@@ -23100,6 +23100,12 @@ msgstr "Deneysel özellikleri değiştirin, sahte sunucu parametrelerini "
 msgid "Send All to Render"
 msgstr "Tümünü Render'a Gönder"
 
+msgid "New Features"
+msgstr "Yeni Özellikler"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Yeni Özellikler sekmesinde parametre yapılandırılmadı."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta’yı denemek isterseniz tıklayabilirsiniz"
 

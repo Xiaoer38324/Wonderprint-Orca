@@ -20342,6 +20342,12 @@ msgstr "Toggle experimental features, configure mock server parameters, and "
 msgid "Send All to Render"
 msgstr "Send All to Render"
 
+msgid "New Features"
+msgstr "New Features"
+
+msgid "No parameters configured in New Features tab."
+msgstr "No parameters configured in New Features tab."
+
 #~ msgid "Wonderprint-Orca is based on OrcaSlicer, PrusaSlicer and BambuStudio"
 #~ msgstr ""
 #~ "Wonderprint-Orca is based on OrcaSlicer, PrusaSlicer and BambuStudio"

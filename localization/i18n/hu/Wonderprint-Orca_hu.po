@@ -23262,6 +23262,12 @@ msgstr "Váltsa át a kísérleti funkciókat, konfigurálja a hamis "
 msgid "Send All to Render"
 msgstr "Az összes elküldése a renderelésre"
 
+msgid "New Features"
+msgstr "Új funkciók"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Nincsenek paraméterek konfigurálva az Új funkciók fülön."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Ha kipróbálnád az Wonderprint-Orca Béta verzióját, kattints ide:"
 

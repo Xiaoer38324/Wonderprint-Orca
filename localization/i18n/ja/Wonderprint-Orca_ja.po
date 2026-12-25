@@ -18262,6 +18262,12 @@ msgstr "実験的機能を切り替え、モックサーバーパラメータを
 msgid "Send All to Render"
 msgstr "すべてをレンダリングに送信"
 
+msgid "New Features"
+msgstr "新機能"
+
+msgid "No parameters configured in New Features tab."
+msgstr "新規機能タブにパラメータが設定されていません。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orcaベータ版を試したい場合は、クリックして"
 

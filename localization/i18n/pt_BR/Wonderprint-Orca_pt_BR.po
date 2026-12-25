@@ -23358,6 +23358,12 @@ msgstr "Alterne recursos experimentais, configure parâmetros de servidor "
 msgid "Send All to Render"
 msgstr "Enviar tudo para renderizar"
 
+msgid "New Features"
+msgstr "Novos Recursos"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Nenhum parâmetro configurado na aba Novos Recursos."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Se você gostaria de testar o Wonderprint-Orca Beta, clique para"
 

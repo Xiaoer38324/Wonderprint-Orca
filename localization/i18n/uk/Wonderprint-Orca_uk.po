@@ -22317,6 +22317,12 @@ msgstr "Перемикайте експериментальні функції, 
 msgid "Send All to Render"
 msgstr "Надіслати все для візуалізації"
 
+msgid "New Features"
+msgstr "Нові функції"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Параметри не налаштовані на вкладці Нові функції."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Якщо ви хочете спробувати бета-версію Wonderprint-Orca, ви можете "

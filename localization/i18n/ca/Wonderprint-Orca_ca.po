@@ -23433,6 +23433,12 @@ msgstr "Commuteu les funcions experimentals, configureu els paràmetres del "
 msgid "Send All to Render"
 msgstr "Envia-ho tot per renderitzar"
 
+msgid "New Features"
+msgstr "Novetats"
+
+msgid "No parameters configured in New Features tab."
+msgstr "No s'ha configurat cap paràmetre a la pestanya Noves funcions."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si voleu provar Wonderprint-Orca Beta, podeu fer clic a"
 

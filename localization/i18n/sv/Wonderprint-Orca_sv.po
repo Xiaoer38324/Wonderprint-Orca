@@ -22898,6 +22898,12 @@ msgstr "Växla experimentella funktioner, konfigurera skenserverparametrar och "
 msgid "Send All to Render"
 msgstr "Skicka alla till Render"
 
+msgid "New Features"
+msgstr "Nya funktioner"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Inga parametrar konfigurerade i fliken Nya funktioner."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

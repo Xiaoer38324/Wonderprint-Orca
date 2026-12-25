@@ -23116,6 +23116,12 @@ msgstr "Perjungti eksperimentines funkcijas, konfigūruoti netikrus serverio "
 msgid "Send All to Render"
 msgstr "Siųsti viską į Render"
 
+msgid "New Features"
+msgstr "Naujos funkcijos"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Naujų funkcijų skirtuke parametrai nėra sukonfigūruoti."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Jei norite pabandyti Wonderprint-Orca Beta, turėtumėte spustelėti"
 

@@ -23124,6 +23124,12 @@ msgstr "Schakel experimentele functies in, configureer nepserverparameters en "
 msgid "Send All to Render"
 msgstr "Alles verzenden om te renderen"
 
+msgid "New Features"
+msgstr "Nieuwe functies"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Geen parameters geconfigureerd in het tabblad Nieuwe Functies."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "If you would like to try Wonderprint-Orca Beta, you may click to"
 

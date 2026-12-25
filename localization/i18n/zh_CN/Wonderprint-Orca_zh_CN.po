@@ -21189,7 +21189,7 @@ msgid "Failed to initialize the embedded WebView runtime for GRender."
 msgstr "初始化 GRender 内嵌 WebView 运行时失败。"
 
 msgid "Developer Panel"
-msgstr "开发者小组"
+msgstr "开发者面板"
 
 msgid "Toggle experimental features, configure mock server parameters, and "
 "view nozzle info and status. Modify with caution."
@@ -21203,6 +21203,12 @@ msgstr "该模型支持拼装。"
 
 msgid "This model does not support assembly."
 msgstr "该模型暂不支持拼装。"
+
+msgid "New Features"
+msgstr "新功能"
+
+msgid "No parameters configured in New Features tab."
+msgstr "新功能选项卡中未配置任何参数。"
 
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想尝试Wonderprint-Orca Beta，您可以点击"

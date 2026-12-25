@@ -21339,6 +21339,12 @@ msgstr "此模型支援拼裝。"
 msgid "This model does not support assembly."
 msgstr "此模型暫不支援拼裝。"
 
+msgid "New Features"
+msgstr "新功能"
+
+msgid "No parameters configured in New Features tab."
+msgstr "新功能標籤中未設定任何參數。"
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "如果您想嘗試 Wonderprint-Orca 測試版，可以點擊以下載到"
 

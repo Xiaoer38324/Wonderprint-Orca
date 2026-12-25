@@ -22369,6 +22369,12 @@ msgstr "Przełączaj funkcje eksperymentalne, konfiguruj parametry serwera "
 msgid "Send All to Render"
 msgstr "Wyślij wszystko do renderowania"
 
+msgid "New Features"
+msgstr "Nowe funkcje"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Brak konfigurowanych parametrów na karcie Nowe funkcje."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Jeśli chciałbyś wypróbować Wonderprint-Orca Beta, możesz kliknąć tutaj."

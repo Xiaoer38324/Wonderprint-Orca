@@ -1971,13 +1971,13 @@ void PreferencesDialog::create_items()
     sizer_page->Add(g_sizer, 0, wxEXPAND);
 
     //////////////////////////
-    //// WONDERMAKER TAB
+    //// NEW FEATURES TAB
     /////////////////////////////////////
-    m_pref_tabs->AppendItem(_L("Wondermaker"));
+    m_pref_tabs->AppendItem(_L("New Features"));
     if (m_wondermaker_visible_count == 0) {
         auto *empty_sizer = new wxBoxSizer(wxHORIZONTAL);
         empty_sizer->AddSpacer(FromDIP(DESIGN_LEFT_MARGIN));
-        auto *empty_label = new wxStaticText(m_parent, wxID_ANY, _L("No parameters configured in Wondermaker tab."));
+        auto *empty_label = new wxStaticText(m_parent, wxID_ANY, _L("No parameters configured in New Features tab."));
         empty_label->SetForegroundColour(DESIGN_GRAY600_COLOR);
         empty_label->SetFont(::Label::Body_14);
         empty_sizer->Add(empty_label, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM, FromDIP(6));

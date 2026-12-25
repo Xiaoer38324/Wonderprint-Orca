@@ -21696,6 +21696,12 @@ msgstr "실험적 기능을 전환하고, 모의 서버 매개변수를 구성�
 msgid "Send All to Render"
 msgstr "모두 렌더링으로 보내기"
 
+msgid "New Features"
+msgstr "신규 기능"
+
+msgid "No parameters configured in New Features tab."
+msgstr "새 기능 탭에 매개변수가 설정되어 있지 않습니다."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta를 사용해 보려면 다음을 클릭하세요"
 

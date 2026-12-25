@@ -22653,6 +22653,12 @@ msgstr "Chuyển đổi các tính năng thử nghiệm, định cấu hình cá
 msgid "Send All to Render"
 msgstr "Gửi tất cả để kết xuất"
 
+msgid "New Features"
+msgstr "Tính năng mới"
+
+msgid "No parameters configured in New Features tab."
+msgstr "Không có tham số nào được cấu hình trong tab Tính năng Mới."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Nếu bạn muốn dùng thử Wonderprint-Orca Beta, bạn có thể nhấp để"
 
