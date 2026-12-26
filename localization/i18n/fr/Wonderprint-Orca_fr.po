@@ -23796,6 +23796,12 @@ msgstr "Nouvelles fonctionnalités"
 msgid "No parameters configured in New Features tab."
 msgstr "Aucun paramètre configuré dans l’onglet Nouvelles fonctionnalités."
 
+msgid "Preheat before toolchange"
+msgstr "Préchauffage avant changement d'outil"
+
+msgid "For multi-extruder printers, park the current toolhead and wait for the next extruder to reach printing temperature (M109) before picking up the next tool (Tn). Disable to heat after toolchange."
+msgstr "Pour les imprimantes multi-extrudeurs, gare la tête d'impression actuelle et attend que l'extrudeur suivant atteigne la température d'impression (M109) avant de prendre l'outil suivant (Tn). Désactivez pour chauffer après le changement d'outil."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr ""
 #~ "Si vous souhaitez essayer Wonderprint-Orca Beta, vous pouvez cliquer sur"

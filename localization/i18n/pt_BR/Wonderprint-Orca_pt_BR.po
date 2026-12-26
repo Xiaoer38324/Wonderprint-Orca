@@ -23364,6 +23364,12 @@ msgstr "Novos Recursos"
 msgid "No parameters configured in New Features tab."
 msgstr "Nenhum parâmetro configurado na aba Novos Recursos."
 
+msgid "Preheat before toolchange"
+msgstr "Pré-aquecer antes da troca de ferramenta"
+
+msgid "For multi-extruder printers, park the current toolhead and wait for the next extruder to reach printing temperature (M109) before picking up the next tool (Tn). Disable to heat after toolchange."
+msgstr "Para impressoras com múltiplos extrusores, estaciona o cabeçote atual e aguarda o próximo extrusor atingir a temperatura de impressão (M109) antes de pegar a próxima ferramenta (Tn). Desative para aquecer após a troca de ferramenta."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Se você gostaria de testar o Wonderprint-Orca Beta, clique para"
 

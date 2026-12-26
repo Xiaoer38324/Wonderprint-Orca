@@ -21702,6 +21702,12 @@ msgstr "신규 기능"
 msgid "No parameters configured in New Features tab."
 msgstr "새 기능 탭에 매개변수가 설정되어 있지 않습니다."
 
+msgid "Preheat before toolchange"
+msgstr "도구 변경 전 예열"
+
+msgid "For multi-extruder printers, park the current toolhead and wait for the next extruder to reach printing temperature (M109) before picking up the next tool (Tn). Disable to heat after toolchange."
+msgstr "다중 익스트루더 프린터에서 다음 도구 (Tn) 를 픽업하기 전에 현재 툴헤드를 파킹하고 다음 익스트루더가 출력 온도 (M109) 에 도달할 때까지 기다립니다. 비활성화하면 도구 변경 후에 가열합니다."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta를 사용해 보려면 다음을 클릭하세요"
 

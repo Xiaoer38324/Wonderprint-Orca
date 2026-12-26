@@ -23439,6 +23439,12 @@ msgstr "Novetats"
 msgid "No parameters configured in New Features tab."
 msgstr "No s'ha configurat cap paràmetre a la pestanya Noves funcions."
 
+msgid "Preheat before toolchange"
+msgstr "Preescalfament abans del canvi d'eina"
+
+msgid "For multi-extruder printers, park the current toolhead and wait for the next extruder to reach printing temperature (M109) before picking up the next tool (Tn). Disable to heat after toolchange."
+msgstr "Per a impressores amb múltiples extrusors, aparca el capçal actual i espera que el següent extrusor arribi a la temperatura d'impressió (M109) abans d'agafar la següent eina (Tn). Desactiva-ho per escalfar després del canvi d'eina."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Si voleu provar Wonderprint-Orca Beta, podeu fer clic a"
 

@@ -772,11 +772,14 @@ public:
             return boost::iequals(curr_cmd, "G28") || boost::iequals(curr_cmd, "G29") || boost::iequals(curr_cmd, "PRINT_START") ||
                    boost::iequals(curr_cmd, "START_PRINT");
         };
-        assert(!m_lines.empty());
+        if (m_lines.empty() || backtrace.steps <= 0)
+            return;
         const float time_step           = backtrace.time_step();
         size_t      rev_it_dist         = 0;    // distance from the end of the cache of the starting point of the backtrace
         float       last_time_insertion = 0.0f; // used to avoid inserting two lines at the same time
         for (int i = 0; i < backtrace.steps; ++i) {
+            if (rev_it_dist >= m_lines.size())
+                break;
             const float backtrace_time_i = (i + 1) * time_step;
             const float time_threshold_i = m_times[Normal] - backtrace_time_i;
             auto        rev_it           = m_lines.rbegin() + rev_it_dist;
@@ -803,14 +806,20 @@ public:
                 if (!m_machines[Stealth].g1_times_cache.empty())
                     time_diffs.push_back(m_times[Stealth] - rev_it->times[Stealth]);
                 const std::string out_line = line_inserter(i + 1, time_diffs);
-                rev_it_dist                = std::distance(m_lines.rbegin(), rev_it) + 1;
+                const size_t lines_after_insert = static_cast<size_t>(std::distance(m_lines.rbegin(), rev_it));
+                rev_it_dist                     = lines_after_insert + 1;
                 m_lines.insert(rev_it.base(), {out_line, rev_it->times});
 #ifndef NDEBUG
                 m_statistics.add_line(out_line.length());
 #endif // NDEBUG
                 m_size += out_line.length();
                 // synchronize gcode lines map
-                for (auto map_it = m_gcode_lines_map.rbegin(); map_it != m_gcode_lines_map.rbegin() + rev_it_dist - 1; ++map_it) {
+                const size_t shift_threshold = (m_added_lines_counter > lines_after_insert) ? (m_added_lines_counter - lines_after_insert) : 0;
+                for (auto map_it = m_gcode_lines_map.rbegin(); map_it != m_gcode_lines_map.rend(); ++map_it) {
+                    if (map_it->second == 0)
+                        continue;
+                    if (map_it->second <= shift_threshold)
+                        break;
                     ++map_it->second;
                 }
 
@@ -831,7 +840,7 @@ public:
         std::string out_string;
         if (!m_lines.empty()) {
             if (m_write_type == EWriteType::ByTime) {
-                while (m_lines.front().times[Normal] < m_times[Normal] - backtrace_time) {
+                while (!m_lines.empty() && m_lines.front().times[Normal] < m_times[Normal] - backtrace_time) {
                     const LineData& data = m_lines.front();
                     out_string += data.line;
                     m_size -= data.line.length();
@@ -1242,9 +1251,11 @@ void GCodeProcessor::run_post_process()
         }
         if (cmd.size() >= 2) {
             if (tool_number != -1) {
+                if (m_filament_nozzle_temp.empty())
+                    return;
                 if (tool_number < 0 || (int)m_filament_nozzle_temp.size() <= tool_number) {
                     // found an invalid value, clamp it to a valid one
-                    tool_number = std::clamp<int>(0, m_filament_nozzle_temp.size() - 1, tool_number);
+                    tool_number = std::clamp<int>(tool_number, 0, static_cast<int>(m_filament_nozzle_temp.size()) - 1);
                     // emit warning
                     std::string warning = "GCode Post-Processor encountered an invalid toolchange, maybe from a custom gcode:";
                     warning += "\n> ";

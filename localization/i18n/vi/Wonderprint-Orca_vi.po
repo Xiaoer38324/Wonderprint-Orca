@@ -22659,6 +22659,12 @@ msgstr "Tính năng mới"
 msgid "No parameters configured in New Features tab."
 msgstr "Không có tham số nào được cấu hình trong tab Tính năng Mới."
 
+msgid "Preheat before toolchange"
+msgstr "Làm nóng trước khi đổi đầu phun"
+
+msgid "For multi-extruder printers, park the current toolhead and wait for the next extruder to reach printing temperature (M109) before picking up the next tool (Tn). Disable to heat after toolchange."
+msgstr "Đối với máy in nhiều đầu đùn, đỗ đầu công cụ hiện tại và chờ đầu đùn tiếp theo đạt nhiệt độ in (M109) trước khi lấy đầu công cụ tiếp theo (Tn). Tắt để làm nóng sau khi đổi đầu phun."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Nếu bạn muốn dùng thử Wonderprint-Orca Beta, bạn có thể nhấp để"
 

@@ -23106,6 +23106,12 @@ msgstr "Yeni Özellikler"
 msgid "No parameters configured in New Features tab."
 msgstr "Yeni Özellikler sekmesinde parametre yapılandırılmadı."
 
+msgid "Preheat before toolchange"
+msgstr "Takım değişiminden önce ön ısıtma"
+
+msgid "For multi-extruder printers, park the current toolhead and wait for the next extruder to reach printing temperature (M109) before picking up the next tool (Tn). Disable to heat after toolchange."
+msgstr "Çoklu ekstrüderli yazıcılarda, bir sonraki takımı (Tn) almadan önce mevcut takım kafasını park eder ve sonraki ekstrüderin baskı sıcaklığına (M109) ulaşmasını bekler. Takım değişiminden sonra ısıtmak için devre dışı bırakın."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Wonderprint-Orca Beta’yı denemek isterseniz tıklayabilirsiniz"
 

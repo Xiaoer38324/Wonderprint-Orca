@@ -5864,6 +5864,13 @@ void PrintConfigDef::init_fff_params()
     def->mode = comDevelop;
     def->set_default_value(new ConfigOptionInt(1));
 
+    def = this->add("preheat_before_toolchange", coBool);
+    def->label = L("Preheat before toolchange");
+    def->tooltip = L("For multi-extruder printers, park the current toolhead and wait for the next extruder to reach printing temperature (M109) before picking up the next tool (Tn). "
+                     "Disable to heat after toolchange.");
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionBool(true));
+
 
     def = this->add("file_start_gcode", coString);
     def->label = L("File header G-code");

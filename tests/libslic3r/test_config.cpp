@@ -375,3 +375,36 @@ TEST_CASE("Legacy Local-Z height bound options are ignored on load", "[Config]")
     REQUIRE_NOTHROW(cfg.set_deserialize("mixed_filament_safe_local_layer_height", "0", ctx));
     REQUIRE(cfg.opt_float("mixed_filament_safe_local_layer_height") == Catch::Approx(0.0));
 }
+
+TEST_CASE("preheat_before_toolchange option defaults, mode, preset, and deserialization", "[Config]")
+{
+    const ConfigOptionDef *def = print_config_def.get("preheat_before_toolchange");
+    REQUIRE(def != nullptr);
+    REQUIRE(def->type == coBool);
+    REQUIRE(def->mode == comSimple);
+    REQUIRE(def->default_value.get() != nullptr);
+    const auto *default_bool = dynamic_cast<const ConfigOptionBool *>(def->default_value.get());
+    REQUIRE(default_bool != nullptr);
+    REQUIRE(default_bool->value == true);
+
+    REQUIRE(FullPrintConfig::defaults().preheat_before_toolchange.value == true);
+
+    const std::vector<std::string> &print_opts = Preset::print_options();
+    bool found_in_preset = false;
+    for (const std::string &opt : print_opts) {
+        if (opt == "preheat_before_toolchange") {
+            found_in_preset = true;
+            break;
+        }
+    }
+    REQUIRE(found_in_preset);
+
+    DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+    REQUIRE(cfg.opt_bool("preheat_before_toolchange") == true);
+
+    ConfigSubstitutionContext ctx(ForwardCompatibilitySubstitutionRule::Disable);
+    REQUIRE_NOTHROW(cfg.set_deserialize("preheat_before_toolchange", "0", ctx));
+    REQUIRE(cfg.opt_bool("preheat_before_toolchange") == false);
+    REQUIRE_NOTHROW(cfg.set_deserialize("preheat_before_toolchange", "1", ctx));
+    REQUIRE(cfg.opt_bool("preheat_before_toolchange") == true);
+}

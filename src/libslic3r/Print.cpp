@@ -191,6 +191,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "standby_temperature_delta",
         "preheat_time",
         "preheat_steps",
+        "preheat_before_toolchange",
         "machine_start_gcode",
         "filament_start_gcode",
         "change_filament_gcode",

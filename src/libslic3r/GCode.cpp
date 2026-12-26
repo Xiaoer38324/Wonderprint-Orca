@@ -259,7 +259,8 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
     // Multi-toolhead (independent extruders) pre-toolchange park & heat helpers.
     static bool is_multi_toolhead_park_enabled(const FullPrintConfig &config, bool is_bbl_printer)
     {
-        return config.nozzle_diameter.size() > 1 &&
+        return config.preheat_before_toolchange.value &&
+               config.nozzle_diameter.size() > 1 &&
                !config.single_extruder_multi_material.value &&
                !config.manual_filament_change.value &&
                !is_bbl_printer;

@@ -22773,6 +22773,12 @@ msgstr "Nové funkce"
 msgid "No parameters configured in New Features tab."
 msgstr "Na kartě Nové funkce nejsou nakonfigurovány žádné parametry."
 
+msgid "Preheat before toolchange"
+msgstr "Předehřev před výměnou nástroje"
+
+msgid "For multi-extruder printers, park the current toolhead and wait for the next extruder to reach printing temperature (M109) before picking up the next tool (Tn). Disable to heat after toolchange."
+msgstr "U tiskáren s více extrudery zaparkuje aktuální tiskovou hlavu a před uchopením dalšího nástroje (Tn) počká, až další extruder dosáhne tiskové teploty (M109). Zakázáním se ohřev provede až po výměně nástroje."
+
 #~ msgid "If you would like to try Wonderprint-Orca Beta, you may click to"
 #~ msgstr "Pokud chcete vyzkoušet Wonderprint-Orca Beta, klikněte zde"
 

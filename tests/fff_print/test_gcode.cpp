@@ -707,3 +707,261 @@ SCENARIO("Exported G-code total_layer_count matches actual emitted layers when m
         verify_exported_layer_counts(seq_cfg, model, true);
     }
 }
+
+TEST_CASE("preheat_before_toolchange gates PARK_CURRENT_TOOL and pre-Tn M109 injection", "[GCode]")
+{
+    auto make_base_config = [](bool multi_extruder, bool preheat_before_toolchange) {
+        const unsigned int count = multi_extruder ? 2u : 1u;
+        DynamicPrintConfig cfg;
+        cfg.apply_only(FullPrintConfig::defaults(), FullPrintConfig::defaults().keys());
+        for (const auto &kvp : print_config_def.options)
+            if (kvp.second.shortcut.empty())
+                cfg.option(kvp.first, true);
+        cfg.set_num_extruders(count);
+        cfg.set_num_filaments(count);
+        cfg.set_deserialize_strict({
+            { "printer_technology",             "FFF" },
+            { "gcode_flavor",                   "klipper" },
+            { "printer_variant",                "0.4" },
+            { "file_start_gcode",               "" },
+            { "machine_start_gcode",            "" },
+            { "machine_end_gcode",              "" },
+            { "before_layer_change_gcode",      "" },
+            { "layer_change_gcode",             "" },
+            { "change_filament_gcode",          "" },
+            { "initial_layer_print_height",     0.2 },
+            { "layer_height",                   0.2 },
+            { "enable_prime_tower",             false },
+            { "single_extruder_multi_material", false },
+            { "manual_filament_change",         false },
+            { "ooze_prevention",                true },
+            { "standby_temperature_delta",      -20 },
+            { "preheat_time",                   0.0 },
+            { "preheat_before_toolchange",      preheat_before_toolchange ? "1" : "0" },
+            { "use_relative_e_distances",       true },
+            { "brim_width",                     0.0 },
+            { "skirt_loops",                    0 },
+            { "extruder_clearance_radius",      20.0 },
+            { "extruder_clearance_height_to_rod", 20.0 }
+        });
+        cfg.option<ConfigOptionPoints>("printable_area", true)->values = {{0., 0.}, {250., 0.}, {250., 250.}, {0., 250.}};
+        if (multi_extruder) {
+            cfg.option<ConfigOptionFloats>("nozzle_diameter", true)->values                   = {0.4, 0.4};
+            cfg.option<ConfigOptionFloats>("min_layer_height", true)->values                  = {0.08, 0.08};
+            cfg.option<ConfigOptionFloats>("max_layer_height", true)->values                  = {0.28, 0.28};
+            cfg.option<ConfigOptionFloats>("retraction_length", true)->values                 = {0.8, 0.8};
+            cfg.option<ConfigOptionBools>("retract_when_changing_layer", true)->values        = {true, true};
+            cfg.option<ConfigOptionFloats>("z_hop", true)->values                             = {0.4, 0.4};
+            cfg.option<ConfigOptionFloats>("filament_diameter", true)->values                 = {1.75, 1.75};
+            cfg.option<ConfigOptionFloats>("filament_density", true)->values                  = {1.26, 1.26};
+            cfg.option<ConfigOptionStrings>("filament_colour", true)->values                  = {"#FFFFFF", "#FF0000"};
+            cfg.option<ConfigOptionStrings>("filament_type", true)->values                    = {"PLA", "PLA"};
+            cfg.option<ConfigOptionBools>("filament_soluble", true)->values                   = {false, false};
+            cfg.option<ConfigOptionFloats>("filament_max_volumetric_speed", true)->values     = {15.0, 15.0};
+            cfg.option<ConfigOptionFloats>("filament_minimal_purge_on_wipe_tower", true)->values = {15.0, 15.0};
+            cfg.option<ConfigOptionInts>("nozzle_temperature", true)->values                  = {210, 215};
+            cfg.option<ConfigOptionInts>("nozzle_temperature_initial_layer", true)->values    = {210, 215};
+            cfg.option<ConfigOptionInts>("nozzle_temperature_range_high", true)->values       = {240, 240};
+            cfg.option<ConfigOptionInts>("filament_adhesiveness_category", true)->values      = {0, 0};
+            cfg.option<ConfigOptionFloats>("pressure_advance", true)->values                  = {0.0, 0.0};
+            cfg.option<ConfigOptionBools>("enable_pressure_advance", true)->values            = {false, false};
+            cfg.option<ConfigOptionInts>("idle_temperature", true)->values                    = {0, 0};
+            cfg.option<ConfigOptionStrings>("filament_start_gcode", true)->values             = {"", ""};
+            cfg.option<ConfigOptionStrings>("filament_end_gcode", true)->values               = {"", ""};
+            cfg.option<ConfigOptionInts>("filament_self_index", true)->values                 = {1, 2};
+            cfg.option<ConfigOptionStrings>("filament_extruder_variant", true)->values        = {"Direct Drive Standard", "Direct Drive Standard"};
+            cfg.option<ConfigOptionFloats>("flush_volumes_matrix", true)->values              = {0., 140., 140., 0.};
+            cfg.option<ConfigOptionFloats>("flush_volumes_vector", true)->values              = {140., 140., 140., 140.};
+            cfg.option<ConfigOptionInts>("filament_map", true)->values                        = {1, 2};
+            cfg.set_deserialize_strict({
+                { "z_hop_types",        "Normal Lift,Normal Lift" },
+                { "extruder_type",      "Direct Drive,Direct Drive" },
+                { "nozzle_volume_type", "Standard,Standard" }
+            });
+        } else {
+            cfg.option<ConfigOptionFloats>("nozzle_diameter", true)->values                   = {0.4};
+            cfg.option<ConfigOptionFloats>("min_layer_height", true)->values                  = {0.08};
+            cfg.option<ConfigOptionFloats>("max_layer_height", true)->values                  = {0.28};
+            cfg.option<ConfigOptionFloats>("retraction_length", true)->values                 = {0.8};
+            cfg.option<ConfigOptionBools>("retract_when_changing_layer", true)->values        = {true};
+            cfg.option<ConfigOptionFloats>("z_hop", true)->values                             = {0.4};
+            cfg.option<ConfigOptionFloats>("filament_diameter", true)->values                 = {1.75};
+            cfg.option<ConfigOptionFloats>("filament_density", true)->values                  = {1.26};
+            cfg.option<ConfigOptionStrings>("filament_colour", true)->values                  = {"#FFFFFF"};
+            cfg.option<ConfigOptionStrings>("filament_type", true)->values                    = {"PLA"};
+            cfg.option<ConfigOptionBools>("filament_soluble", true)->values                   = {false};
+            cfg.option<ConfigOptionFloats>("filament_max_volumetric_speed", true)->values     = {15.0};
+            cfg.option<ConfigOptionFloats>("filament_minimal_purge_on_wipe_tower", true)->values = {15.0};
+            cfg.option<ConfigOptionInts>("nozzle_temperature", true)->values                  = {210};
+            cfg.option<ConfigOptionInts>("nozzle_temperature_initial_layer", true)->values    = {210};
+            cfg.option<ConfigOptionInts>("nozzle_temperature_range_high", true)->values       = {240};
+            cfg.option<ConfigOptionInts>("filament_adhesiveness_category", true)->values      = {0};
+            cfg.option<ConfigOptionFloats>("pressure_advance", true)->values                  = {0.0};
+            cfg.option<ConfigOptionBools>("enable_pressure_advance", true)->values            = {false};
+            cfg.option<ConfigOptionInts>("idle_temperature", true)->values                    = {0};
+            cfg.option<ConfigOptionStrings>("filament_start_gcode", true)->values             = {""};
+            cfg.option<ConfigOptionStrings>("filament_end_gcode", true)->values               = {""};
+            cfg.option<ConfigOptionInts>("filament_self_index", true)->values                 = {1};
+            cfg.option<ConfigOptionStrings>("filament_extruder_variant", true)->values        = {"Direct Drive Standard"};
+            cfg.option<ConfigOptionInts>("filament_map", true)->values                        = {1};
+            cfg.set_deserialize_strict({
+                { "z_hop_types",        "Normal Lift" },
+                { "extruder_type",      "Direct Drive" },
+                { "nozzle_volume_type", "Standard" }
+            });
+        }
+        return cfg;
+    };
+
+    auto make_model = [](bool two_extruders) {
+        Slic3r::Model model;
+        ModelObject *obj0 = model.add_object();
+        obj0->name = "cube0.stl";
+        obj0->add_volume(Slic3r::make_cube(10.0, 10.0, 0.6));
+        ModelInstance *inst0 = obj0->add_instance();
+        inst0->set_offset(Vec3d(60.0, 100.0, 0.0));
+        obj0->config.set("extruder", 1);
+        obj0->ensure_on_bed();
+
+        if (two_extruders) {
+            ModelObject *obj1 = model.add_object();
+            obj1->name = "cube1.stl";
+            obj1->add_volume(Slic3r::make_cube(10.0, 10.0, 0.6));
+            ModelInstance *inst1 = obj1->add_instance();
+            inst1->set_offset(Vec3d(120.0, 100.0, 0.0));
+            obj1->config.set("extruder", 2);
+            obj1->ensure_on_bed();
+        }
+        return model;
+    };
+
+    auto export_lines = [](const DynamicPrintConfig &cfg, const Model &model) {
+        Slic3r::Print print;
+        print.is_BBL_printer() = false;
+        print.set_status_silent();
+        print.apply(model, cfg);
+
+        StringObjectException warning;
+        const StringObjectException status = print.validate(&warning);
+        INFO("validate_status=" << status.string << " warning=" << warning.string);
+        REQUIRE(status.string.empty());
+        REQUIRE_NOTHROW(print.process());
+
+        const boost::filesystem::path temp_path =
+            boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("test_preheat_%%%%-%%%%.gcode");
+        GCodeProcessorResult gcode_result;
+        const std::string exported_path = print.export_gcode(temp_path.string(), &gcode_result, nullptr);
+        std::ifstream ifs(exported_path);
+        std::vector<std::string> lines;
+        std::string line;
+        while (std::getline(ifs, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            lines.push_back(std::move(line));
+        }
+        ifs.close();
+        boost::system::error_code ec;
+        boost::filesystem::remove(exported_path, ec);
+        return lines;
+    };
+
+    auto find_exact_line = [](const std::vector<std::string> &lines, const std::string &target, size_t start = 0) -> size_t {
+        for (size_t i = start; i < lines.size(); ++i) {
+            if (lines[i] == target)
+                return i;
+        }
+        return std::string::npos;
+    };
+
+    auto is_m109_t1_line = [](const std::string &line) {
+        return line.rfind("M109 ", 0) == 0 && line.find("T1") != std::string::npos && line.find("S215") != std::string::npos;
+    };
+
+    SECTION("Multi-extruder with preheat_before_toolchange=true injects PARK_CURRENT_TOOL + M109 before T1 without duplicate after T1")
+    {
+        const auto lines = export_lines(make_base_config(true, true), make_model(true));
+        // Find the first toolchange from T0 to T1 after printing starts (i.e. after ;LAYER_CHANGE).
+        const size_t first_layer = find_exact_line(lines, ";LAYER_CHANGE");
+        REQUIRE(first_layer != std::string::npos);
+        const size_t t1_idx = find_exact_line(lines, "T1", first_layer);
+        REQUIRE(t1_idx != std::string::npos);
+        REQUIRE(t1_idx >= 2);
+        CHECK(lines[t1_idx - 2] == "PARK_CURRENT_TOOL");
+        CHECK(is_m109_t1_line(lines[t1_idx - 1]));
+
+        // Ensure no duplicate M109 S215 T1 is emitted right after T1 before the next extrusion/toolchange.
+        bool found_m109_after_t1 = false;
+        for (size_t i = t1_idx + 1; i < lines.size(); ++i) {
+            if (lines[i] == "T0" || lines[i].rfind("G1 ", 0) == 0 && lines[i].find(" E") != std::string::npos)
+                break;
+            if (is_m109_t1_line(lines[i])) {
+                found_m109_after_t1 = true;
+                break;
+            }
+        }
+        CHECK_FALSE(found_m109_after_t1);
+    }
+
+    SECTION("Multi-extruder with preheat_before_toolchange=false skips pre-Tn park/M109 and emits ooze-prevention M109 after T1")
+    {
+        const auto lines = export_lines(make_base_config(true, false), make_model(true));
+        const size_t first_layer = find_exact_line(lines, ";LAYER_CHANGE");
+        REQUIRE(first_layer != std::string::npos);
+        const size_t t1_idx = find_exact_line(lines, "T1", first_layer);
+        REQUIRE(t1_idx != std::string::npos);
+
+        // No PARK_CURRENT_TOOL anywhere before T1.
+        for (size_t i = 0; i < lines.size(); ++i)
+            CHECK(lines[i] != "PARK_CURRENT_TOOL");
+
+        // No M109 for T1 injected immediately before T1 (after previous move/cooldown).
+        bool found_m109_before_t1 = false;
+        for (size_t i = first_layer; i < t1_idx; ++i) {
+            if (is_m109_t1_line(lines[i])) {
+                found_m109_before_t1 = true;
+                break;
+            }
+        }
+        CHECK_FALSE(found_m109_before_t1);
+
+        // Ooze-prevention post_toolchange should emit M109 S215 T1 after T1.
+        bool found_m109_after_t1 = false;
+        for (size_t i = t1_idx + 1; i < lines.size(); ++i) {
+            if (lines[i] == "T0" || lines[i].rfind("G1 ", 0) == 0 && lines[i].find(" E") != std::string::npos)
+                break;
+            if (is_m109_t1_line(lines[i])) {
+                found_m109_after_t1 = true;
+                break;
+            }
+        }
+        CHECK(found_m109_after_t1);
+    }
+
+    SECTION("Single extruder with preheat_before_toolchange=true never emits PARK_CURRENT_TOOL")
+    {
+        const auto lines = export_lines(make_base_config(false, true), make_model(false));
+        for (const std::string &l : lines)
+            CHECK(l != "PARK_CURRENT_TOOL");
+    }
+
+    SECTION("Multi-extruder with preheat_time>0 and empty machine_start_gcode does not crash in ExportLines backtrace")
+    {
+        for (bool enable_preheat_before_tc : { true, false }) {
+            DynamicPrintConfig cfg = make_base_config(true, enable_preheat_before_tc);
+            cfg.set_deserialize_strict({
+                { "preheat_time",        30.0 },
+                { "preheat_steps",       2 },
+                { "machine_start_gcode", "" }
+            });
+            const auto lines = export_lines(cfg, make_model(true));
+            REQUIRE_FALSE(lines.empty());
+            const size_t first_layer = find_exact_line(lines, ";LAYER_CHANGE");
+            REQUIRE(first_layer != std::string::npos);
+            const size_t t1_idx = find_exact_line(lines, "T1", first_layer);
+            REQUIRE(t1_idx != std::string::npos);
+
+            const bool has_park = (find_exact_line(lines, "PARK_CURRENT_TOOL") != std::string::npos);
+            CHECK(has_park == enable_preheat_before_tc);
+        }
+    }
+}
