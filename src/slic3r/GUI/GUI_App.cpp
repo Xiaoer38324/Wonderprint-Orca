@@ -4808,7 +4808,7 @@ void GUI_App::request_open_project(std::string project_id)
     if (project_id == "<new>")
         plater()->new_project();
     else if (project_id.empty())
-        plater()->load_project();
+        plater()->open_file();
     else if (std::find_if_not(project_id.begin(), project_id.end(),
         [](char c) { return std::isdigit(c); }) == project_id.end())
         ;

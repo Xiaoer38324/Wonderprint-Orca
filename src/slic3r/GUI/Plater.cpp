@@ -16821,6 +16821,35 @@ int Plater::get_3mf_file_count(std::vector<fs::path> paths)
     return count;
 }
 
+void Plater::open_file()
+{
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << __LINE__ << " entry";
+    wxArrayString input_files;
+    wxGetApp().import_model(this, input_files);
+    if (input_files.empty())
+        return;
+
+    std::vector<fs::path> paths;
+    paths.reserve(input_files.size());
+    for (const auto &file : input_files)
+        paths.emplace_back(into_path(file));
+
+    auto tmf_files_count = get_3mf_file_count(paths);
+
+    if (paths.size() == 1 && tmf_files_count == 1) {
+        if (wxGetApp().can_load_project())
+            load_project(from_path(paths[0]));
+        return;
+    }
+
+    if ((this->m_only_gcode || this->m_exported_file) && tmf_files_count == 0) {
+        show_info(this, _L("Cannot add models when in preview mode!"), _L("Add Models"));
+        return;
+    }
+
+    add_files(paths);
+}
+
 void Plater::add_file()
 {
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << __LINE__ << " entry";
@@ -16830,6 +16859,13 @@ void Plater::add_file()
 
     std::vector<fs::path> paths;
     for (const auto &file : input_files) paths.emplace_back(into_path(file));
+
+    add_files(paths);
+}
+
+void Plater::add_files(const std::vector<fs::path>& paths)
+{
+    if (paths.empty()) return;
 
     std::string snapshot_label;
     assert(!paths.empty());

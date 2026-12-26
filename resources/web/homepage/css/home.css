@@ -244,11 +244,17 @@ body
 	height: 101px;
 	width: 253px;
 	padding-left: 20px;
+	padding-right: 16px;
 	display: flex;
 	justify-content: flex-start;
 	align-items: center;
 	margin-right: 16px;
 	cursor: pointer;
+}
+
+.MenuItem > div:last-child
+{
+	min-width: 0;
 }
 
 .MenuItem:hover
@@ -271,6 +277,10 @@ body
 .MenuDesc
 {
 	color: #A8A8A8;
+	font-size: 13px;
+	line-height: 18px;
+	overflow-wrap: break-word;
+	word-break: break-word;
 }
 
 

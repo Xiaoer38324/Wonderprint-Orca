@@ -379,7 +379,9 @@ public:
 
     bool open_3mf_file(const fs::path &file_path);
     int  get_3mf_file_count(std::vector<fs::path> paths);
+    void open_file();
     void add_file();
+    void add_files(const std::vector<fs::path>& paths);
     void add_model(bool imperial_units = false, std::string fname = "");
     void import_zip_archive();
     void import_sl1_archive();
