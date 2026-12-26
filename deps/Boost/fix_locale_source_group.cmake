@@ -1,0 +1,6 @@
+set(file_path "${CMAKE_CURRENT_SOURCE_DIR}/libs/locale/CMakeLists.txt")
+if(EXISTS "${file_path}")
+    file(READ "${file_path}" content)
+    string(REGEX REPLACE "source_group\\([^)]*\\)" "# removed invalid source_group" content "${content}")
+    file(WRITE "${file_path}" "${content}")
+endif()
