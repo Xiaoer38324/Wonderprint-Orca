@@ -757,12 +757,16 @@ void BBLTopbar::OnMenuClose(wxMenuEvent& event)
 
 wxAuiToolBarItem* BBLTopbar::FindToolByCurrentPosition()
 {
-    if (m_last_mouse_position != wxDefaultPosition && GetClientRect().Contains(m_last_mouse_position))
-        return this->FindToolByPosition(m_last_mouse_position.x, m_last_mouse_position.y);
-
 #ifdef __WXGTK__
-    if (Slic3r::GUI::is_running_on_wayland())
+    // On Wayland, wxGetMousePosition() returns unreliable global coords,
+    // so rely on the last event-relative position tracked by mouse handlers.
+    // On Windows (where WM_NCHITTEST runs before WM_MOUSEMOVE) and X11/macOS,
+    // always query the live cursor position so hit-testing never goes stale.
+    if (Slic3r::GUI::is_running_on_wayland()) {
+        if (m_last_mouse_position != wxDefaultPosition && GetClientRect().Contains(m_last_mouse_position))
+            return this->FindToolByPosition(m_last_mouse_position.x, m_last_mouse_position.y);
         return nullptr;
+    }
 #endif
 
     wxPoint mouse_pos = ::wxGetMousePosition();

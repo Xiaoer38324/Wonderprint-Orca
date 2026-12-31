@@ -90,6 +90,7 @@ using namespace nlohmann;
 #if __has_include(<X11/Xlib.h>)
 #include <X11/Xlib.h>
 #endif
+#include <fstream>
 #include <unistd.h>
 #include "slic3r/GUI/Widgets/WebView.hpp"
 #endif
@@ -1177,6 +1178,37 @@ static void load_downward_settings_list_from_config(std::string config_file, std
     }
 }
 
+#ifdef __WXGTK__
+// Virtual GPUs (VMware, VirtualBox, QEMU, etc.) cannot back WebKitGTK's
+// hardware DMABUF renderer. Detect hypervisor guests via /proc/cpuinfo
+// ("hypervisor" flag on x86/x86_64) with a DMI vendor fallback (e.g. ARM64).
+static bool is_hypervisor_guest()
+{
+    {
+        std::ifstream cpuinfo("/proc/cpuinfo");
+        std::string line;
+        while (std::getline(cpuinfo, line)) {
+            if (boost::starts_with(line, "flags"))
+                return line.find(" hypervisor") != std::string::npos;
+        }
+    }
+    {
+        std::ifstream vendor("/sys/class/dmi/id/sys_vendor");
+        std::string line;
+        if (std::getline(vendor, line)) {
+            if (boost::icontains(line, "vmware") ||
+                boost::icontains(line, "virtualbox") ||
+                boost::icontains(line, "innotek") ||
+                boost::icontains(line, "qemu") ||
+                boost::icontains(line, "parallels") ||
+                boost::icontains(line, "microsoft corporation"))
+                return true;
+        }
+    }
+    return false;
+}
+#endif
+
 int CLI::run(int argc, char **argv)
 {
     // Mark the main thread for the debugger and for runtime checks.
@@ -1225,6 +1257,19 @@ int CLI::run(int argc, char **argv)
         if (::access("/proc/driver/nvidia/version", F_OK) == 0 && WebView::SupportsForceSharedMemory()) {
             ::setenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1", /* replace */ false);
             ::setenv("WEBKIT_FORCE_DMABUF_RENDERER", "1", /* replace */ false);
+        }
+
+        // Virtual GPUs (VMware, VirtualBox, QEMU, etc.) cannot back WebKitGTK's
+        // hardware DMABUF renderer on either X11 or Wayland. Use the shared-memory
+        // transport on WebKitGTK >= 2.44 (preserving compositing and WebGL2), or
+        // disable the DMABUF renderer on older releases where FORCE_SHM is ignored.
+        if (is_hypervisor_guest()) {
+            if (WebView::SupportsForceSharedMemory()) {
+                ::setenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1", /* replace */ false);
+                ::setenv("WEBKIT_FORCE_DMABUF_RENDERER", "1", /* replace */ false);
+            } else {
+                ::setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", /* replace */ false);
+            }
         }
 
         if (x11_opt_in) {
