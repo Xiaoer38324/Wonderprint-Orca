@@ -19927,19 +19927,17 @@ const GLCanvas3D* Plater::canvas3D() const
 
 GLCanvas3D* Plater::get_view3D_canvas3D()
 {
-    return p->view3D->get_canvas3d();
+    return (p != nullptr && p->view3D != nullptr) ? p->view3D->get_canvas3d() : nullptr;
 }
 
 GLCanvas3D* Plater::get_preview_canvas3D()
 {
-    return p->preview->get_canvas3d();
+    return (p != nullptr && p->preview != nullptr) ? p->preview->get_canvas3d() : nullptr;
 }
 
 GLCanvas3D* Plater::get_assmeble_canvas3D()
 {
-    if (p->assemble_view)
-        return p->assemble_view->get_canvas3d();
-    return nullptr;
+    return (p != nullptr && p->assemble_view != nullptr) ? p->assemble_view->get_canvas3d() : nullptr;
 }
 
 GLCanvas3D* Plater::get_current_canvas3D(bool exclude_preview)
