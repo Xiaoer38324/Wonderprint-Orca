@@ -2,7 +2,7 @@
 
 #include "slic3r/GUI/3DScene.hpp"
 
-#include <GL/glew.h>
+#include <glad/gl.h>
 
 // ============================================================================
 // Snapmaker render pipeline - buffer texture
