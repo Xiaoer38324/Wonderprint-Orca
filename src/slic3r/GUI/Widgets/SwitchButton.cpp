@@ -138,6 +138,11 @@ void SwitchButton::Rescale()
             memdc.SelectObject(bmp);
 #endif
             memdc.SetFont(dc.GetFont());
+#ifdef __WXMSW__
+            const double scale = GetDPIScaleFactor();
+            if (scale > 1.0)
+                fontScale = (fontScale > 0.f ? fontScale : 1.0f) * static_cast<float>(scale);
+#endif
             if (fontScale) {
                 memdc.SetFont(dc.GetFont().Scaled(fontScale));
                 textSize[0] = memdc.GetTextExtent(labels[0]);
@@ -177,7 +182,7 @@ void SwitchButton::Rescale()
 #ifdef __WXOSX__
             bmp = wxBitmap(bmp.ConvertToImage(), -1, scale);
 #elif defined(__WXMSW__)
-            if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+            if (scale > 1.0)
                 bmp.SetScaleFactor(scale);
 #endif
 			(i == 0 ? m_off : m_on).bmp() = bmp;
