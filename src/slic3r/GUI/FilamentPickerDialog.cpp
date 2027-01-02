@@ -244,12 +244,24 @@ void FilamentPickerDialog::CreateColorBitmap(const FilamentColor &fila_color)
         std::vector<wxColour> wx_colors(fila_color.m_colors.begin(), fila_color.m_colors.end());
         wxBitmap init_bmp = create_filament_bitmap(wx_colors, COLOR_DEMO_SIZE,
                                                 fila_color.m_color_type == FilamentColor::ColorType::GRADIENT_CLR);
+#ifdef __WXMSW__
+        if (init_bmp.IsOk()) {
+            if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+                init_bmp.SetScaleFactor(scale);
+        }
+#endif
         m_color_demo->SetBitmap(init_bmp);
     }
     else{
         std::vector<wxColour> wx_colors;
         wx_colors.push_back(wxNullColour);
         wxBitmap init_bmp = create_filament_bitmap(wx_colors, COLOR_DEMO_SIZE, false);
+#ifdef __WXMSW__
+        if (init_bmp.IsOk()) {
+            if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+                init_bmp.SetScaleFactor(scale);
+        }
+#endif
         m_color_demo->SetBitmap(init_bmp);
     }
 }
@@ -389,6 +401,11 @@ wxScrolledWindow* FilamentPickerDialog::CreateColorGrid()
                 continue;
             }
 
+#ifdef __WXMSW__
+            if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+                btn_bmp.SetScaleFactor(scale);
+#endif
+
             wxBitmapButton* btn = new wxBitmapButton(
                 scroll_win,
                 wxID_ANY,
@@ -475,6 +492,10 @@ void FilamentPickerDialog::UpdatePreview(const FilamentColorCode& color_code)
 
     if (bmp.IsOk()) {
         BOOST_LOG_TRIVIAL(debug) << "Bitmap created successfully: " << bmp.GetWidth() << "x" << bmp.GetHeight();
+#ifdef __WXMSW__
+        if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+            bmp.SetScaleFactor(scale);
+#endif
         m_color_demo->SetBitmap(bmp);
         if (!wx_colors.empty()) {
             m_color_demo->SetBackgroundColour(wx_colors[0]);
@@ -499,6 +520,10 @@ void FilamentPickerDialog::UpdateCustomColorPreview(const wxColour& custom_color
 
     if (bmp.IsOk()) {
         BOOST_LOG_TRIVIAL(debug) << "Custom color bitmap created successfully: " << bmp.GetWidth() << "x" << bmp.GetHeight();
+#ifdef __WXMSW__
+        if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+            bmp.SetScaleFactor(scale);
+#endif
         m_color_demo->SetBitmap(bmp);
         m_color_demo->SetBackgroundColour(custom_color);
         m_color_demo->Refresh();

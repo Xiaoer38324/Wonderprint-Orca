@@ -4,6 +4,9 @@
 #include <cmath>
 
 #include <wx/sizer.h>
+#ifdef __WXMSW__
+#include <wx/display.h>
+#endif
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/log/trivial.hpp>
 
@@ -428,6 +431,16 @@ wxBitmap create_menu_bitmap(const std::string& bmp_name)
     return create_scaled_bitmap(bmp_name, nullptr, 16, false, "", true);
 }
 
+#ifdef __WXMSW__
+static double msw_dpi_scale_factor(const wxWindow* win)
+{
+    double scale = win ? win->GetDPIScaleFactor() : 0.0;
+    if (scale <= 0.0)
+        scale = wxDisplay().GetScaleFactor();
+    return scale > 0.0 ? scale : 1.0;
+}
+#endif
+
 // win is used to get a correct em_unit value
 // It's important for bitmaps of dialogs.
 // if win == nullptr, em_unit value of MainFrame will be used
@@ -480,11 +493,24 @@ wxBitmap create_scaled_bitmap(  const std::string& bmp_name_in,
             const int fallback_w = (width > 0) ? width : 16;
             const int fallback_h = (height > 0) ? height : 16;
             wxBitmap  placeholder(fallback_w, fallback_h, 32);
+#ifdef __WXMSW__
+            if (px_cnt > 0 && placeholder.IsOk()) {
+                if (const double scale = msw_dpi_scale_factor(win); scale > 1.0)
+                    placeholder.SetScaleFactor(scale);
+            }
+#endif
             return placeholder;
         }
     }
 
-    return *bmp;
+    wxBitmap res(*bmp);
+#ifdef __WXMSW__
+    if (px_cnt > 0 && res.IsOk()) {
+        if (const double scale = msw_dpi_scale_factor(win); scale > 1.0)
+            res.SetScaleFactor(scale);
+    }
+#endif
+    return res;
 }
 
 wxBitmap create_scaled_bitmap2(const std::string& bmp_name_in, Slic3r::GUI::BitmapCache& cache, wxWindow* win/* = nullptr*/ ,
@@ -503,7 +529,14 @@ wxBitmap create_scaled_bitmap2(const std::string& bmp_name_in, Slic3r::GUI::Bitm
         BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << "Could not load bitmap: " << bmp_name;
         throw Slic3r::RuntimeError("Could not load bitmap: " + bmp_name);
     }
-    return *bmp;
+    wxBitmap res(*bmp);
+#ifdef __WXMSW__
+    if (px_cnt > 0 && res.IsOk()) {
+        if (const double scale = msw_dpi_scale_factor(win); scale > 1.0)
+            res.SetScaleFactor(scale);
+    }
+#endif
+    return res;
 }
 
 
@@ -540,6 +573,12 @@ wxBitmap* get_default_extruder_color_icon(bool thin_icon/* = false*/)
         dc.SetTextForeground(clr.GetLuminance() < 0.51 ? *wxWHITE : *wxBLACK);
         dc.DrawText(label, (icon_width - size.x) / 2, (icon_height - size.y) / 2);
         dc.SelectObject(wxNullBitmap);
+#ifdef __WXMSW__
+        if (bitmap && bitmap->IsOk()) {
+            if (const double scale = msw_dpi_scale_factor(Slic3r::GUI::wxGetApp().mainframe); scale > 1.0)
+                bitmap->SetScaleFactor(scale);
+        }
+#endif
     }
 
     return bitmap;
@@ -721,6 +760,11 @@ wxBitmap *get_extruder_color_icon(std::vector<std::string> colors, bool is_gradi
             dc.SelectObject(wxNullBitmap);
         }
 
+#ifdef __WXMSW__
+        if (const double scale = msw_dpi_scale_factor(Slic3r::GUI::wxGetApp().mainframe); scale > 1.0)
+            base_bitmap.SetScaleFactor(scale);
+#endif
+
         // cache result
         bitmap = bmp_cache.insert(bitmap_key, base_bitmap);
     }
@@ -777,6 +821,12 @@ wxBitmap *get_extruder_color_icon(std::string color, std::string label, int icon
         dc.SetTextForeground(clr.GetLuminance() < 0.51 ? *wxWHITE : *wxBLACK);
         dc.DrawText(label, (icon_width - size.x) / 2, (icon_height - size.y) / 2);
         dc.SelectObject(wxNullBitmap);
+#ifdef __WXMSW__
+        if (bitmap && bitmap->IsOk()) {
+            if (const double scale = msw_dpi_scale_factor(Slic3r::GUI::wxGetApp().mainframe); scale > 1.0)
+                bitmap->SetScaleFactor(scale);
+        }
+#endif
     }
     return bitmap;
 }

@@ -176,6 +176,9 @@ void SwitchButton::Rescale()
 			memdc.SelectObject(wxNullBitmap);
 #ifdef __WXOSX__
             bmp = wxBitmap(bmp.ConvertToImage(), -1, scale);
+#elif defined(__WXMSW__)
+            if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+                bmp.SetScaleFactor(scale);
 #endif
 			(i == 0 ? m_off : m_on).bmp() = bmp;
 		}

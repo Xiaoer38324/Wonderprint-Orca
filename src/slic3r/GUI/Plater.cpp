@@ -3643,6 +3643,12 @@ static wxBitmap* get_vertical_gradient_filament_icon(const std::string& top_hex,
     }
 
     dc.SelectObject(wxNullBitmap);
+#ifdef __WXMSW__
+    if (auto* mf = Slic3r::GUI::wxGetApp().mainframe) {
+        if (const double scale = mf->GetDPIScaleFactor(); scale > 1.0)
+            bitmap.SetScaleFactor(scale);
+    }
+#endif
     return new wxBitmap(bitmap);
 }
 

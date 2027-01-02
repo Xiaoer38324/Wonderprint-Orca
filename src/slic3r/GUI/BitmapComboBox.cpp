@@ -176,6 +176,9 @@ int BitmapComboBox::Append(const wxString& item)
         bitmap.GetGDIImageData()->m_width = 0;
     }
 
+    if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+        bitmap.SetScaleFactor(scale);
+
     OnAddBitmap(bitmap);
     const int n = wxComboBox::Append(item);
     if (n != wxNOT_FOUND)

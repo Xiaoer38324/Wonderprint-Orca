@@ -395,8 +395,15 @@ void MixedColorMatchPanel::rebuild_presets_ui()
     }
 
     for (const MixedColorMatchRecipeResult &preset : m_presets) {
+        wxBitmap swatch_bmp = make_color_match_swatch_bitmap(preset.preview_color, wxSize(FromDIP(28), FromDIP(18)));
+#ifdef __WXMSW__
+        if (swatch_bmp.IsOk()) {
+            if (const double scale = GetDPIScaleFactor(); scale > 1.0)
+                swatch_bmp.SetScaleFactor(scale);
+        }
+#endif
         auto *btn = new wxBitmapButton(m_presets_host, wxID_ANY,
-                                       make_color_match_swatch_bitmap(preset.preview_color, wxSize(FromDIP(28), FromDIP(18))),
+                                       swatch_bmp,
                                        wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
         const wxString tip = from_u8(summarize_color_match_recipe(preset)) + "\n" +
             normalize_color_match_hex(preset.preview_color.GetAsString(wxC2S_HTML_SYNTAX));
