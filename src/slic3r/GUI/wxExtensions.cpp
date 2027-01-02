@@ -12,6 +12,7 @@
 
 #include "GUI.hpp"
 #include "GUI_App.hpp"
+#include "MainFrame.hpp"
 #include "GUI_ObjectList.hpp"
 #include "I18N.hpp"
 #include "GUI_Utils.hpp"
