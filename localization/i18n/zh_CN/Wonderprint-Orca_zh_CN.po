@@ -20952,6 +20952,63 @@ msgstr "计算最佳耗材组合..."
 msgid "Evaluating filament combinations: %u/%u"
 msgstr "评估耗材组合：%u/%u"
 
+msgid "Color Mixing Gamut Warning"
+msgstr "混色色域超限警告"
+
+msgid "%zu of %zu model color(s) exceed the mixable color gamut of your fixed filaments (ΔE ≥ %.1f). They will be approximated with the closest boundary colors."
+msgstr "模型中有 %zu / %zu 个颜色超出当前固定耗材的可混色范围（ΔE ≥ %.1f），将自动近似为最接近的极限边界颜色。"
+
+msgid "Fixed filaments:"
+msgstr "当前固定耗材："
+
+msgid "Mixable Color Gamut"
+msgstr "可混色色域图"
+
+msgid "Mixable gamut boundary"
+msgstr "可混色区域边界"
+
+msgid "Fixed filament"
+msgstr "固定耗材"
+
+msgid "Original color (out of gamut)"
+msgstr "原模型颜色（超出范围）"
+
+msgid "Closest boundary shift"
+msgstr "极限边界偏移方向"
+
+msgid "Out-of-Gamut Colors (Original → Closest Boundary Color)"
+msgstr "超出范围的颜色（原模型颜色 → 混色极限边界颜色）"
+
+msgid "Out of gamut & too dark"
+msgstr "超出范围且过暗"
+
+msgid "Out of gamut & too bright"
+msgstr "超出范围且过亮"
+
+msgid "Out of gamut"
+msgstr "超出混色范围"
+
+msgid "Too dark"
+msgstr "亮度过暗"
+
+msgid "Too bright"
+msgstr "亮度过亮"
+
+msgid "Color shift"
+msgstr "颜色偏移"
+
+msgid "#%u  %s -> %s  (ΔE %.1f)\n%s"
+msgstr "#%u  %s → %s  (ΔE %.1f)\n%s"
+
+msgid "Area %.1f%%"
+msgstr "面积占比 %.1f%%"
+
+msgid "Tip: Swap or add filaments closer to the out-of-gamut hues for better color accuracy."
+msgstr "提示：更换或增加更接近超限色相的耗材，可获得更准确的混色效果。"
+
+msgid "Target color exceeds the mixable color gamut (ΔE %.1f). Click to view gamut diagram."
+msgstr "目标颜色超出可混色范围（ΔE %.1f），点击查看色域图详情。"
+
 msgid "Set size"
 msgstr "设定尺寸"
 

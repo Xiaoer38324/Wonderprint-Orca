@@ -324,6 +324,8 @@ set(lisbslic3r_sources
     ModelArrange.hpp
     Model.cpp
     Model.hpp
+    MixedColorGamut.cpp
+    MixedColorGamut.hpp
     MixedFilament.cpp
     MixedFilament.hpp
     LocalZCycleSolver.cpp

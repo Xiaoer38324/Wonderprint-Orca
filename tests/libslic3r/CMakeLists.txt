@@ -13,6 +13,7 @@ add_executable(${_TEST_NAME}_tests
     test_config.cpp
     test_elephant_foot_compensation.cpp
     test_filament_mixer.cpp
+    test_mixed_color_gamut.cpp
     test_filament_remap_plan.cpp
     test_local_z_cycle_solver.cpp
     test_geometry.cpp

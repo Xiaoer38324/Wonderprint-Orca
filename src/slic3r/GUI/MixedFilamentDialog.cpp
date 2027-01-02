@@ -4,8 +4,11 @@
 #include "MixedColorMatchHelpers.hpp"
 #include "MixedGradientSelector.hpp"
 #include "MixedColorMatchPanel.hpp"
+#include "MixedColorGamutWarningDialog.hpp"
 #include "MixedFilamentBadge.hpp"
+#include "libslic3r/MixedColorGamut.hpp"
 #include "libslic3r/MixedFilament.hpp"
+#include "libslic3r/VirtualFilamentState.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "MsgDialog.hpp"
@@ -373,6 +376,13 @@ void MixedFilamentDialog::build_ui()
         m_warning_text->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#FF842D")));
         warn_sizer->Add(m_warning_text, 1, wxALL, FromDIP(8));
         m_warning_panel->SetSizer(warn_sizer);
+        auto on_warning_click = [this](wxMouseEvent& evt) {
+            if (m_warning_opens_gamut)
+                open_match_gamut_dialog();
+            evt.Skip();
+        };
+        m_warning_panel->Bind(wxEVT_LEFT_UP, on_warning_click);
+        m_warning_text->Bind(wxEVT_LEFT_UP, on_warning_click);
         top_sizer->Add(m_warning_panel, 0, wxEXPAND);
     }
     // ---- Scrolled content area ----
@@ -2254,14 +2264,22 @@ void MixedFilamentDialog::update_compatibility_warning()
         }
     }
 
+    auto reset_gamut_warning_flag = [this]() {
+        m_warning_opens_gamut = false;
+        if (m_warning_panel) m_warning_panel->SetCursor(wxNullCursor);
+        if (m_warning_text)  m_warning_text->SetCursor(wxNullCursor);
+    };
+
     if (!is_filament_compatible(fids)) {
         m_nozzle_mismatch_shown = false;
+        reset_gamut_warning_flag();
         if (auto pair = find_incompatible_filament_pair(fids)) {
             set_error(wxString::Format(_L("Filament %d and Filament %d cannot be mixed. Please select filaments of the same type."), pair->first, pair->second));
         } else {
             set_error(_L("Different filament types cannot be mixed. Please correct the settings."));
         }
     } else if (nozzle_mismatch) {
+        reset_gamut_warning_flag();
         const wxString msg = _L("Filaments printed with different nozzle diameters cannot be mixed. "
                                 "Please select filaments that use the same nozzle size.");
         set_error(msg);
@@ -2277,24 +2295,89 @@ void MixedFilamentDialog::update_compatibility_warning()
         }
     } else if (wxString warning_msg = get_ratio_warning_msg(); !warning_msg.empty()) {
         m_nozzle_mismatch_shown = false;
+        reset_gamut_warning_flag();
         display_warning(warning_msg);
         if (m_btn_confirm) m_btn_confirm->Enable();
     } else if (m_current_mode == MODE_CYCLE && fids.size() == 1) {
         m_nozzle_mismatch_shown = false;
+        reset_gamut_warning_flag();
         // A single filament cannot produce a new color: treat it as an invalid input and
         // disable Confirm, like the other error cases.
         set_error(_L("Same filament colors cannot produce new colors. Please select different colors for mixing."));
     } else if (m_current_mode == MODE_CYCLE && fids.size() > 4) {
         m_nozzle_mismatch_shown = false;
+        reset_gamut_warning_flag();
         display_warning(_L("Excessive filaments in the mix may affect the result. Please use with caution."));
+        if (m_btn_confirm) m_btn_confirm->Enable();
+    } else if (m_current_mode == MODE_MATCH && m_match_panel && m_match_panel->has_valid_recipe() &&
+               m_match_panel->selected_recipe().delta_e >= kDefaultOutOfGamutDeltaE) {
+        m_nozzle_mismatch_shown = false;
+        m_warning_opens_gamut   = true;
+        if (m_warning_panel) m_warning_panel->SetCursor(wxCursor(wxCURSOR_HAND));
+        if (m_warning_text)  m_warning_text->SetCursor(wxCursor(wxCURSOR_HAND));
+        display_warning(wxString::Format(
+            _L("Target color exceeds the mixable color gamut (ΔE %.1f). Click to view gamut diagram."),
+            m_match_panel->selected_recipe().delta_e));
         if (m_btn_confirm) m_btn_confirm->Enable();
     } else {
         m_nozzle_mismatch_shown = false;
+        reset_gamut_warning_flag();
         m_error_panel->Hide();
         m_warning_panel->Hide();
         m_btn_confirm->Enable();
     }
     Layout();
+}
+
+void MixedFilamentDialog::open_match_gamut_dialog()
+{
+    if (!m_match_panel || !m_match_panel->has_valid_recipe())
+        return;
+
+    const MixedColorMatchRecipeResult recipe = m_match_panel->selected_recipe();
+    const wxColour                    target = m_match_panel->requested_target();
+    if (!target.IsOk() || !recipe.preview_color.IsOk())
+        return;
+
+    std::vector<double>      nozzle_diameters = current_physical_nozzle_diameters(m_filament_colours.size());
+    std::vector<std::string> filament_types;
+    if (PresetBundle* bundle = wxGetApp().preset_bundle) {
+        const DynamicPrintConfig full = bundle->full_config();
+        if (const ConfigOptionStrings* types_opt = full.option<ConfigOptionStrings>("filament_type"))
+            filament_types = types_opt->values;
+    }
+
+    MixMatchResult match_result;
+    match_result.success = true;
+    for (size_t i = 0; i < m_filament_colours.size(); ++i) {
+        wxColour parsed;
+        if (!try_parse_color_match_hex(wxString::FromUTF8(m_filament_colours[i].c_str()), parsed))
+            continue;
+        MixBaseFilament base;
+        base.filament_id = static_cast<unsigned int>(i + 1);
+        base.hex         = m_filament_colours[i];
+        if (i < filament_types.size() && !filament_types[i].empty())
+            base.material_family = VirtualFilamentState::type_family(filament_types[i]);
+        if (i < nozzle_diameters.size() && nozzle_diameters[i] > 0.0)
+            base.nozzle_diameter = nozzle_diameters[i];
+        match_result.bases.push_back(std::move(base));
+    }
+
+    MixColorResult cr;
+    cr.sample.color_index = 1;
+    cr.sample.color       = target;
+    cr.sample.hex         = normalize_color_match_hex(target.GetAsString(wxC2S_HTML_SYNTAX)).ToStdString();
+    cr.recipe             = recipe;
+    cr.matched_color      = recipe.preview_color;
+    cr.delta_e            = recipe.delta_e;
+    cr.is_pure            = (recipe.mix_b_percent == 0 && recipe.gradient_component_ids.empty());
+    match_result.colors.push_back(std::move(cr));
+
+    const MixedColorGamutReport report = build_gamut_report_from_match(match_result);
+    if (report.has_out_of_gamut()) {
+        MixedColorGamutWarningDialog dlg(this, report);
+        dlg.ShowModal();
+    }
 }
 
 void MixedFilamentDialog::display_warning(const wxString& msg)

@@ -35,6 +35,7 @@ public:
     void set_min_component_percent(int pct);
 
     MixedColorMatchRecipeResult selected_recipe() const { return m_selected_recipe; }
+    wxColour                    requested_target() const { return m_requested_target; }
     bool                        has_valid_recipe()  const { return m_selected_recipe.valid && !m_recipe_loading; }
 
 private:

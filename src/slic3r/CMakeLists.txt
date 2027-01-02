@@ -397,6 +397,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/MixedFilamentDialog.hpp
     GUI/MixedColorMatchEngine.cpp
     GUI/MixedColorMatchEngine.hpp
+    GUI/MixedColorGamutWarningDialog.cpp
+    GUI/MixedColorGamutWarningDialog.hpp
     GUI/FilamentColorUtils.cpp
     GUI/FilamentColorUtils.hpp
     GUI/ThumbnailView.hpp

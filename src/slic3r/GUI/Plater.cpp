@@ -95,6 +95,7 @@
 #include "MixedFilamentDialog.hpp"
 #include "MixedColorMatchHelpers.hpp"
 #include "MixedColorMatchEngine.hpp"
+#include "MixedColorGamutWarningDialog.hpp"
 #include "GuiColor.hpp"
 #include "GUI_ObjectList.hpp"
 #ifdef __WXGTK__
@@ -14249,20 +14250,20 @@ bool model_has_painted_facets(const Model& model)
 // `remap_config_extruders` also rewrites the object/volume/layer "extruder" assignments: they
 // carry the base (unpainted) color of the model, which is sampled and matched together with
 // the painted states, so they have to follow the mapping.
-void apply_auto_mixing_match_result(Plater& plater, const MixMatchResult& result, size_t physical_count,
+bool apply_auto_mixing_match_result(Plater& plater, const MixMatchResult& result, size_t physical_count,
                                     bool remap_config_extruders)
 {
     BOOST_LOG_TRIVIAL(warning) << "Auto Mixing Match: apply start (success=" << result.success
                                << ", colors=" << result.colors.size() << ", physical=" << physical_count << ")";
     if (!result.success) {
         BOOST_LOG_TRIVIAL(warning) << "Auto Mixing Match: apply skipped (match failed: " << result.error << ")";
-        return;
+        return false;
     }
 
     PresetBundle* preset_bundle = wxGetApp().preset_bundle;
     if (preset_bundle == nullptr) {
         BOOST_LOG_TRIVIAL(warning) << "Auto Mixing Match: apply skipped (preset_bundle is null)";
-        return;
+        return false;
     }
 
     auto* colours_opt = preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
@@ -14270,13 +14271,13 @@ void apply_auto_mixing_match_result(Plater& plater, const MixMatchResult& result
         BOOST_LOG_TRIVIAL(warning) << "Auto Mixing Match: apply skipped (filament list changed while matching: "
                                    << (colours_opt == nullptr ? 0 : colours_opt->values.size()) << " vs "
                                    << physical_count << ")";
-        return;
+        return false;
     }
     if (!preset_bundle->mixed_filaments.mixed_filaments().empty()) {
         // Rows appeared while the worker was running (project change); never overwrite them.
         BOOST_LOG_TRIVIAL(warning) << "Auto Mixing Match: apply skipped (mixed filament list became non-empty: "
                                    << preset_bundle->mixed_filaments.mixed_filaments().size() << " row(s))";
-        return;
+        return false;
     }
 
     BatchMatchResult applied;
@@ -14421,6 +14422,7 @@ void apply_auto_mixing_match_result(Plater& plater, const MixMatchResult& result
     BOOST_LOG_TRIVIAL(warning) << "Auto Mixing Match: applied " << applied.mappings.size() << " mappings, "
                                << applied.mixed_filaments.size() << " virtual filament(s), "
                                << total_slots << " total slot(s), weighted ΔE=" << result.weighted_delta_e;
+    return true;
 }
 
 } // namespace
@@ -14712,7 +14714,7 @@ void Plater::auto_mixing_match_after_load()
             // remapping them.
             if (p->auto_mix_snapshot.valid)
                 restore_auto_mix_paint_snapshot(this->model(), p->auto_mix_snapshot);
-            apply_auto_mixing_match_result(*this, result, physical_count, remap_config_extruders);
+            const bool applied = apply_auto_mixing_match_result(*this, result, physical_count, remap_config_extruders);
             p->auto_mix_snapshot = AutoMixPaintSnapshot{};
             if (progress_dlg) {
                 progress_dlg->Update(100, _L("Done."));
@@ -14720,6 +14722,13 @@ void Plater::auto_mixing_match_after_load()
             }
             if (p->auto_mix_job == job)
                 p->auto_mix_job.reset();
+            if (applied) {
+                const MixedColorGamutReport gamut_report = build_gamut_report_from_match(result);
+                if (gamut_report.has_out_of_gamut()) {
+                    MixedColorGamutWarningDialog warn_dlg(find_toplevel_parent(this), gamut_report);
+                    warn_dlg.ShowModal();
+                }
+            }
         });
     });
     p->auto_mix_job = std::move(job);
