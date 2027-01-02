@@ -16,7 +16,7 @@
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <tlhelp32.h>
-#include <dxgi1_2.h>
+#include <dxgi.h>
 #include <chrono>
 #include <set>
 #include <thread>
