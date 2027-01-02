@@ -14257,7 +14257,8 @@ bool model_has_painted_facets(const Model& model)
 // carry the base (unpainted) color of the model, which is sampled and matched together with
 // the painted states, so they have to follow the mapping.
 bool apply_auto_mixing_match_result(Plater& plater, const MixMatchResult& result, size_t physical_count,
-                                    bool remap_config_extruders)
+                                    bool remap_config_extruders,
+                                    std::unordered_map<unsigned int, unsigned int>* out_color_index_to_filament_id = nullptr)
 {
     BOOST_LOG_TRIVIAL(warning) << "Auto Mixing Match: apply start (success=" << result.success
                                << ", colors=" << result.colors.size() << ", physical=" << physical_count << ")";
@@ -14314,6 +14315,11 @@ bool apply_auto_mixing_match_result(Plater& plater, const MixMatchResult& result
     for (ColorMappingEntry& mapping : applied.mappings) {
         mapping.target_filament_id =
             mapping.is_pure_recipe ? mapping.recipe.component_a : next_virtual_id++;
+        if (out_color_index_to_filament_id != nullptr) {
+            (*out_color_index_to_filament_id)[mapping.model_color_index] = mapping.target_filament_id;
+            for (unsigned int idx : mapping.merged_model_indices)
+                (*out_color_index_to_filament_id)[idx] = mapping.target_filament_id;
+        }
     }
 
     // ---- Final report: selected base set + every mapping's mix ratio ----
@@ -14720,7 +14726,11 @@ void Plater::auto_mixing_match_after_load()
             // remapping them.
             if (p->auto_mix_snapshot.valid)
                 restore_auto_mix_paint_snapshot(this->model(), p->auto_mix_snapshot);
-            const bool applied = apply_auto_mixing_match_result(*this, result, physical_count, remap_config_extruders);
+            const std::map<unsigned int, std::vector<std::string>> objects_per_source_extruder =
+                collect_objects_per_extruder(this->model(), /*include_base_colors=*/true);
+            std::unordered_map<unsigned int, unsigned int> color_index_to_filament_id;
+            const bool applied = apply_auto_mixing_match_result(
+                *this, result, physical_count, remap_config_extruders, &color_index_to_filament_id);
             p->auto_mix_snapshot = AutoMixPaintSnapshot{};
             if (progress_dlg) {
                 progress_dlg->Update(100, _L("Done."));
@@ -14729,7 +14739,8 @@ void Plater::auto_mixing_match_after_load()
             if (p->auto_mix_job == job)
                 p->auto_mix_job.reset();
             if (applied) {
-                const MixedColorGamutReport gamut_report = build_gamut_report_from_match(result);
+                const MixedColorGamutReport gamut_report =
+                    build_gamut_report_from_match(result, color_index_to_filament_id, objects_per_source_extruder);
                 if (gamut_report.has_out_of_gamut()) {
                     MixedColorGamutWarningDialog warn_dlg(find_toplevel_parent(this), gamut_report);
                     warn_dlg.ShowModal();

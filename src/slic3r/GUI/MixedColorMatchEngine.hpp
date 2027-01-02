@@ -119,6 +119,12 @@ private:
 // States above EnforcerBlockerType::ExtruderMax cannot be represented and are ignored.
 std::map<unsigned int, double> painted_area_per_extruder(const Model& model, bool include_base_colors = false);
 
+// Object/part display names using each filament id (1-based).
+// Mirrors painted_area_per_extruder()'s paint + optional base-color attribution so the
+// gamut warning dialog can show which objects carry each out-of-gamut color.
+std::map<unsigned int, std::vector<std::string>> collect_objects_per_extruder(const Model& model,
+                                                                              bool         include_base_colors = true);
+
 // Distinct model colors with their accumulated surface area, sorted by area (descending)
 // and capped to `max_colors`.
 // `physical_colors` are the colors the extruder ids 1..N referred to when the model was

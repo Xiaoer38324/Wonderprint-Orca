@@ -70,7 +70,7 @@ TEST_CASE("MixedColorGamut analysis detects out-of-gamut colors and lightness bo
             // In-gamut orange mix
             { 1, { 235, 130, 35 }, "#EB8223", { 232, 128, 36 }, "#E88024", 1.8, 120.0, "F1 50% + F2 50%", false },
             // Out-of-gamut vivid cyan
-            { 2, { 0, 255, 255 },  "#00FFFF", { 95, 145, 135 }, "#5F9187", 28.0, 60.0, "F2 40% + F3 60%", false },
+            { 2, { 0, 255, 255 },  "#00FFFF", { 95, 145, 135 }, "#5F9187", 28.0, 60.0, "F2 40% + F3 60%", false, 6, { "Body", "Cap" } },
             // Out-of-gamut pure white (too bright)
             { 3, { 255, 255, 255 }, "#FFFFFF", { 245, 220, 40 }, "#F5DC28", 35.0, 30.0, "F2 100%", true },
             // Out-of-gamut pure black (too dark)
@@ -89,6 +89,10 @@ TEST_CASE("MixedColorGamut analysis detects out-of-gamut colors and lightness bo
 
         REQUIRE(report.colors[1].out_of_gamut);
         REQUIRE(report.colors[1].outside_chromaticity);
+        REQUIRE(report.colors[1].sample.assigned_filament_id == 6);
+        REQUIRE(report.colors[1].sample.object_names.size() == 2);
+        REQUIRE(report.colors[1].sample.object_names[0] == "Body");
+        REQUIRE(report.colors[1].sample.object_names[1] == "Cap");
 
         REQUIRE(report.colors[2].out_of_gamut);
         REQUIRE(report.colors[2].too_bright);

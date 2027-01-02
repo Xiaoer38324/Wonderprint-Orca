@@ -88,6 +88,76 @@ std::map<unsigned int, double> painted_area_per_extruder(const Model& model, boo
     return area;
 }
 
+std::map<unsigned int, std::vector<std::string>> collect_objects_per_extruder(const Model& model, bool include_base_colors)
+{
+    std::map<unsigned int, std::vector<std::string>> result;
+
+    auto stem_from_path = [](const std::string& path) -> std::string {
+        if (path.empty())
+            return {};
+        const size_t slash = path.find_last_of("/\\");
+        const std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
+        const size_t dot = base.rfind('.');
+        return (dot != std::string::npos && dot > 0) ? base.substr(0, dot) : base;
+    };
+
+    auto add_unique = [&result](unsigned int ext_id, const std::string& label) {
+        if (ext_id == 0 || label.empty())
+            return;
+        std::vector<std::string>& names = result[ext_id];
+        if (std::find(names.begin(), names.end(), label) == names.end())
+            names.push_back(label);
+    };
+
+    for (const ModelObject* mo : model.objects) {
+        if (mo == nullptr)
+            continue;
+
+        size_t part_count = 0;
+        for (const ModelVolume* mv : mo->volumes) {
+            if (mv != nullptr && mv->type() == ModelVolumeType::MODEL_PART)
+                ++part_count;
+        }
+
+        std::string obj_name = !mo->name.empty() ? mo->name : stem_from_path(mo->input_file);
+        if (obj_name.empty())
+            obj_name = "Object";
+
+        for (const ModelVolume* mv : mo->volumes) {
+            if (mv == nullptr || mv->type() != ModelVolumeType::MODEL_PART)
+                continue;
+
+            std::string label = obj_name;
+            if (part_count > 1 && !mv->name.empty() && mv->name != obj_name)
+                label = obj_name + " / " + mv->name;
+            else if (label.empty())
+                label = mv->name;
+
+            double painted_area = 0.0;
+            if (mv->is_mm_painted()) {
+                std::vector<indexed_triangle_set> per_type;
+                mv->mmu_segmentation_facets.get_facets(*mv, per_type);
+                for (size_t state = 1; state < per_type.size() && state <= kMaxPaintState; ++state) {
+                    if (!per_type[state].indices.empty()) {
+                        add_unique(static_cast<unsigned int>(state), label);
+                        painted_area += its_surface_area(per_type[state]);
+                    }
+                }
+            }
+
+            if (!include_base_colors)
+                continue;
+            const int base = mv->extruder_id();
+            if (base <= 0)
+                continue;
+            if (!mv->is_mm_painted() || (its_surface_area(mv->mesh().its) - painted_area) > 1e-3)
+                add_unique(static_cast<unsigned int>(base), label);
+        }
+    }
+
+    return result;
+}
+
 std::vector<MixModelColor> collect_model_colors_with_area(const Model&                    model,
                                                           const std::vector<std::string>& physical_colors,
                                                           const std::vector<std::string>& extra_virtual_colors,

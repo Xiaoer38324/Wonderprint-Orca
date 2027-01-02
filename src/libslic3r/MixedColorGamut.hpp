@@ -54,8 +54,10 @@ struct GamutModelColorSample
     std::string  matched_hex;
     double       delta_e = 0.0;
     double       area    = 0.0;
-    std::string  recipe_summary;
-    bool         is_pure = false;
+    std::string              recipe_summary;
+    bool                     is_pure              = false;
+    unsigned int             assigned_filament_id = 0; // 1-based live project filament slot after matching (0 = unknown)
+    std::vector<std::string> object_names;             // deduplicated object/part names using this color
 };
 
 struct GamutColorEvaluation

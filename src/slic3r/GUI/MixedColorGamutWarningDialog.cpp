@@ -24,11 +24,11 @@ namespace Slic3r { namespace GUI {
 
 namespace {
 
-// CIE 1931 xy viewport covering the full horseshoe comfortably with room for axis labels.
-constexpr double kPlotXMin = 0.0;
-constexpr double kPlotXMax = 0.78;
-constexpr double kPlotYMin = 0.0;
-constexpr double kPlotYMax = 0.88;
+// CIE 1931 xy viewport framing the horseshoe snugly with minimal whitespace.
+constexpr double kPlotXMin = -0.02;
+constexpr double kPlotXMax = 0.76;
+constexpr double kPlotYMin = -0.02;
+constexpr double kPlotYMax = 0.86;
 
 inline wxColour to_wx_color(const GamutRgb& rgb)
 {
@@ -95,7 +95,44 @@ wxString format_gamut_reason(const GamutColorEvaluation& eval)
         return _L("Too dark");
     if (bright)
         return _L("Too bright");
-    return _L("Color shift");
+    return _L("Boundary limit");
+}
+
+wxString join_object_names(const std::vector<std::string>& names, size_t max_visible)
+{
+    if (names.empty())
+        return {};
+    const size_t limit = (max_visible == 0) ? names.size() : std::min(names.size(), max_visible);
+    wxString     out;
+    for (size_t i = 0; i < limit; ++i) {
+        if (i > 0)
+            out += ", ";
+        out += wxString::FromUTF8(names[i].c_str());
+    }
+    if (names.size() > limit)
+        out += " " + wxString::Format(_L("(+%zu more)"), names.size() - limit);
+    return out;
+}
+
+wxString build_marker_tooltip(const GamutColorEvaluation& eval)
+{
+    wxString tip;
+    if (eval.sample.assigned_filament_id > 0)
+        tip = wxString::Format(_L("#%u  Filament %u  %s → %s"),
+                               eval.warning_rank,
+                               eval.sample.assigned_filament_id,
+                               format_hex_upper(eval.sample.source_rgb),
+                               format_hex_upper(eval.sample.matched_rgb));
+    else
+        tip = wxString::Format("#%u  %s → %s",
+                               eval.warning_rank,
+                               format_hex_upper(eval.sample.source_rgb),
+                               format_hex_upper(eval.sample.matched_rgb));
+
+    tip += "\n" + format_gamut_reason(eval);
+    if (!eval.sample.object_names.empty())
+        tip += "\n" + wxString::Format(_L("Objects: %s"), join_object_names(eval.sample.object_names, 4));
+    return tip;
 }
 
 // Rounded solid swatch panel for Original and Closest Boundary colors.
@@ -195,25 +232,21 @@ wxWindow* make_legend_item(wxWindow* parent, const wxColour& bg, const wxString&
 
         const int cy = sz.y / 2;
         if (kind == 0) {
-            // Mixable gamut boundary line
             dc.SetPen(wxPen(wxColour("#004D40"), std::max(2, icon->FromDIP(3))));
             dc.DrawLine(1, cy, sz.x - 1, cy);
             dc.SetPen(wxPen(wxColour("#00BFA5"), std::max(1, icon->FromDIP(2))));
             dc.DrawLine(1, cy, sz.x - 1, cy);
         } else if (kind == 1) {
-            // Fixed filament square
             const int s = std::min(sz.x - 4, sz.y - 2);
             dc.SetPen(wxPen(wxColour("#242424"), 1));
             dc.SetBrush(wxBrush(wxColour("#009688")));
             dc.DrawRectangle((sz.x - s) / 2, (sz.y - s) / 2, s, s);
         } else if (kind == 2) {
-            // Out-of-gamut original color marker
             const int r = std::max(3, (std::min(sz.x, sz.y) - 2) / 2);
             dc.SetPen(wxPen(wxColour("#E53935"), std::max(1, icon->FromDIP(2))));
             dc.SetBrush(wxBrush(wxColour("#FFFFFF")));
             dc.DrawCircle(sz.x / 2, cy, r);
         } else {
-            // Boundary shift arrow
             dc.SetPen(wxPen(wxColour("#E53935"), 1, wxPENSTYLE_SHORT_DASH));
             dc.DrawLine(1, cy, sz.x - 4, cy);
             dc.SetPen(wxPen(wxColour("#242424"), 1));
@@ -252,8 +285,11 @@ void bind_recursive_mouse_events(wxWindow* root,
 // Conversion helper
 // ---------------------------------------------------------------------------
 
-MixedColorGamutReport build_gamut_report_from_match(const MixMatchResult& match_result,
-                                                    double                delta_e_threshold)
+MixedColorGamutReport build_gamut_report_from_match(
+    const MixMatchResult&                                   match_result,
+    const std::unordered_map<unsigned int, unsigned int>&   color_index_to_filament_id,
+    const std::map<unsigned int, std::vector<std::string>>& objects_per_source_extruder,
+    double                                                  delta_e_threshold)
 {
     std::vector<GamutBaseFilament> bases;
     bases.reserve(match_result.bases.size());
@@ -285,6 +321,23 @@ MixedColorGamutReport build_gamut_report_from_match(const MixMatchResult& match_
         s.area           = c.sample.area;
         s.recipe_summary = format_recipe_text(c);
         s.is_pure        = c.is_pure;
+
+        auto fid_it = color_index_to_filament_id.find(c.sample.color_index);
+        if (fid_it != color_index_to_filament_id.end())
+            s.assigned_filament_id = fid_it->second;
+        else if (c.is_pure)
+            s.assigned_filament_id = c.recipe.component_a;
+
+        for (unsigned int src_eid : c.sample.extruder_ids) {
+            auto obj_it = objects_per_source_extruder.find(src_eid);
+            if (obj_it == objects_per_source_extruder.end())
+                continue;
+            for (const std::string& obj_name : obj_it->second) {
+                if (std::find(s.object_names.begin(), s.object_names.end(), obj_name) == s.object_names.end())
+                    s.object_names.push_back(obj_name);
+            }
+        }
+
         samples.push_back(std::move(s));
     }
 
@@ -336,18 +389,10 @@ void MixedColorGamutChartPanel::set_on_hover_rank_changed(std::function<void(uns
 MixedColorGamutChartPanel::LayoutRects MixedColorGamutChartPanel::compute_layout(const wxSize& client_size) const
 {
     LayoutRects rects;
-    const int   pad_left   = FromDIP(40);
-    const int   pad_top    = FromDIP(16);
-    const int   pad_bottom = FromDIP(34);
-    const int   pad_right  = FromDIP(18);
-    const int   bar_gap    = FromDIP(28);
-    const int   bar_width  = FromDIP(26);
-    const int   bar_extra  = FromDIP(14); // room for L* labels on right of bar
+    const int   pad     = FromDIP(14);
+    const int   avail_w = std::max(80, client_size.GetWidth() - pad * 2);
+    const int   avail_h = std::max(80, client_size.GetHeight() - pad * 2);
 
-    const int avail_w = std::max(80, client_size.GetWidth() - pad_left - pad_right - bar_gap - bar_width - bar_extra);
-    const int avail_h = std::max(80, client_size.GetHeight() - pad_top - pad_bottom);
-
-    // Preserve approximately square CIE xy aspect ratio while filling the available area.
     const double aspect = (kPlotXMax - kPlotXMin) / (kPlotYMax - kPlotYMin);
     int          plot_w = avail_w;
     int          plot_h = static_cast<int>(std::lround(plot_w / aspect));
@@ -356,10 +401,9 @@ MixedColorGamutChartPanel::LayoutRects MixedColorGamutChartPanel::compute_layout
         plot_w = static_cast<int>(std::lround(plot_h * aspect));
     }
 
-    const int plot_x = pad_left + (avail_w - plot_w) / 2;
-    const int plot_y = pad_top + (avail_h - plot_h) / 2;
-    rects.plot_rect      = wxRect(plot_x, plot_y, std::max(1, plot_w), std::max(1, plot_h));
-    rects.lightness_rect = wxRect(rects.plot_rect.GetRight() + bar_gap, plot_y, bar_width, std::max(1, plot_h));
+    const int plot_x = pad + (avail_w - plot_w) / 2;
+    const int plot_y = pad + (avail_h - plot_h) / 2;
+    rects.plot_rect  = wxRect(plot_x, plot_y, std::max(1, plot_w), std::max(1, plot_h));
     return rects;
 }
 
@@ -370,12 +414,6 @@ wxPoint2DDouble MixedColorGamutChartPanel::xy_to_screen(const CieXY& xy, const w
     const double sx = plot_rect.GetLeft() + nx * plot_rect.GetWidth();
     const double sy = plot_rect.GetBottom() - ny * plot_rect.GetHeight();
     return wxPoint2DDouble(sx, sy);
-}
-
-double MixedColorGamutChartPanel::L_to_screen_y(double L, const wxRect& l_rect) const
-{
-    const double clamped = std::clamp(L, 0.0, 100.0);
-    return l_rect.GetBottom() - (clamped / 100.0) * l_rect.GetHeight();
 }
 
 void MixedColorGamutChartPanel::ensure_background_cache(const wxSize& client_size, const LayoutRects& rects)
@@ -389,9 +427,8 @@ void MixedColorGamutChartPanel::ensure_background_cache(const wxSize& client_siz
     wxImage        img(pw, ph);
     unsigned char* data = img.GetData();
 
-    const std::vector<CieXY>& locus   = cie1931_spectral_locus();
-    const bool                dark    = is_dark_bg(surface);
-    const wxColour            plot_bg = dark ? wxColour(34, 34, 38) : wxColour(246, 247, 248);
+    const std::vector<CieXY>& locus = cie1931_spectral_locus();
+    const bool                dark  = is_dark_bg(surface);
 
     std::vector<const GamutRegion*> poly_regions;
     for (const GamutRegion& r : m_report.regions) {
@@ -407,9 +444,9 @@ void MixedColorGamutChartPanel::ensure_background_cache(const wxSize& client_siz
             const CieXY  pt{ cie_x, cie_y };
 
             if (!point_in_polygon(pt, locus)) {
-                data[idx]     = plot_bg.Red();
-                data[idx + 1] = plot_bg.Green();
-                data[idx + 2] = plot_bg.Blue();
+                data[idx]     = surface.Red();
+                data[idx + 1] = surface.Green();
+                data[idx + 2] = surface.Blue();
                 continue;
             }
 
@@ -430,7 +467,7 @@ void MixedColorGamutChartPanel::ensure_background_cache(const wxSize& client_siz
                 data[idx + 2] = disp.b;
             } else {
                 const double   dim_t  = poly_regions.empty() ? 0.35 : (dark ? 0.68 : 0.62);
-                const wxColour washed = blend_color_tint(to_wx_color(disp), plot_bg, dim_t);
+                const wxColour washed = blend_color_tint(to_wx_color(disp), surface, dim_t);
                 data[idx]             = washed.Red();
                 data[idx + 1]         = washed.Green();
                 data[idx + 2]         = washed.Blue();
@@ -445,10 +482,10 @@ void MixedColorGamutChartPanel::ensure_background_cache(const wxSize& client_siz
 
 void MixedColorGamutChartPanel::draw_fallback_dc(wxDC& dc, const LayoutRects& rects)
 {
-    const wxColour text_fg = StateColor::darkModeColorFor(wxColour("#424242"));
+    const wxColour text_fg = StateColor::darkModeColorFor(wxColour("#9E9E9E"));
     dc.DrawBitmap(m_bg_cache, rects.plot_rect.GetTopLeft(), false);
 
-    // Spectral locus outline
+    // Subtle horseshoe outline
     const auto& locus = cie1931_spectral_locus();
     if (locus.size() >= 3) {
         std::vector<wxPoint> pts;
@@ -509,11 +546,7 @@ void MixedColorGamutChartPanel::draw_fallback_dc(wxDC& dc, const LayoutRects& re
         dc.SetPen(wxPen(wxColour("#E53935"), 2));
         dc.SetBrush(wxBrush(to_wx_color(eval.sample.source_rgb)));
         dc.DrawCircle(std::lround(sp.m_x), std::lround(sp.m_y), FromDIP(7));
-        m_marker_hits.push_back(MarkerHit{ eval.warning_rank, sp.m_x, sp.m_y,
-            wxString::Format("#%u %s -> %s (ΔE %.1f)", eval.warning_rank,
-                             format_hex_upper(eval.sample.source_rgb),
-                             format_hex_upper(eval.sample.matched_rgb),
-                             eval.sample.delta_e) });
+        m_marker_hits.push_back(MarkerHit{ eval.warning_rank, sp.m_x, sp.m_y, build_marker_tooltip(eval) });
     }
 }
 
@@ -540,65 +573,16 @@ void MixedColorGamutChartPanel::on_paint(wxPaintEvent&)
         return;
     }
 
-    const wxColour grid_color  = dark ? wxColour(72, 72, 78) : wxColour(220, 224, 228);
-    const wxColour axis_color  = dark ? wxColour(170, 170, 178) : wxColour(96, 102, 108);
-    const wxColour text_color  = StateColor::darkModeColorFor(wxColour("#424242"));
-    const wxColour muted_color = StateColor::darkModeColorFor(wxColour("#757575"));
-    const wxColour srgb_color  = dark ? wxColour(210, 210, 220, 130) : wxColour(80, 86, 94, 130);
-    const wxColour halo_dark   = wxColour(0, 77, 64);
-    const wxColour gamut_line  = wxColour(0, 191, 165);
-    const wxColour warn_red    = wxColour(229, 57, 53);
+    const wxColour text_color = StateColor::darkModeColorFor(wxColour("#424242"));
+    const wxColour halo_dark  = wxColour(0, 77, 64);
+    const wxColour gamut_line = wxColour(0, 191, 165);
+    const wxColour warn_red   = wxColour(229, 57, 53);
 
     // 1. Cached CIE 1931 horseshoe background bitmap
     gc->DrawBitmap(m_bg_cache, rects.plot_rect.GetLeft(), rects.plot_rect.GetTop(),
                    rects.plot_rect.GetWidth(), rects.plot_rect.GetHeight());
 
-    // 2. Subtle xy grid & axes
-    gc->SetFont(Label::Body_12, muted_color);
-    for (int i = 0; i <= 7; ++i) {
-        const double          x_val = i * 0.1;
-        const wxPoint2DDouble p0    = xy_to_screen(CieXY{ x_val, kPlotYMin }, rects.plot_rect);
-        const wxPoint2DDouble p1    = xy_to_screen(CieXY{ x_val, kPlotYMax }, rects.plot_rect);
-        gc->SetPen(wxPen(grid_color, 1));
-        gc->StrokeLine(p0.m_x, p0.m_y, p1.m_x, p1.m_y);
-
-        const wxString lbl = wxString::Format("%.1f", x_val);
-        double         tw = 0.0, th = 0.0;
-        gc->GetTextExtent(lbl, &tw, &th);
-        gc->DrawText(lbl, p0.m_x - tw * 0.5, rects.plot_rect.GetBottom() + FromDIP(4));
-    }
-    for (int i = 0; i <= 8; ++i) {
-        const double          y_val = i * 0.1;
-        const wxPoint2DDouble p0    = xy_to_screen(CieXY{ kPlotXMin, y_val }, rects.plot_rect);
-        const wxPoint2DDouble p1    = xy_to_screen(CieXY{ kPlotXMax, y_val }, rects.plot_rect);
-        gc->SetPen(wxPen(grid_color, 1));
-        gc->StrokeLine(p0.m_x, p0.m_y, p1.m_x, p1.m_y);
-
-        const wxString lbl = wxString::Format("%.1f", y_val);
-        double         tw = 0.0, th = 0.0;
-        gc->GetTextExtent(lbl, &tw, &th);
-        gc->DrawText(lbl, rects.plot_rect.GetLeft() - tw - FromDIP(5), p0.m_y - th * 0.5);
-    }
-
-    // Plot border & axis titles
-    gc->SetPen(wxPen(axis_color, 1));
-    gc->SetBrush(*wxTRANSPARENT_BRUSH);
-    gc->DrawRectangle(rects.plot_rect.GetLeft(), rects.plot_rect.GetTop(),
-                      rects.plot_rect.GetWidth(), rects.plot_rect.GetHeight());
-    {
-        double tw = 0.0, th = 0.0;
-        gc->SetFont(Label::Body_12, text_color);
-        const wxString x_title = "CIE x";
-        gc->GetTextExtent(x_title, &tw, &th);
-        gc->DrawText(x_title, rects.plot_rect.GetLeft() + (rects.plot_rect.GetWidth() - tw) * 0.5,
-                     rects.plot_rect.GetBottom() + FromDIP(18));
-
-        const wxString y_title = "y";
-        gc->GetTextExtent(y_title, &tw, &th);
-        gc->DrawText(y_title, FromDIP(8), rects.plot_rect.GetTop() + (rects.plot_rect.GetHeight() - th) * 0.5);
-    }
-
-    // 3. CIE 1931 spectral locus outline
+    // 2. Subtle horseshoe outline (no technical axes, ticks, or sRGB triangle)
     const std::vector<CieXY>& locus = cie1931_spectral_locus();
     if (locus.size() >= 3) {
         wxGraphicsPath        path = gc->CreatePath();
@@ -609,29 +593,11 @@ void MixedColorGamutChartPanel::on_paint(wxPaintEvent&)
             path.AddLineToPoint(p.m_x, p.m_y);
         }
         path.CloseSubpath();
-        gc->SetPen(wxPen(dark ? wxColour(185, 185, 192) : wxColour(120, 126, 134), 1.2));
+        gc->SetPen(wxPen(dark ? wxColour(110, 110, 118) : wxColour(200, 206, 212), 1.2));
         gc->StrokePath(path);
     }
 
-    // 4. Subtle dashed sRGB reference triangle
-    {
-        const std::array<CieXY, 3> tri  = srgb_gamut_triangle();
-        wxGraphicsPath             path = gc->CreatePath();
-        const wxPoint2DDouble      p0   = xy_to_screen(tri[0], rects.plot_rect);
-        const wxPoint2DDouble      p1   = xy_to_screen(tri[1], rects.plot_rect);
-        const wxPoint2DDouble      p2   = xy_to_screen(tri[2], rects.plot_rect);
-        path.MoveToPoint(p0.m_x, p0.m_y);
-        path.AddLineToPoint(p1.m_x, p1.m_y);
-        path.AddLineToPoint(p2.m_x, p2.m_y);
-        path.CloseSubpath();
-        wxPen dash_pen(srgb_color, 1.0, wxPENSTYLE_SHORT_DASH);
-        gc->SetPen(dash_pen);
-        gc->StrokePath(path);
-        gc->SetFont(Label::Body_12, muted_color);
-        gc->DrawText("sRGB", p1.m_x + FromDIP(4), p1.m_y - FromDIP(2));
-    }
-
-    // 5. Mixable gamut boundary (double-stroked for crisp visibility on any hue)
+    // 3. Mixable gamut boundary (double-stroked for crisp visibility on any hue)
     const double outer_w = std::max(3.0, double(FromDIP(4)));
     const double inner_w = std::max(1.6, double(FromDIP(2)));
     for (const GamutRegion& region : m_report.regions) {
@@ -683,7 +649,7 @@ void MixedColorGamutChartPanel::on_paint(wxPaintEvent&)
     }
     const wxPoint2DDouble centroid_pt = xy_to_screen(centroid, rects.plot_rect);
 
-    // 6. Base filament markers (filled squares with dark+white border & F<id> label)
+    // 4. Fixed filament markers (filled squares with dark+white border & F<id> label)
     const double base_s = FromDIP(9);
     for (size_t i = 0; i < m_report.bases.size() && i < m_report.base_xy.size(); ++i) {
         const GamutBaseFilament& base = m_report.bases[i];
@@ -715,13 +681,13 @@ void MixedColorGamutChartPanel::on_paint(wxPaintEvent&)
         const double ly = std::clamp(p.m_y + dy * FromDIP(14) - th * 0.5,
                                      double(rects.plot_rect.GetTop() + 2),
                                      double(rects.plot_rect.GetBottom() - th - 2));
-        gc->SetBrush(wxBrush(dark ? wxColour(34, 34, 38, 210) : wxColour(255, 255, 255, 215)));
+        gc->SetBrush(wxBrush(dark ? wxColour(34, 34, 38, 215) : wxColour(255, 255, 255, 220)));
         gc->SetPen(*wxTRANSPARENT_PEN);
         gc->DrawRoundedRectangle(lx - 2, ly - 1, tw + 4, th + 2, 2);
         gc->DrawText(lbl, lx, ly);
     }
 
-    // 7. Model color markers (draw in-gamut first, then out-of-gamut, highlighted last on top)
+    // 5. Model color markers (in-gamut first, then out-of-gamut, highlighted last on top)
     m_marker_hits.clear();
 
     const double ok_r = FromDIP(4);
@@ -784,17 +750,7 @@ void MixedColorGamutChartPanel::on_paint(wxPaintEvent&)
         gc->GetTextExtent(rank_str, &tw, &th);
         gc->DrawText(rank_str, sp.m_x - tw * 0.5, sp.m_y - th * 0.5);
 
-        m_marker_hits.push_back(MarkerHit{
-            eval.warning_rank,
-            sp.m_x,
-            sp.m_y,
-            wxString::Format(_L("#%u  %s -> %s  (ΔE %.1f)\n%s"),
-                             eval.warning_rank,
-                             format_hex_upper(eval.sample.source_rgb),
-                             format_hex_upper(eval.sample.matched_rgb),
-                             eval.sample.delta_e,
-                             format_gamut_reason(eval))
-        });
+        m_marker_hits.push_back(MarkerHit{ eval.warning_rank, sp.m_x, sp.m_y, build_marker_tooltip(eval) });
     };
 
     const GamutColorEvaluation* highlighted_eval = nullptr;
@@ -809,71 +765,6 @@ void MixedColorGamutChartPanel::on_paint(wxPaintEvent&)
     }
     if (highlighted_eval)
         draw_oog_marker(*highlighted_eval, true);
-
-    // 8. Companion vertical CIELAB L* lightness range bar
-    {
-        const wxRect& lr = rects.lightness_rect;
-        gc->SetFont(Label::Body_12, text_color);
-        const wxString l_title = "L*";
-        double         tw = 0.0, th = 0.0;
-        gc->GetTextExtent(l_title, &tw, &th);
-        gc->DrawText(l_title, lr.GetLeft() + (lr.GetWidth() - tw) * 0.5, lr.GetTop() - th - FromDIP(2));
-
-        const double l_min = std::clamp(m_report.min_L, 0.0, 100.0);
-        const double l_max = std::clamp(m_report.max_L, l_min, 100.0);
-        for (int row = 0; row < lr.GetHeight(); ++row) {
-            const double        L_val = 100.0 * (1.0 - double(row) / double(std::max(1, lr.GetHeight() - 1)));
-            const unsigned char g     = static_cast<unsigned char>(std::clamp<long>(std::lround(L_val * 2.55), 0, 255));
-            wxColour            c(g, g, g);
-            if (L_val < l_min || L_val > l_max)
-                c = blend_color_tint(c, surface, 0.58);
-            gc->SetPen(wxPen(c, 1));
-            gc->StrokeLine(lr.GetLeft(), lr.GetTop() + row, lr.GetRight(), lr.GetTop() + row);
-        }
-
-        gc->SetBrush(*wxTRANSPARENT_BRUSH);
-        gc->SetPen(wxPen(axis_color, 1));
-        gc->DrawRectangle(lr.GetLeft(), lr.GetTop(), lr.GetWidth(), lr.GetHeight());
-
-        const double y_top = L_to_screen_y(l_max, lr);
-        const double y_bot = L_to_screen_y(l_min, lr);
-        gc->SetBrush(*wxTRANSPARENT_BRUSH);
-        gc->SetPen(wxPen(halo_dark, 3.0));
-        gc->DrawRectangle(lr.GetLeft() - 1, y_top, lr.GetWidth() + 2, std::max(2.0, y_bot - y_top));
-        gc->SetPen(wxPen(gamut_line, 1.8));
-        gc->DrawRectangle(lr.GetLeft() - 1, y_top, lr.GetWidth() + 2, std::max(2.0, y_bot - y_top));
-
-        gc->SetFont(Label::Body_12, muted_color);
-        for (int tick : { 0, 50, 100 }) {
-            const double   ty   = L_to_screen_y(tick, lr);
-            const wxString tlbl = wxString::Format("%d", tick);
-            gc->GetTextExtent(tlbl, &tw, &th);
-            gc->DrawText(tlbl, lr.GetRight() + FromDIP(4), ty - th * 0.5);
-        }
-
-        for (const GamutColorEvaluation& eval : m_report.colors) {
-            if (!eval.out_of_gamut)
-                continue;
-            const bool   hl = (eval.warning_rank == m_highlighted_rank);
-            const double sy = L_to_screen_y(eval.source_L, lr);
-            const double my = L_to_screen_y(eval.matched_L, lr);
-            const double cx = lr.GetLeft() + lr.GetWidth() * 0.5;
-
-            if (std::abs(sy - my) > 2.0) {
-                gc->SetPen(wxPen(warn_red, hl ? 2.0 : 1.2, wxPENSTYLE_SHORT_DASH));
-                gc->StrokeLine(cx, sy, cx, my);
-            }
-            const double mr = hl ? FromDIP(3) : FromDIP(2.5);
-            gc->SetBrush(wxBrush(to_wx_color(eval.sample.matched_rgb)));
-            gc->SetPen(wxPen(wxColour("#212121"), 1.0));
-            gc->DrawEllipse(cx - mr, my - mr, mr * 2.0, mr * 2.0);
-
-            const double sr = hl ? FromDIP(5) : FromDIP(4);
-            gc->SetBrush(wxBrush(to_wx_color(eval.sample.source_rgb)));
-            gc->SetPen(wxPen(warn_red, hl ? 2.4 : 1.8));
-            gc->DrawEllipse(lr.GetLeft() - sr * 0.6 - FromDIP(4), sy - sr, sr * 2.0, sr * 2.0);
-        }
-    }
 
     delete gc;
 }
@@ -978,7 +869,7 @@ void MixedColorGamutWarningDialog::build_ui()
 {
     auto* root = new wxBoxSizer(wxVERTICAL);
 
-    // 1. Warning banner
+    // 1. Friendly warning banner
     {
         auto* banner = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
         banner->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFF3EB")));
@@ -990,15 +881,14 @@ void MixedColorGamutWarningDialog::build_ui()
         msg_row->AddSpacer(FromDIP(8));
 
         const wxString summary = wxString::Format(
-            _L("%zu of %zu model color(s) exceed the mixable color gamut of your fixed filaments (ΔE ≥ %.1f). They will be approximated with the closest boundary colors."),
-            m_report.out_of_gamut_count, m_report.colors.size(), m_report.delta_e_threshold);
+            _L("%zu of %zu model color(s) exceed the mixable color gamut of your fixed filaments. They will be approximated with the closest boundary colors."),
+            m_report.out_of_gamut_count, m_report.colors.size());
         auto* msg_label = new Label(banner, Label::Body_12, summary, LB_AUTO_WRAP);
         msg_label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#C85A00")));
         msg_label->SetBackgroundColour(banner->GetBackgroundColour());
         msg_row->Add(msg_label, 1, wxEXPAND);
         banner_sizer->Add(msg_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
-        // Base filament chips
         if (!m_report.bases.empty()) {
             auto* chips_sizer = new wxWrapSizer(wxHORIZONTAL);
             auto* prefix      = new wxStaticText(banner, wxID_ANY, _L("Fixed filaments:"));
@@ -1031,7 +921,7 @@ void MixedColorGamutWarningDialog::build_ui()
 
     const wxColour card_bg = StateColor::darkModeColorFor(wxColour("#FFFFFF"));
 
-    // 2. Gamut diagram card
+    // 2. Simplified gamut diagram card
     {
         auto* card = new StaticBox(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
         card->SetCornerRadius(FromDIP(4));
@@ -1046,11 +936,11 @@ void MixedColorGamutWarningDialog::build_ui()
         title->SetBackgroundColour(card_bg);
         card_sizer->Add(title, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
-        m_chart = new MixedColorGamutChartPanel(card, m_report, wxSize(FromDIP(520), FromDIP(330)));
+        m_chart = new MixedColorGamutChartPanel(card, m_report, wxSize(FromDIP(480), FromDIP(300)));
         m_chart->set_on_hover_rank_changed([this](unsigned int rank) {
             set_highlighted_rank(rank, true);
         });
-        card_sizer->Add(m_chart, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(10));
+        card_sizer->Add(m_chart, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(8));
 
         auto* legend = new wxWrapSizer(wxHORIZONTAL);
         legend->Add(make_legend_item(card, card_bg, _L("Mixable gamut boundary"), 0),        0, wxRIGHT | wxBOTTOM, FromDIP(12));
@@ -1063,7 +953,7 @@ void MixedColorGamutWarningDialog::build_ui()
         root->Add(card, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
     }
 
-    // 3. Out-of-gamut color comparison list card
+    // 3. Out-of-gamut color comparison list card (with filament number and object names)
     {
         auto* card = new StaticBox(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
         card->SetCornerRadius(FromDIP(4));
@@ -1078,7 +968,6 @@ void MixedColorGamutWarningDialog::build_ui()
         title->SetBackgroundColour(card_bg);
         card_sizer->Add(title, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
-        // Sort out-of-gamut colors by warning_rank ascending.
         std::vector<const GamutColorEvaluation*> oog;
         oog.reserve(m_report.out_of_gamut_count);
         for (const GamutColorEvaluation& eval : m_report.colors) {
@@ -1090,7 +979,7 @@ void MixedColorGamutWarningDialog::build_ui()
         });
 
         m_list_scroll = new wxScrolledWindow(card, wxID_ANY, wxDefaultPosition,
-                                             wxSize(-1, FromDIP(std::min<int>(190, std::max<int>(64, int(oog.size()) * 56)))),
+                                             wxSize(-1, FromDIP(std::min<int>(230, std::max<int>(72, int(oog.size()) * 64)))),
                                              wxVSCROLL | wxBORDER_NONE);
         m_list_scroll->SetBackgroundColour(card_bg);
         m_list_scroll->SetScrollRate(0, FromDIP(10));
@@ -1140,35 +1029,49 @@ void MixedColorGamutWarningDialog::build_ui()
             mix_col->Add(mix_hex, 0, wxALIGN_CENTER_HORIZONTAL);
             rs->Add(mix_col, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM | wxRIGHT, FromDIP(12));
 
+            // Right info column: Filament # + reason + mix formula, and Objects row below
             auto* info_col = new wxBoxSizer(wxVERTICAL);
             auto* top_line = new wxBoxSizer(wxHORIZONTAL);
 
-            const wxColour de_color = (eval.sample.delta_e >= 12.0) ? wxColour("#D32F2F") : wxColour("#E65100");
-            auto*          de_lbl   = new wxStaticText(row, wxID_ANY, wxString::Format("ΔE %.1f", eval.sample.delta_e));
-            de_lbl->SetFont(Label::Body_12);
-            de_lbl->SetForegroundColour(de_color);
-            de_lbl->SetBackgroundColour(card_bg);
-            top_line->Add(de_lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
-
-            auto* reason_lbl = new wxStaticText(row, wxID_ANY, format_gamut_reason(eval));
-            reason_lbl->SetFont(Label::Body_12);
-            reason_lbl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#242424")));
-            reason_lbl->SetBackgroundColour(card_bg);
-            top_line->Add(reason_lbl, 1, wxALIGN_CENTER_VERTICAL);
-            info_col->Add(top_line, 0, wxEXPAND | wxBOTTOM, FromDIP(2));
-
-            wxString detail = wxString::FromUTF8(eval.sample.recipe_summary.c_str());
-            if (m_report.total_area > 0.0 && eval.sample.area > 0.0) {
-                const double share = eval.sample.area / m_report.total_area * 100.0;
-                if (!detail.empty())
-                    detail += "  ·  ";
-                detail += wxString::Format(_L("Area %.1f%%"), share);
+            if (eval.sample.assigned_filament_id > 0) {
+                auto* fid_lbl = new wxStaticText(row, wxID_ANY,
+                    wxString::Format(_L("Filament %u"), eval.sample.assigned_filament_id));
+                wxFont fid_font = Label::Body_12;
+                fid_font.MakeBold();
+                fid_lbl->SetFont(fid_font);
+                fid_lbl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#00796B")));
+                fid_lbl->SetBackgroundColour(card_bg);
+                top_line->Add(fid_lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
             }
-            auto* detail_lbl = new wxStaticText(row, wxID_ANY, detail);
-            detail_lbl->SetFont(Label::Body_12);
-            detail_lbl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#757575")));
-            detail_lbl->SetBackgroundColour(card_bg);
-            info_col->Add(detail_lbl, 0, wxEXPAND);
+
+            const wxColour reason_color = (eval.sample.delta_e >= 12.0) ? wxColour("#D32F2F") : wxColour("#E65100");
+            auto*          reason_lbl   = new wxStaticText(row, wxID_ANY, format_gamut_reason(eval));
+            reason_lbl->SetFont(Label::Body_12);
+            reason_lbl->SetForegroundColour(reason_color);
+            reason_lbl->SetBackgroundColour(card_bg);
+            top_line->Add(reason_lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+
+            if (!eval.sample.recipe_summary.empty()) {
+                auto* recipe_lbl = new wxStaticText(row, wxID_ANY,
+                    wxString::FromUTF8(eval.sample.recipe_summary.c_str()));
+                recipe_lbl->SetFont(Label::Body_12);
+                recipe_lbl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#757575")));
+                recipe_lbl->SetBackgroundColour(card_bg);
+                top_line->Add(recipe_lbl, 1, wxALIGN_CENTER_VERTICAL);
+            }
+            info_col->Add(top_line, 0, wxEXPAND | wxBOTTOM, FromDIP(3));
+
+            if (!eval.sample.object_names.empty()) {
+                const wxString short_objs = wxString::Format(_L("Objects: %s"), join_object_names(eval.sample.object_names, 4));
+                const wxString full_objs  = join_object_names(eval.sample.object_names, 0);
+                auto*          obj_lbl    = new wxStaticText(row, wxID_ANY, short_objs,
+                                                             wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
+                obj_lbl->SetFont(Label::Body_12);
+                obj_lbl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#616161")));
+                obj_lbl->SetBackgroundColour(card_bg);
+                obj_lbl->SetToolTip(full_objs);
+                info_col->Add(obj_lbl, 0, wxEXPAND);
+            }
 
             rs->Add(info_col, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
             row->SetSizer(rs);
@@ -1228,7 +1131,7 @@ void MixedColorGamutWarningDialog::build_ui()
     }
 
     SetSizer(root);
-    SetMinSize(wxSize(FromDIP(580), FromDIP(620)));
+    SetMinSize(wxSize(FromDIP(560), FromDIP(580)));
 }
 
 }} // namespace Slic3r::GUI
